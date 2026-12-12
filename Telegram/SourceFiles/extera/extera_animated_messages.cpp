@@ -1,7 +1,6 @@
 #include "extera/extera_animated_messages.h"
 
 #include "base/flat_map.h"
-#include "logs.h"
 #include "base/flat_set.h"
 #include "base/unixtime.h"
 #include "data/data_peer.h"
@@ -10,9 +9,6 @@
 #include "history/history_item.h"
 
 #include <QtCore/QtMath>
-#include <QtCore/QCoreApplication>
-#include <QtCore/QDateTime>
-#include <QtCore/QFile>
 
 #include <array>
 #include <deque>
@@ -61,20 +57,6 @@ struct SeenSet {
 		return true;
 	}
 };
-
-SeenSet &Seen() {
-	static auto result = SeenSet();
-	return result;
-}
-
-crl::time OpenedAt = 0;
-bool OpenedPending = false;
-int OpenedCount = 0;
-
-base::flat_map<FullMsgId, Entry> &Entries() {
-	static auto result = base::flat_map<FullMsgId, Entry>();
-	return result;
-}
 
 [[nodiscard]] float64 Clamp(float64 value, float64 a, float64 b) {
 	return std::min(std::max(value, a), b);
@@ -219,47 +201,46 @@ struct Profile {
 
 } // namespace
 
-void DebugNote(const QString &line) {
-	static auto count = 0;
-	if (count > 400) {
-		return;
+struct Controller::State {
+	SeenSet seen;
+	base::flat_map<FullMsgId, Entry> entries;
+	std::optional<crl::time> openedAt;
+	int openedCount = 0;
+};
+
+Controller::Controller() : _state(std::make_unique<State>()) {
+}
+
+Controller::~Controller() = default;
+
+void Controller::rekey(FullMsgId oldId, FullMsgId newId) {
+	auto &entries = _state->entries;
+	if (const auto i = entries.find(oldId); i != end(entries)) {
+		auto entry = i->second;
+		entries.erase(i);
+		entries[newId] = std::move(entry);
 	}
-	++count;
-	auto file = QFile(QCoreApplication::applicationDirPath()
-		+ u"/animation_debug.txt"_q);
-	if (file.open(QIODevice::Append | QIODevice::Text)) {
-		file.write((QDateTime::currentDateTime().toString(u"hh:mm:ss.zzz "_q)
-			+ line
-			+ QChar('\n')).toUtf8());
+	if (_state->seen.keys.contains(oldId)) {
+		_state->seen.add(newId);
 	}
 }
 
-void NoteOpened() {
-	DebugNote(u"NoteOpened"_q);
-	LOG(("AnimatedMessages: NoteOpened, am_enabled %1, am_on_open %2, entries %3.").arg(Bool(u"am_enabled"_q) ? 1 : 0).arg(Bool(u"am_on_open"_q) ? 1 : 0).arg(int(Entries().size())));
-	OpenedAt = 0;
-	OpenedPending = true;
-	OpenedCount = 0;
-}
-
-void Mark(not_null<HistoryItem*> item) {
-	if (!Bool(u"am_enabled"_q)) {
-		LOG(("AnimatedMessages: Mark skipped, am_enabled is off."));
+void Controller::mark(not_null<HistoryItem*> item) {
+	if (!Bool(u"am_enabled"_q) || Bool(u"weak_device_mode"_q)) {
 		return;
 	}
-	LOG(("AnimatedMessages: Mark %1.").arg(item->id.bare));
-	auto &entries = Entries();
+	auto &entries = _state->entries;
 	if (entries.size() > kMaxEntries) {
 		entries.clear();
 	}
-	Seen().add(item->fullId());
+	_state->seen.add(item->fullId());
 	auto entry = MakeEntry(item);
 	entry.start = 0;
 	entries[item->fullId()] = std::move(entry);
 }
 
-bool Running() {
-	auto &entries = Entries();
+bool Controller::running() {
+	auto &entries = _state->entries;
 	const auto now = crl::now();
 	for (auto i = entries.begin(); i != entries.end();) {
 		const auto &e = i->second;
@@ -276,60 +257,35 @@ bool Running() {
 	return !entries.empty();
 }
 
-Frames FramesFor(
+Frames Controller::framesFor(
 		not_null<HistoryItem*> item,
 		QSize size,
 		int dateBand) {
-	static auto calls = 0;
-	if (calls < 80) {
-		++calls;
-		DebugNote(u"FramesFor "_q + QString::number(item->id.bare));
-		LOG(("AnimatedMessages: FramesFor %1, enabled %2, on_open %3.").arg(item->id.bare).arg(Bool(u"am_enabled"_q) ? 1 : 0).arg(Bool(u"am_on_open"_q) ? 1 : 0));
-	}
-	if (!Bool(u"am_enabled"_q)) {
+	if (!Bool(u"am_enabled"_q) || Bool(u"weak_device_mode"_q)) {
 		return {};
 	}
-	auto &entries = Entries();
+	auto &entries = _state->entries;
 	auto i = entries.find(item->fullId());
-	if (i == end(entries) && Seen().add(item->fullId())) {
-		if (OpenedPending) {
-			OpenedPending = false;
-			OpenedAt = crl::now();
+	if (i == end(entries) && _state->seen.add(item->fullId())) {
+		if (!_state->openedAt) {
+			_state->openedAt = crl::now();
 		}
 		const auto fresh = (base::unixtime::now() - item->date()) < 3;
-		// a message we just sent animated when it was created; its real id
-		// arriving later must not play it again
-		// a screenful appearing at once is not animated: too many rows
-		// repainted per frame made it stutter
-		const auto crowded = entries.size() >= kMaxConcurrent;
-		const auto justSent = item->out()
-			&& (base::unixtime::now() - item->date()) < 30;
-		if (justSent || (crowded && !fresh)) {
-		} else if (fresh || Bool(u"am_on_open"_q)) {
+		const auto opening = (crl::now() - *_state->openedAt) < kOpenWindow;
+		if (fresh || (opening && Bool(u"am_on_open"_q)
+				&& entries.size() < kMaxConcurrent)) {
 			auto entry = MakeEntry(item);
-			const auto opening = OpenedAt
-				&& (crl::now() - OpenedAt) < kOpenWindow;
 			if (opening && !fresh) {
 				// the bottom message comes first, older ones follow
-				entry.delay = std::min(OpenedCount++, 8) * kOpenStagger;
+				entry.delay = std::min(_state->openedCount++, 8) * kOpenStagger;
 			}
 			i = entries.emplace(item->fullId(), entry).first;
-			LOG(("AnimatedMessages: entry for %1 (fresh %2, opening %3).").arg(item->id.bare).arg(fresh ? 1 : 0).arg(opening ? 1 : 0));
-		} else {
-			LOG(("AnimatedMessages: %1 not animated (not fresh, am_on_open off).").arg(item->id.bare));
 		}
 	}
 	if (i == end(entries)) {
 		return {};
 	}
 	auto &e = i->second;
-	{
-		static auto framesLogs = 0;
-		if (framesLogs < 80) {
-			++framesLogs;
-			LOG(("AnimatedMessages: playing %1, style %2, started %3, delay %4, elapsed %5.").arg(item->id.bare).arg(e.style).arg(e.started ? 1 : 0).arg(int(e.delay)).arg(int(e.started ? crl::now() - e.start : 0)));
-		}
-	}
 	if (!e.started) {
 		e.started = true;
 		e.start = crl::now() + e.delay;

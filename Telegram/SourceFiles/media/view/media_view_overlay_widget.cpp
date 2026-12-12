@@ -6518,10 +6518,53 @@ Ui::GL::ChosenRenderer OverlayWidget::chooseRenderer(
 	};
 }
 
+void OverlayWidget::paintMediaGlow(
+		not_null<Renderer*> renderer,
+		const QImage &source) {
+	if (_stories || source.isNull() || !Extera::Bool(u"media_glow"_q)
+			|| Extera::Bool(u"weak_device_mode"_q)) {
+		return;
+	}
+	if (_glowKey != source.cacheKey()) {
+		_glowKey = source.cacheKey();
+		_mediaGlow = QImage(32, 32, QImage::Format_ARGB32_Premultiplied);
+		_mediaGlow.fill(Qt::transparent);
+		auto painter = QPainter(&_mediaGlow);
+		painter.setOpacity(0.55);
+		painter.drawImage(QRect(3, 3, 26, 26), source.scaled(
+			10, 10, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+		painter.end();
+		for (auto y = 0; y != 32; ++y) {
+			for (auto x = 0; x != 32; ++x) {
+				const auto sx = std::clamp(x, 3, 28);
+				const auto sy = std::clamp(y, 3, 28);
+				const auto distance = std::max(std::abs(x - sx), std::abs(y - sy));
+				if (distance) {
+					auto color = _mediaGlow.pixelColor(sx, sy);
+					color.setAlpha(color.alpha() * (3 - distance) / 3);
+					_mediaGlow.setPixelColor(x, y, color);
+				}
+			}
+		}
+	}
+	auto geometry = contentGeometry();
+	const auto margin = 0.04 * (1 + std::clamp(Extera::Int(u"glow_size"_q), 0, 3));
+	const auto dx = geometry.rect.width() * margin;
+	const auto dy = geometry.rect.height() * margin;
+	geometry.rect.adjust(-dx, -dy, dx, dy);
+	geometry.controlsOpacity = 0.;
+	renderer->paintTransformedStaticContent(_mediaGlow, geometry, true, false, 1);
+}
+
 void OverlayWidget::paint(not_null<Renderer*> renderer) {
 	renderer->paintBackground();
 	if (contentShown()) {
 		if (videoShown()) {
+			if (!_stories && _documentMedia && Extera::Bool(u"media_glow"_q)) {
+				if (const auto thumb = _documentMedia->thumbnail()) {
+					paintMediaGlow(renderer, thumb->original());
+				}
+			}
 			renderer->paintTransformedVideoFrame(contentGeometry());
 			if (_streamed->instance.player().ready()) {
 				_streamed->instance.markFrameShown();
@@ -6537,6 +6580,9 @@ void OverlayWidget::paint(not_null<Renderer*> renderer) {
 			const auto fillTransparentBackground = (!_document
 				|| (!_document->sticker() && !_document->isVideoMessage()))
 				&& _staticContentTransparent;
+			if (_photo && !_blurred && !_staticContentTransparent) {
+				paintMediaGlow(renderer, _staticContent);
+			}
 			renderer->paintTransformedStaticContent(
 				_staticContent,
 				contentGeometry(),

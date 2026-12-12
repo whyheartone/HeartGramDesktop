@@ -444,15 +444,18 @@ HistoryInner::HistoryInner(
 	Assert(_theme != nullptr);
 
 	setAttribute(Qt::WA_AcceptTouchEvents);
-	LOG(("AnimatedMessages: HistoryInner created for peer %1.").arg(_peer->id.value));
-	Extera::AnimatedMessages::DebugNote(u"HistoryInner created"_q);
-	Extera::AnimatedMessages::NoteOpened();
+	session().data().itemIdChanged() | rpl::on_next([=](Data::Session::IdChange change) {
+		if (change.newId.peer == _peer->id) {
+			const auto old = FullMsgId(change.newId.peer, change.oldId);
+			_entrance.rekey(old, change.newId);
+			_extraSnapshots.remove(old);
+		}
+	}, lifetime());
 	_extraAnimation.init([=](crl::time) {
 		// WHY: other parts of the chat repaint on their own (clock, typing,
 		// reactions); such a paint has no animated row in it, so the loop
 		// lives until the animations end, not until one paint misses them.
-		if (!Extera::AnimatedMessages::Running()) {
-			LOG(("AnimatedMessages: loop finished."));
+		if (!_entrance.running()) {
 			_extraSnapshots.clear();
 			_extraAnimatedRect = QRect();
 			update();
@@ -513,10 +516,7 @@ HistoryInner::HistoryInner(
 			|| (_migrated && history == _migrated);
 	}) | rpl::on_next([=](not_null<HistoryItem*> item) {
 		checkAnnounceFirstMessages();
-		LOG(("AnimatedMessages: newItemAdded %1, out %2.").arg(item->id.bare).arg(item->out() ? 1 : 0));
-		if (!item->out()) {
-			Extera::AnimatedMessages::Mark(item);
-		}
+		_entrance.mark(item);
 		update();
 	}, lifetime());
 	setupThanosEffect();
@@ -1528,12 +1528,6 @@ void HistoryInner::startEffectOnRead(not_null<HistoryItem*> item) {
 void HistoryInner::paintEvent(QPaintEvent *e) {
 	const auto overlapped = _controller->contentOverlapped(this, e);
 	const auto pendingResized = hasPendingResizedItems();
-	static auto paintLogs = 0;
-	if (paintLogs < 60) {
-		++paintLogs;
-		Extera::AnimatedMessages::DebugNote(u"HistoryInner paintEvent"_q);
-		LOG(("AnimatedMessages: paintEvent, overlapped %1, pendingResized %2, clip %3x%4.").arg(overlapped ? 1 : 0).arg(pendingResized ? 1 : 0).arg(e->rect().width()).arg(e->rect().height()));
-	}
 	_readMetricsTracker->setScreenActive(!overlapped
 		&& !pendingResized
 		&& _widget->markingContentsRead());
@@ -1623,19 +1617,11 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 
 	auto animating = false;
 	auto animatedRect = QRect();
-	auto drawnViews = 0;
-	auto animatedViews = 0;
 	const auto drawAnimated = [&](not_null<Element*> view) {
-		static auto drawCalls = 0;
-		if (drawCalls < 60) {
-			++drawCalls;
-			LOG(("AnimatedMessages: drawAnimated for %1.").arg(view->data()->id.bare));
-		}
-		++drawnViews;
 		const auto band = (view->displayDate() && !view->data()->isService())
 			? view->displayedDateHeight()
 			: 0;
-		const auto frames = Extera::AnimatedMessages::FramesFor(
+		const auto frames = _entrance.framesFor(
 			view->data(),
 			QSize(width(), view->height()),
 			band);
@@ -1647,11 +1633,10 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			return;
 		}
 		animating = true;
-		++animatedViews;
 		// The message is drawn once into an image and only that image is
 		// moved and scaled while it animates, as Telegram's own reveal does.
 		auto &snapshot = _extraSnapshots[view->data()->fullId()];
-		if (snapshot.isNull() || snapshot.height() != view->height() * style::DevicePixelRatio()) {
+		if (snapshot.isNull() || snapshot.width() != width() * style::DevicePixelRatio() || snapshot.height() != view->height() * style::DevicePixelRatio()) {
 			const auto ratio = style::DevicePixelRatio();
 			snapshot = QImage(
 				QSize(width(), view->height()) * ratio,
@@ -2066,17 +2051,9 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 
 	_replyButtonManager->paint(p, context);
 	_reactionsManager->paint(p, context);
-	{
-		static auto endLogs = 0;
-		if (endLogs < 60) {
-			++endLogs;
-			LOG(("AnimatedMessages: paint done, views %1, animated %2, animating %3, loop running %4.").arg(drawnViews).arg(animatedViews).arg(animating ? 1 : 0).arg(_extraAnimation.animating() ? 1 : 0));
-		}
-	}
 	if (animating) {
 		_extraAnimatedRect = _extraAnimatedRect.united(animatedRect);
 		if (!_extraAnimation.animating()) {
-			LOG(("AnimatedMessages: loop started."));
 			_extraAnimation.start();
 		}
 	}

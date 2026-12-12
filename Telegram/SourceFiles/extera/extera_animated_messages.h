@@ -4,8 +4,10 @@
 
 #include <QtGui/QTransform>
 #include <optional>
+#include <memory>
 
 class HistoryItem;
+struct FullMsgId;
 
 // Entrance animation of new messages, after the "Animated Messages" plugin
 // by Natu: the same twelve styles, speeds, presets and intensity.
@@ -16,23 +18,25 @@ struct Frame {
 	QTransform transform;
 };
 
-void Mark(not_null<HistoryItem*> item);
-void NoteOpened();
-// Appends a line to animation_debug.txt next to the exe, independent of the main log.
-void DebugNote(const QString &line);
-
 struct Frames {
 	std::optional<Frame> message;
 	// For the date separator band (dateBand px at the top of the element).
 	std::optional<Frame> date;
 };
 
-// Called while painting; empty when the item has no running animation.
-[[nodiscard]] Frames FramesFor(
-	not_null<HistoryItem*> item,
-	QSize size,
-	int dateBand);
+class Controller final {
+public:
+	Controller();
+	~Controller();
 
-[[nodiscard]] bool Running();
+	void mark(not_null<HistoryItem*> item);
+	void rekey(FullMsgId oldId, FullMsgId newId);
+	[[nodiscard]] Frames framesFor(not_null<HistoryItem*> item, QSize size, int dateBand);
+	[[nodiscard]] bool running();
+
+private:
+	struct State;
+	std::unique_ptr<State> _state;
+};
 
 } // namespace Extera::AnimatedMessages

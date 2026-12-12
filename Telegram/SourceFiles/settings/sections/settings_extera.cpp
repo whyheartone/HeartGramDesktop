@@ -575,10 +575,11 @@ void AddLink(
 	});
 }
 
+template <typename Title>
 void AddSlider(
 		SectionBuilder &builder,
 		const QString &key,
-		const Phrase &title,
+		const Title &title,
 		std::vector<int> values,
 		std::vector<const Phrase*> captions,
 		Fn<QString(int)> text,
@@ -648,6 +649,9 @@ void AddSlider(
 					}
 				});
 
+			if (captions.empty()) {
+				return result;
+			}
 			const auto padding = st::settingsBigScalePadding;
 			const auto row = raw->add(
 				object_ptr<Ui::FixedHeightWidget>(
@@ -1495,6 +1499,44 @@ void BuildAppearance(SectionBuilder &builder) {
 	AddAbout(builder, tr::lng_extera_chat_list_about());
 
 	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Плитки списка чатов"_q, u"Chat list tiles"_q)));
+	builder.card([&] {
+		AddToggle(builder, u"md3_tile_background"_q, rpl::single(Extera::Text(
+			u"Подложка плиток"_q, u"Tile background"_q)));
+		const auto pixels = [](int value) { return QString::number(value); };
+		const auto radii = std::vector<int>{ 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28 };
+		AddSlider(builder, u"md3_tile_radius"_q, [] {
+			return rpl::single(Extera::Text(u"Внешние углы"_q, u"Outer corners"_q));
+		}, radii, {}, pixels);
+		AddSlider(builder, u"md3_tile_inner"_q, [] {
+			return rpl::single(Extera::Text(u"Внутренние углы"_q, u"Inner corners"_q));
+		}, radii, {}, pixels);
+		AddSlider(builder, u"md3_tile_gap"_q, [] {
+			return rpl::single(Extera::Text(u"Зазор между плитками"_q, u"Tile spacing"_q));
+		}, { 0, 1, 2, 3, 4, 5 }, {}, [](int value) {
+			return QString::number(2 * value);
+		});
+	});
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Эффекты"_q, u"Effects"_q)));
+	builder.card([&] {
+		AddToggle(builder, u"weak_device_mode"_q, rpl::single(Extera::Text(
+			u"Режим для слабых ПК"_q, u"Low power mode"_q)), {},
+			rpl::single(Extera::Text(
+				u"Приостанавливает анимации сообщений и набора, свечение и движение фона плеера."_q,
+				u"Pauses message and typing animations, media glow and player background motion."_q)), true);
+		AddToggle(builder, u"media_glow"_q, rpl::single(Extera::Text(
+			u"Свечение фото и видео"_q, u"Photo and video glow"_q)));
+		AddSlider(builder, u"glow_size"_q, [] {
+			return rpl::single(Extera::Text(u"Размер свечения"_q, u"Glow size"_q));
+		}, { 0, 1, 2, 3 }, {}, [](int value) {
+			return QString::number(value + 1);
+		});
+	});
+
+	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_folders());
 	builder.card([&] {
 		AddChoice(
@@ -1705,6 +1747,21 @@ void BuildChats(SectionBuilder &builder) {
 			rpl::single(Extera::Text(
 				u"Анимация ввода текста"_q,
 				u"Typing animation"_q)));
+		AddSlider(builder, u"ta_duration"_q, [] {
+			return rpl::single(Extera::Text(u"Длительность появления букв"_q, u"Letter duration"_q));
+		}, { 160, 260, 380, 520 }, {}, [](int value) {
+			return QString::number(value) + Extera::Text(u" мс"_q, u" ms"_q);
+		});
+		AddSlider(builder, u"ta_character"_q, [] {
+			return rpl::single(Extera::Text(u"Появление букв"_q, u"Letter animation"_q));
+		}, { 0, 1, 2, 3 }, {}, [](int value) {
+			switch (value) {
+			case 1: return Extera::Text(u"Снизу"_q, u"From below"_q);
+			case 2: return Extera::Text(u"Сверху"_q, u"From above"_q);
+			case 3: return Extera::Text(u"С перелётом"_q, u"Overshoot"_q);
+			default: return Extera::Text(u"Плавно"_q, u"Fade"_q);
+			}
+		});
 		AddToggle(
 			builder,
 			u"online_indicator"_q,

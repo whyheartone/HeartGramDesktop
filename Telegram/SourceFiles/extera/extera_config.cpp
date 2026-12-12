@@ -89,6 +89,9 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"remove_message_tail"_q, false },
 		{ u"edited_icon"_q, false },
 		{ u"typing_animation"_q, true },
+		{ u"ta_duration"_q, 260 },
+		{ u"ta_character"_q, 0 },
+		{ u"md3_tile_background"_q, true },
 		{ u"update_auto"_q, true },
 		{ u"update_prerelease"_q, false },
 		{ u"wsproxy_enabled"_q, false },
@@ -116,6 +119,12 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"md3_switches"_q, true },
 		{ u"md3_sliders"_q, true },
 		{ u"md3_chat_list"_q, false },
+		{ u"md3_tile_radius"_q, 20 },
+		{ u"md3_tile_inner"_q, 6 },
+		{ u"md3_tile_gap"_q, 1 },
+		{ u"weak_device_mode"_q, false },
+		{ u"media_glow"_q, false },
+		{ u"glow_size"_q, 1 },
 		{ u"md3_menus"_q, false },
 		{ u"md3_settings"_q, false },
 		{ u"md3_dialogs"_q, false },
@@ -196,10 +205,13 @@ void Config::setWorkingDir(const QString &path) {
 	_loaded = false;
 	_values = QJsonObject();
 	load();
+	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
+	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
 	AyuUiSettings::setMaterialMenus(boolValue(u"md3_menus"_q));
 	AyuUiSettings::setMaterialDialogs(boolValue(u"md3_dialogs"_q));
 	AyuUiSettings::setMaterialSettings(boolValue(u"md3_settings"_q));
-	AyuUiSettings::setTypingAnimation(boolValue(u"typing_animation"_q));
+	AyuUiSettings::setTypingAnimation(
+		boolValue(u"typing_animation"_q) && !boolValue(u"weak_device_mode"_q));
 }
 
 QString Config::path() const {
@@ -246,16 +258,21 @@ void Config::set(const QString &key, QJsonValue value) {
 		_values.insert(key, value);
 	}
 	_saveTimer.callOnce(kSaveDelay);
-	if (key == u"md3_menus"_q) {
+	if (key == u"ta_duration"_q) {
+		qApp->setProperty("hgTypingDuration", intValue(key));
+	} else if (key == u"ta_character"_q) {
+		qApp->setProperty("hgTypingStyle", intValue(key));
+	} else if (key == u"md3_menus"_q) {
 		AyuUiSettings::setMaterialMenus(boolValue(key));
 	} else if (key == u"md3_dialogs"_q) {
 		AyuUiSettings::setMaterialDialogs(boolValue(key));
 	} else if (key == u"md3_settings"_q) {
 		AyuUiSettings::setMaterialSettings(boolValue(key));
-	} else if (key == u"typing_animation"_q) {
-		AyuUiSettings::setTypingAnimation(boolValue(key));
+	} else if (key == u"typing_animation"_q || key == u"weak_device_mode"_q) {
+		AyuUiSettings::setTypingAnimation(
+			boolValue(u"typing_animation"_q) && !boolValue(u"weak_device_mode"_q));
 	}
-	if (key.startsWith(u"md3_"_q)) {
+	if (key.startsWith(u"md3_"_q) || key == u"weak_device_mode"_q) {
 		RepaintAll();
 	}
 	_changes.fire_copy(key);

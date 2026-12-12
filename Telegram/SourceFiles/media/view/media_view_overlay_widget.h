@@ -724,6 +724,9 @@ private:
 	bool _cursorOverriden = false;
 	int32 _dragging = 0;
 	QImage _staticContent;
+	QImage _mediaGlow;
+	qint64 _glowKey = 0;
+	void paintMediaGlow(not_null<Renderer*> renderer, const QImage &source);
 	bool _staticContentTransparent = false;
 	bool _blurred = true;
 	bool _reShow = false;

@@ -1255,6 +1255,7 @@ Screen::Screen(
 
 	_from = _to = MakePalette(DefaultPlayerSeed(), PlayerLightTheme());
 	rpl::merge(
+		Extera::Config::Instance().boolChanges(u"weak_device_mode"_q) | rpl::to_empty,
 		Extera::Config::Instance().boolChanges(u"player_live_gradient"_q) | rpl::to_empty,
 		Extera::Config::Instance().boolChanges(u"player_rhythm"_q) | rpl::to_empty
 	) | rpl::on_next([=] {
@@ -2691,11 +2692,13 @@ void Screen::paintBackground(QPainter &p, const PlayerPalette &c) {
 }
 
 bool Screen::rhythmActive() const {
-	return _hasCover && _playing && Extera::Bool(u"player_rhythm"_q);
+	return _hasCover && _playing && Extera::Bool(u"player_rhythm"_q)
+		&& !Extera::Bool(u"weak_device_mode"_q);
 }
 
 bool Screen::liveActive() const {
-	return Extera::Bool(u"player_live_gradient"_q);
+	return Extera::Bool(u"player_live_gradient"_q)
+		&& !Extera::Bool(u"weak_device_mode"_q);
 }
 
 // The backdrop of the PulseSync heart mod: three soft spots in the cover

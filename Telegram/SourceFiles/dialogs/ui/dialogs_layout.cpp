@@ -535,27 +535,29 @@ void PaintStreamerRow(
 
 constexpr auto kTileSide = 6;
 constexpr auto kTileContentShift = 11;
-constexpr auto kTileOuterRadius = 20;
-constexpr auto kTileInnerRadius = 6;
-constexpr auto kTileGap = 1;
-constexpr auto kTileGroupGap = 3;
 
 [[nodiscard]] QColor TileColor(const PaintContext &context) {
-	return anim::color(context.currentBg->color(), st::windowFg->c, 0.03);
+	return Extera::Bool(u"md3_tile_background"_q)
+		? anim::color(context.currentBg->color(), st::windowFg->c, 0.03)
+		: context.currentBg->color();
 }
 
 [[nodiscard]] QPainterPath TilePath(
 		QRect geometry,
 		const PaintContext &context,
 		int side) {
-	const auto top = style::ConvertScale(
-		context.tileFirst ? kTileGroupGap : kTileGap);
-	const auto bottom = style::ConvertScale(
-		context.tileLast ? kTileGroupGap : kTileGap);
-	const auto big = std::min(
-		qreal(style::ConvertScale(kTileOuterRadius)),
-		geometry.height() * 0.33);
-	const auto small = qreal(style::ConvertScale(kTileInnerRadius));
+	const auto gap = std::clamp(Extera::Int(u"md3_tile_gap"_q), 0, 5);
+	const auto top = style::ConvertScale(gap + (context.tileFirst ? 2 : 0));
+	const auto bottom = style::ConvertScale(gap + (context.tileLast ? 2 : 0));
+	const auto limit = std::max(0, std::min(
+		geometry.width() - 2 * side,
+		geometry.height() - top - bottom)) / 2.;
+	const auto radius = [&](const QString &key) {
+		return std::min(limit, qreal(style::ConvertScale(
+			std::clamp(Extera::Int(key), 0, 28))));
+	};
+	const auto big = radius(u"md3_tile_radius"_q);
+	const auto small = radius(u"md3_tile_inner"_q);
 	const auto upper = context.tileFirst ? big : small;
 	const auto lower = context.tileLast ? big : small;
 	const auto r = QRectF(

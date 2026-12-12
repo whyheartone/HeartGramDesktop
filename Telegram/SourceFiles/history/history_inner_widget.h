@@ -27,6 +27,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QPainterPath>
 
+#include "extera/extera_animated_messages.h"
+
 struct ClickContext;
 struct ClickHandlerContext;
 struct HistorySelectedTextParts;
@@ -725,6 +727,7 @@ private:
 
 	bool _scrollDateShown = false;
 	Ui::Animations::Simple _scrollDateOpacity;
+	Extera::AnimatedMessages::Controller _entrance;
 	Ui::Animations::Basic _extraAnimation;
 	QRect _extraAnimatedRect;
 	base::flat_map<FullMsgId, QImage> _extraSnapshots;
