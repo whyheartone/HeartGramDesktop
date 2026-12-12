@@ -140,6 +140,8 @@ jobs:
             ${{ runner.OS }}-qt6-v2-
 
       - name: Libraries.
+        env:
+          SKIP_DUMPSYMS: '1'
         run: |
           %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
 
