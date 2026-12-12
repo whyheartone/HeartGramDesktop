@@ -22,7 +22,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_inner_widget.h"
 #include "extera/extera_streamer.h"
 #include "info/profile/info_profile_icon.h"
-#include "info/profile/info_profile_section_stack.h"
 #include "info/profile/info_profile_top_bar.h"
 #include "info/profile/info_profile_values.h"
 #include "info/profile/info_profile_widget.h"
@@ -31,13 +30,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/stories/info_stories_widget.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "media/stories/media_stories_post.h"
 #include "mtproto/sender.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/sub_tabs.h"
-#include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -46,8 +44,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/vertical_list.h"
 #include "ui/ui_utility.h"
+#include "ui/vertical_list.h"
+
 #include "styles/style_credits.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"
@@ -283,7 +282,8 @@ void InnerWidget::setupTop() {
 	} else if (_isStackBottom || _myProfile) {
 		if (_peer->isSelf()) {
 			createProfileTop();
-		} else if (_peer->owner().stories().hasArchive(_peer)) {
+		} else if (_peer->owner().stories().hasArchive(_peer)
+			|| ::Media::Stories::CanPostStory(_peer)) {
 			createButtons();
 		} else {
 			startTop();
@@ -317,43 +317,63 @@ void InnerWidget::createProfileTop() {
 				_topBarColor.value());
 		}
 	}
-	auto stack = SectionStack(_top);
-	BuildProfileDetailsSections(
-		stack,
+	const auto skip = st::infoProfileSkip;
+	Ui::AddSkip(_top, skip);
+	auto blocks = Ui::VerticalBlocks(_top, {
+		.skip = skip,
+		.duration = st::infoSlideDuration,
+	});
+	Profile::AddDetailsBlocks(
+		blocks,
 		_controller,
 		_peer,
 		nullptr,
 		nullptr,
 		{ v::null });
 
-	stack.addPlainSeparator();
-	const auto addButton = [&](object_ptr<Ui::SlideWrap<>> button) {
-		const auto raw = button.data();
-		stack.add({
-			.widget = std::move(button),
-			.shown = raw->toggledValue(),
-		});
-		return raw;
-	};
-	const auto buttons = {
-		addButton(makeGiftsButton()),
-		addButton(makeArchiveButton()),
-		addButton(makeRecentButton()),
-	};
-	stack.finalize();
+	blocks.addSeparator();
 	// Layout insertion shows even wrappers whose initial toggle is off.
-	for (const auto button : buttons) {
-		button->finishAnimating();
-	}
+	blocks.add(makeGiftsButton())->finishAnimating();
+	blocks.add(makeArchiveButton())->finishAnimating();
+	blocks.add(makeRecentButton())->finishAnimating();
+	Ui::AddSkip(_top, skip);
 
 	finalizeTop(false);
 }
 
 void InnerWidget::createButtons() {
 	startTop();
+	if (auto post = makePostButton()) {
+		_top->add(std::move(post))->finishAnimating();
+	}
 	_top->add(makeArchiveButton())->finishAnimating();
 	_top->add(makeRecentButton())->finishAnimating();
 	finalizeTop();
+}
+
+object_ptr<Ui::SlideWrap<>> InnerWidget::makePostButton() {
+	Expects(_top != nullptr);
+
+	if (!::Media::Stories::CanPostStory(_peer)) {
+		return nullptr;
+	}
+	auto wrap = object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+		_top,
+		object_ptr<Ui::SettingsButton>(
+			_top,
+			tr::lng_story_post_button(),
+			st::infoSharedMediaButton));
+	const auto post = wrap.data()->entity();
+	post->addClickHandler([=] {
+		::Media::Stories::PostStory(
+			_controller->parentController(),
+			_peer);
+	});
+	object_ptr<Profile::FloatingIcon>(
+		post,
+		st::infoIconMediaStories,
+		st::infoSharedMediaButtonIconPosition)->show();
+	return wrap;
 }
 
 object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
@@ -377,11 +397,14 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
 		return stories->albumIdsCount(_peer->id, kArchive);
 	}) | rpl::start_spawning(_top->lifetime());
 
+	const auto title = _peer->isSelf()
+		? tr::lng_stories_profile_archive_button
+		: tr::lng_stories_archive_button;
 	auto wrap = object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 		_top,
 		object_ptr<Ui::SettingsButton>(
 			_top,
-			tr::lng_stories_archive_button(),
+			title(),
 			st::infoSharedMediaButton));
 	const auto archiveWrap = wrap.data();
 	archiveWrap->setDuration(
@@ -403,7 +426,7 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
 		archive,
 		std::move(label),
 		st::infoSharedMediaButton,
-		tr::lng_stories_archive_button());
+		title());
 	object_ptr<Profile::FloatingIcon>(
 		archive,
 		st::infoIconMediaStoriesArchive,
@@ -418,7 +441,9 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeRecentButton() {
 		_top,
 		object_ptr<Ui::SettingsButton>(
 			_top,
-			tr::lng_stories_recent_button(),
+			_peer->isSelf()
+				? tr::lng_stories_profile_recent_button()
+				: tr::lng_stories_recent_button(),
 			st::infoSharedMediaButton));
 	const auto recentWrap = wrap.data();
 
@@ -711,7 +736,7 @@ void InnerWidget::refreshEmpty() {
 		&& albumId
 		&& (albumId != Data::kStoriesAlbumIdArchive)
 		&& _peer->canEditStories();
-	_albumEmpty = albumCanAdd;
+	_albumEmpty = albumCanAdd || (albumId == Data::kStoriesAlbumIdSaved);
 	if (albumCanAdd) {
 		auto empty = object_ptr<Ui::VerticalLayout>(this);
 		empty->add(

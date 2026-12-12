@@ -6,6 +6,18 @@
 
 cmake_minimum_required(VERSION 3.25...3.31)
 
+find_package(Git REQUIRED)
+foreach(hg_module IN ITEMS codegen lib_ui)
+    set(hg_patch "${CMAKE_CURRENT_SOURCE_DIR}/heartgram-tools/${hg_module}.patch")
+    set(hg_path "${CMAKE_CURRENT_SOURCE_DIR}/Telegram/${hg_module}")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${hg_patch}"
+        WORKING_DIRECTORY "${hg_path}" RESULT_VARIABLE hg_status ERROR_QUIET)
+    if(NOT hg_status EQUAL 0)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${hg_patch}"
+            WORKING_DIRECTORY "${hg_path}" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+endforeach()
+
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 include(cmake/validate_special_target.cmake)

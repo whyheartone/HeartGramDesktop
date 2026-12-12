@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/components/recent_inline_bots.h"
 #include "data/components/top_peers.h"
 #include "data/stickers/data_stickers.h"
+#include "data/stickers/data_stickers_settings.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
@@ -55,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rect.h"
 #include "ui/round_rect.h"
 #include "ui/ui_utility.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_dialogs.h"
@@ -102,8 +104,8 @@ template <typename T, typename U>
 class FieldAutocomplete::Inner final : public Ui::RpWidget {
 public:
 	struct ScrollTo {
-		int top;
-		int bottom;
+		int top = 0;
+		int bottom = 0;
 	};
 
 	Inner(
@@ -142,8 +144,8 @@ public:
 
 private:
 	void paintEvent(QPaintEvent *e) override;
-	void paintStickers(Painter &p, QRect clip);
-	void paintRows(Painter &p, QRect clip);
+	void paintStickers(QPainter &p, QRect clip);
+	void paintRows(QPainter &p, QRect clip);
 	void paintShadow(QPainter &p, int top);
 	void resizeEvent(QResizeEvent *e) override;
 
@@ -372,7 +374,7 @@ auto FieldAutocomplete::choosingProcesses() const
 FieldAutocomplete::~FieldAutocomplete() = default;
 
 void FieldAutocomplete::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto opacity = _opacityAnimation.value(_hiding ? 0. : 1.);
 	if (opacity < 1.) {
@@ -1131,7 +1133,7 @@ FieldAutocomplete::Inner::Inner(
 }
 
 void FieldAutocomplete::Inner::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 	if (clip != rect()) {
@@ -1152,7 +1154,7 @@ void FieldAutocomplete::Inner::paintShadow(QPainter &p, int top) {
 	p.fillRect(left, top, width() - left, st::lineWidth, st::shadowFg);
 }
 
-void FieldAutocomplete::Inner::paintStickers(Painter &p, QRect clip) {
+void FieldAutocomplete::Inner::paintStickers(QPainter &p, QRect clip) {
 	_pathGradient->startFrame(
 		0,
 		width(),
@@ -1233,7 +1235,7 @@ void FieldAutocomplete::Inner::paintStickers(Painter &p, QRect clip) {
 						},
 						paused ? 0 : now));
 			} else if (const auto image = media->getStickerSmall()) {
-				p.drawPixmapLeft(innerPos, width(), image->pix(size));
+				Ui::DrawPixmapLeft(p, innerPos, width(), image->pix(size));
 			} else {
 				PaintStickerThumbnailPath(
 					p,
@@ -1255,7 +1257,7 @@ void FieldAutocomplete::Inner::paintStickers(Painter &p, QRect clip) {
 	}
 }
 
-void FieldAutocomplete::Inner::paintRows(Painter &p, QRect clip) {
+void FieldAutocomplete::Inner::paintRows(QPainter &p, QRect clip) {
 	const auto mentionLeft = 2 * st::mentionPadding.left()
 		+ st::mentionPhotoSize;
 	const auto mentionWidth = width()
@@ -2185,8 +2187,9 @@ void InitFieldAutocomplete(
 		}
 	}, raw->lifetime());
 
-	peer->owner().stickers().updated(
-		Data::StickersType::Stickers
+	rpl::merge(
+		peer->owner().stickers().updated(Data::StickersType::Stickers),
+		Data::StickerSuggestionsValue() | rpl::skip(1) | rpl::to_empty
 	) | rpl::on_next(updateStickersByEmoji, raw->lifetime());
 
 	QObject::connect(

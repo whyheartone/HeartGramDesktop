@@ -7,9 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/flags.h"
 #include "history/view/history_view_object.h"
 #include "ui/text/text.h"
-#include "base/flags.h"
+
+class QPainter;
 
 namespace Ui {
 struct ChatPaintContext;
@@ -80,7 +82,7 @@ public:
 	[[nodiscard]] bool isSignedAuthorElided() const;
 
 	void paint(
-		Painter &p,
+		QPainter &p,
 		QPoint position,
 		int outerWidth,
 		bool unread,
@@ -107,7 +109,7 @@ private:
 	[[nodiscard]] int countEffectMaxWidth() const;
 	[[nodiscard]] int countEffectHeight(int newWidth) const;
 	void paintEffect(
-		Painter &p,
+		QPainter &p,
 		QPoint origin,
 		int left,
 		int top,
