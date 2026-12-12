@@ -9,6 +9,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "extera/extera_config.h"
 
+#include "api/api_polls.h"
+#include "apiwrap.h"
+#include "base/qt/qt_key_modifiers.h"
+#include "base/crc32hash.h"
+#include "base/timer.h"
+#include "base/unixtime.h"
+#include "calls/calls_instance.h"
 #include "core/click_handler_types.h"
 #include "core/ui_integration.h" // TextContext
 #include "data/stickers/data_custom_emoji.h"
@@ -44,7 +51,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "poll/poll_link_thumbnail.h"
 #include "poll/poll_media_upload.h"
-#include "ui/chat/chat_style.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/chat/message_bubble.h"

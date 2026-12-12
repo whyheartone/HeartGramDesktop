@@ -43,8 +43,6 @@ constexpr auto kMaxSessionsCount = 8;
 [[nodiscard]] std::size_t StartSessionsCount() {
 	return std::size_t(1 + DownloadBoost());
 }
-constexpr auto kMaxTaskDataParts = 2 * kMaxSessionsCount
-	* (kMaxWaitedInSession / kDownloadPartSize);
 constexpr auto kMaxTrackedSessionRemoves = 64;
 constexpr auto kRetryAddSessionTimeout = 8 * crl::time(1000);
 constexpr auto kRetryAddSessionSuccesses = 3;
@@ -523,7 +521,9 @@ bool DownloadMtprotoTask::readyToLoadPart() const {
 	const auto parts = int(_sentRequests.size())
 		- (_cdnHashesRequestId ? 1 : 0)
 		+ int(_cdnUncheckedParts.size());
-	if (parts >= kMaxTaskDataParts) {
+	const auto maxTaskDataParts = 2 * kMaxSessionsCount
+		* (MaxWaitedInSession() / kDownloadPartSize);
+	if (parts >= maxTaskDataParts) {
 		return false;
 	}
 	return !_resendOffsets.empty() || readyToRequest();

@@ -345,9 +345,7 @@ OptionRow AddOption(
 		inner,
 		name,
 		description,
-		(!referrer.isEmpty() || option.relevant())
-			? st::settingsButtonNoIcon
-			: st::settingsOptionDisabled);
+		!referrer.isEmpty() || option.relevant());
 	if (!referrer.isEmpty()) {
 		button->addClickHandler([=] {
 			const auto resolved = ResolveReferrer(

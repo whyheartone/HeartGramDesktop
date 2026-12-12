@@ -36,7 +36,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/features/message_shot/message_shot.h"
-#include "ayu/ui/ayu_userpic.h"
 #include "ayu/features/filters/filters_controller.h"
 
 
@@ -718,15 +717,7 @@ void InlineList::validateTagBg(const QColor &color) const {
 void InlineList::paintTagBg(
 		QPainter &p,
 		const QRect &fill,
-		const QColor &color,
-		float64 opacity) const {
-	p.setOpacity(opacity);
-	if (!areTags()) {
-		const auto radius = AyuUserpic::ComputeRadiusF(fill.height());
-		p.setBrush(color);
-		p.drawRoundedRect(fill, radius, radius);
-		return;
-	}
+		const QColor &color) const {
 	validateTagBg(color);
 	const auto ratio = style::DevicePixelRatio();
 	const auto left = st::reactionInlineTagLeftRadius;
