@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - tg-7.4.1
+      - main
     tags:
       - 'v*'
   workflow_dispatch:

@@ -1211,7 +1211,9 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	const auto cover = QRect(0, 0, width(), st::mainMenuCoverHeight);
 
 	p.fillRect(clip, st::mainMenuBg);
-	if (AyuUiSettings::isMaterialSettings() && cover.intersects(clip)) {
+	if (AyuUiSettings::isMaterialSettings()
+			&& !AyuUiSettings::removeButtonBacking()
+			&& cover.intersects(clip)) {
 		auto hq = PainterHighQualityEnabler(p);
 		const auto side = style::ConvertScale(8);
 		const auto tile = QRectF(cover).adjusted(

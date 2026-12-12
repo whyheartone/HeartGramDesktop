@@ -22,10 +22,10 @@ index fbfc1c3..fd34e9b 100644
      ui/widgets/menu/menu_item_base.h
 diff --git a/ayu/ayu_ui_settings.cpp b/ayu/ayu_ui_settings.cpp
 new file mode 100644
-index 0000000..3207fa8
+index 0000000..ac46b4c
 --- /dev/null
 +++ b/ayu/ayu_ui_settings.cpp
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,117 @@
 +// This is the source code of AyuGram for Desktop.
 +//
 +// We do not and cannot prevent the use of our code,
@@ -44,6 +44,7 @@ index 0000000..3207fa8
 +double wideMultiplier = 1.0;
 +bool materialSwitches;
 +bool materialMenus = false;
++bool noButtonBacking = false;
 +bool materialDialogs = false;
 +bool materialSettings = false;
 +bool typingAnimation = true;
@@ -79,6 +80,14 @@ index 0000000..3207fa8
 +
 +bool isMaterialSwitches() {
 +	return materialSwitches;
++}
++
++void setNoButtonBacking(bool val) {
++	noButtonBacking = val;
++}
++
++bool removeButtonBacking() {
++	return noButtonBacking;
 +}
 +
 +void setMaterialMenus(bool val) {
@@ -136,10 +145,10 @@ index 0000000..3207fa8
 +}
 diff --git a/ayu/ayu_ui_settings.h b/ayu/ayu_ui_settings.h
 new file mode 100644
-index 0000000..bc1fe0c
+index 0000000..2c9893b
 --- /dev/null
 +++ b/ayu/ayu_ui_settings.h
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,42 @@
 +// This is the source code of AyuGram for Desktop.
 +//
 +// We do not and cannot prevent the use of our code,
@@ -163,6 +172,8 @@ index 0000000..bc1fe0c
 +void setMaterialSwitches(bool val);
 +bool isMaterialSwitches();
 +
++void setNoButtonBacking(bool val);
++bool removeButtonBacking();
 +void setMaterialMenus(bool val);
 +bool isMaterialMenus();
 +void setMaterialSettings(bool val);
@@ -604,7 +615,7 @@ index 948271f..31dc838 100644
  		paintTop(p);
  	}
 diff --git a/ui/widgets/buttons.cpp b/ui/widgets/buttons.cpp
-index efd3151..6a2e50e 100644
+index efd3151..b040d69 100644
 --- a/ui/widgets/buttons.cpp
 +++ b/ui/widgets/buttons.cpp
 @@ -16,8 +16,16 @@
@@ -830,7 +841,7 @@ index efd3151..6a2e50e 100644
  
  	const auto outerw = width();
  	paintText(p, paintOver, outerw);
-@@ -1009,6 +1188,22 @@ void SettingsButton::paintBg(
+@@ -1009,6 +1188,24 @@ void SettingsButton::paintBg(
  		QPainter &p,
  		const QRect &rect,
  		bool over) const {
@@ -838,7 +849,9 @@ index efd3151..6a2e50e 100644
 +		return;
 +	}
 +	if (_tiled) {
-+		p.fillRect(rect, _st.textBg);
++		if (!AyuUiSettings::removeButtonBacking()) {
++			p.fillRect(rect, _st.textBg);
++		}
 +		auto hq = PainterHighQualityEnabler(p);
 +		const auto path = SettingsTilePath(
 +			QRect(0, 0, width(), height()),
@@ -853,7 +866,7 @@ index efd3151..6a2e50e 100644
  	p.fillRect(rect, over ? _st.textBgOver : _st.textBg);
  }
  
-@@ -1022,10 +1217,14 @@ void SettingsButton::paintText(QPainter &p, bool over, int outerw) const {
+@@ -1022,10 +1219,14 @@ void SettingsButton::paintText(QPainter &p, bool over, int outerw) const {
  		: over
  		? _st.textFgOver
  		: _st.textFg);
@@ -869,7 +882,7 @@ index efd3151..6a2e50e 100644
  		available,
  		outerw,
  		_allowTextLines);
-@@ -1059,7 +1258,11 @@ QRect SettingsButton::maybeToggleRect() const {
+@@ -1059,7 +1260,11 @@ QRect SettingsButton::maybeToggleRect() const {
  }
  
  int SettingsButton::resizeGetHeight(int newWidth) {
@@ -1330,13 +1343,15 @@ index 0000000..b227e69
 +
 +} // namespace Ui::Menu
 diff --git a/ui/widgets/menu/menu_common.h b/ui/widgets/menu/menu_common.h
-index fcc3ef1..f5d57b8 100644
+index fcc3ef1..d609e88 100644
 --- a/ui/widgets/menu/menu_common.h
 +++ b/ui/widgets/menu/menu_common.h
-@@ -6,6 +6,10 @@
+@@ -6,6 +6,12 @@
  //
  #pragma once
  
++class QPainterPath;
++
 +namespace style {
 +struct Menu;
 +} // namespace style
@@ -1344,10 +1359,11 @@ index fcc3ef1..f5d57b8 100644
  namespace Ui::Menu {
  
  class ItemBase;
-@@ -24,4 +28,15 @@ struct CallbackData {
+@@ -24,4 +30,16 @@ struct CallbackData {
  	bool preventClose = false;
  };
  
++[[nodiscard]] QPainterPath ItemTilePath(int width, int height, bool first, bool last);
 +[[nodiscard]] QImage ItemTileMask(QSize size, bool first, bool last);
 +
 +bool PaintItemTile(
@@ -1470,10 +1486,19 @@ index e60b554..28e2c9d 100644
  			_padding.left(),
  			_padding.top(),
 diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
-index 6a41ea2..aec77b5 100644
+index 6a41ea2..1b45fd5 100644
 --- a/ui/widgets/popup_menu.cpp
 +++ b/ui/widgets/popup_menu.cpp
-@@ -21,6 +21,10 @@
+@@ -5,6 +5,8 @@
+ // https://github.com/desktop-app/legal/blob/master/LEGAL
+ //
+ #include "ui/widgets/popup_menu.h"
++#include "ui/widgets/menu/menu_common.h"
++#include <QtGui/QPainterPath>
+ 
+ #include "base/platform/base_platform_info.h"
+ #include "base/invoke_queued.h"
+@@ -21,6 +23,10 @@
  #include "base/timer.h"
  #include "ui/ui_utility.h"
  
@@ -1484,7 +1509,7 @@ index 6a41ea2..aec77b5 100644
  #include <QtGui/QtEvents>
  #include <QtGui/QCursor>
  #include <QtGui/QPainter>
-@@ -107,7 +111,8 @@ struct PopupMenu::SubmenuAim {
+@@ -107,7 +113,8 @@ struct PopupMenu::SubmenuAim {
  PopupMenu::PopupMenu(QWidget *parent, const style::PopupMenu &st)
  : RpWidget(parent)
  , _st(st)
@@ -1494,7 +1519,34 @@ index 6a41ea2..aec77b5 100644
  , _boxShadow(_st.shadow)
  , _scroll(this, st::defaultMultiSelect.scroll)
  , _menu(_scroll->setOwnedWidget(
-@@ -275,7 +280,7 @@ void PopupMenu::updateRoundingOverlay() {
+@@ -271,11 +278,34 @@ void PopupMenu::updateRoundingOverlay() {
+ 		}
+ 		auto p = QPainter(_roundingOverlay.data());
+ 		auto hq = PainterHighQualityEnabler(p);
++		if (AyuUiSettings::isMaterialMenus()
++				&& AyuUiSettings::removeButtonBacking()
++				&& !_switchState) {
++			auto gaps = QPainterPath();
++			gaps.setFillRule(Qt::OddEvenFill);
++			gaps.addRect(QRectF(rect()));
++			for (const auto &item : _menu->items()) {
++				if (item->isSeparator() || item->isHidden()
++						|| item->width() <= style::ConvertScale(12)
++						|| item->height() <= style::ConvertScale(4)) {
++					continue;
++				}
++				const auto pos = item->mapTo(this, QPoint());
++				gaps.addPath(Menu::ItemTilePath(
++					item->width(),
++					item->height(),
++					item->sectionFirst(),
++					item->sectionLast()).translated(pos.x(), pos.y()));
++			}
++			p.setCompositionMode(QPainter::CompositionMode_Clear);
++			p.fillPath(gaps, Qt::black);
++			return;
++		}
+ 		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
  		_roundRect.paint(p, _inner, RectPart::AllCorners);
  		if (!_grabbingForPanelAnimation) {
  			p.setCompositionMode(QPainter::CompositionMode_SourceOver);
@@ -1503,7 +1555,7 @@ index 6a41ea2..aec77b5 100644
  		}
  	}, _roundingOverlay->lifetime());
  
-@@ -854,6 +859,9 @@ void PopupMenu::showStarted() {
+@@ -854,6 +884,9 @@ void PopupMenu::showStarted() {
  		if (weak) {
  			startShowAnimation();
  		}
@@ -1513,19 +1565,21 @@ index 6a41ea2..aec77b5 100644
  		return;
  	} else if (!_hiding) {
  		return;
-@@ -893,9 +901,9 @@ void PopupMenu::prepareShowAnimation() {
+@@ -893,9 +926,10 @@ void PopupMenu::prepareShowAnimation() {
  
  	const auto pixelRatio = style::DevicePixelRatio();
  	_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
 -	_showAnimation->setFinalImage(std::move(cache), QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio), _st.radius);
-+	_showAnimation->setFinalImage(std::move(cache), QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio), _radius);
- 	if (_useTransparency) {
+-	if (_useTransparency) {
 -		_showAnimation->setCornerMasks(Images::CornersMask(_st.radius));
++	_showAnimation->setFinalImage(std::move(cache), QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio), _radius);
++	if (_useTransparency && !(AyuUiSettings::isMaterialMenus()
++			&& AyuUiSettings::removeButtonBacking())) {
 +		_showAnimation->setCornerMasks(Images::CornersMask(_radius));
  	} else {
  		_showAnimation->setSkipShadow(true);
  	}
-@@ -1208,6 +1216,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
+@@ -1208,6 +1242,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
  	if (::Platform::IsWindows()) {
  		ForceFullRepaintSync(this);
  	}
@@ -1533,6 +1587,17 @@ index 6a41ea2..aec77b5 100644
  	// show() goes all the way into the platform window, deep enough for the
  	// owner to destroy this menu from inside it - a QCocoaWindow freed inside
  	// its own setVisible() is the reported shape - so nothing below may touch
+@@ -1276,6 +1311,10 @@ void PopupMenu::setupMenuWidget() {
+ 	) | rpl::on_next([=](int scrollTop, int scrollHeight, int) {
+ 		const auto scrollBottom = scrollTop + scrollHeight;
+ 		paddingWrap->setVisibleTopBottom(scrollTop, scrollBottom);
++		if (_roundingOverlay && AyuUiSettings::isMaterialMenus()
++				&& AyuUiSettings::removeButtonBacking()) {
++			_roundingOverlay->update();
++		}
+ 	}, paddingWrap->lifetime());
+ 
+ 	_menu->scrollToRequests(
 diff --git a/ui/widgets/popup_menu.h b/ui/widgets/popup_menu.h
 index 304d48e..87a27fa 100644
 --- a/ui/widgets/popup_menu.h
@@ -1582,10 +1647,14 @@ index d6f416b..1692d71 100644
  }
  
 diff --git a/ui/widgets/side_bar_button.cpp b/ui/widgets/side_bar_button.cpp
-index b630fc9..c2419da 100644
+index b630fc9..9f468e9 100644
 --- a/ui/widgets/side_bar_button.cpp
 +++ b/ui/widgets/side_bar_button.cpp
-@@ -8,9 +8,12 @@
+@@ -5,12 +5,16 @@
+ // https://github.com/desktop-app/legal/blob/master/LEGAL
+ //
+ #include "ui/widgets/side_bar_button.h"
++#include "ayu/ayu_ui_settings.h"
  
  #include "ui/effects/ripple_animation.h"
  #include "ui/painter.h"
@@ -1598,7 +1667,16 @@ index b630fc9..c2419da 100644
  #include <QAccessible>
  
  namespace Ui {
-@@ -170,14 +173,59 @@ int SideBarButton::resizeGetHeight(int newWidth) {
+@@ -38,7 +42,7 @@ SideBarButton::SideBarButton(
+ 		title,
+ 		kMarkupTextOptions,
+ 		_context);
+-	setAttribute(Qt::WA_OpaquePaintEvent);
++	setAttribute(Qt::WA_OpaquePaintEvent, false);
+ 
+ 	style::PaletteChanged(
+ 	) | rpl::on_next([this] {
+@@ -170,14 +174,61 @@ int SideBarButton::resizeGetHeight(int newWidth) {
  	return result + std::max(add, 0);
  }
  
@@ -1621,7 +1699,9 @@ index b630fc9..c2419da 100644
 -
 -	RippleButton::paintRipple(p, 0, 0);
 +	if (_tiled) {
-+		p.fillRect(clip, _st.textBg);
++		if (!AyuUiSettings::removeButtonBacking()) {
++			p.fillRect(clip, _st.textBg);
++		}
 +		const auto side = style::ConvertScale(6);
 +		const auto top = style::ConvertScale(_tileFirst ? 3 : 1);
 +		const auto bottom = style::ConvertScale(_tileLast ? 3 : 1);

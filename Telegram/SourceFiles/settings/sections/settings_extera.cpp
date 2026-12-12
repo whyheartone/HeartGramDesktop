@@ -2512,6 +2512,11 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 				Extera::Text(u"Меню блоками"_q, u"Menu groups"_q),
 			},
 			{
+				u"md3_no_backing"_q,
+				nullptr,
+				Extera::Text(u"Убрать подложку MD3-кнопок"_q, u"Remove MD3 button backing"_q),
+			},
+			{
 				u"md3_settings"_q,
 				nullptr,
 				Extera::Text(u"Настройки карточками"_q, u"Settings cards"_q),

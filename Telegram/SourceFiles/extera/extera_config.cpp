@@ -126,6 +126,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"media_glow"_q, false },
 		{ u"glow_size"_q, 1 },
 		{ u"md3_menus"_q, false },
+		{ u"md3_no_backing"_q, false },
 		{ u"md3_settings"_q, false },
 		{ u"md3_dialogs"_q, false },
 		{ u"material_design"_q, true },
@@ -207,6 +208,7 @@ void Config::setWorkingDir(const QString &path) {
 	load();
 	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
 	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
+	AyuUiSettings::setNoButtonBacking(boolValue(u"md3_no_backing"_q));
 	AyuUiSettings::setMaterialMenus(boolValue(u"md3_menus"_q));
 	AyuUiSettings::setMaterialDialogs(boolValue(u"md3_dialogs"_q));
 	AyuUiSettings::setMaterialSettings(boolValue(u"md3_settings"_q));
@@ -262,6 +264,8 @@ void Config::set(const QString &key, QJsonValue value) {
 		qApp->setProperty("hgTypingDuration", intValue(key));
 	} else if (key == u"ta_character"_q) {
 		qApp->setProperty("hgTypingStyle", intValue(key));
+	} else if (key == u"md3_no_backing"_q) {
+		AyuUiSettings::setNoButtonBacking(boolValue(key));
 	} else if (key == u"md3_menus"_q) {
 		AyuUiSettings::setMaterialMenus(boolValue(key));
 	} else if (key == u"md3_dialogs"_q) {
