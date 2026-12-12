@@ -1646,7 +1646,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 				QImage::Format_ARGB32_Premultiplied);
 			snapshot.setDevicePixelRatio(ratio);
 			snapshot.fill(Qt::transparent);
-			auto q = Painter(&snapshot);
+			auto q = QPainter(&snapshot);
 			auto copy = context;
 			copy.clip = QRect(0, 0, width(), view->height());
 			view->draw(q, copy);

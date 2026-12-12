@@ -457,7 +457,7 @@ void PaintDialogDate(
 }
 
 void PaintStreamerOverlay(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		bool avatar,
 		bool name) {
@@ -502,7 +502,7 @@ void PaintStreamerOverlay(
 }
 
 void PaintStreamerRow(
-		Painter &p,
+		QPainter &p,
 		int height,
 		const PaintContext &context) {
 	p.fillRect(
@@ -593,7 +593,7 @@ constexpr auto kTileContentShift = 11;
 
 class TileScope final {
 public:
-	TileScope(Painter &p, const PaintContext &outer, int height)
+	TileScope(QPainter &p, const PaintContext &outer, int height)
 	: context(outer)
 	, _p(p) {
 		if (!outer.tiles || outer.narrow) {
@@ -628,7 +628,7 @@ public:
 	PaintContext context;
 
 private:
-	Painter &_p;
+	QPainter &_p;
 	QPainterPath _path;
 	int _shift = 0;
 	bool _applied = false;

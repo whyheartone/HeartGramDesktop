@@ -1136,23 +1136,23 @@ index 180fb3b..a4238ea 100644
  
  	Fn<bool(
 diff --git a/ui/widgets/menu/menu.cpp b/ui/widgets/menu/menu.cpp
-index 829d708..4828a8b 100644
+index 829d708..df4b894 100644
 --- a/ui/widgets/menu/menu.cpp
 +++ b/ui/widgets/menu/menu.cpp
 @@ -157,6 +157,20 @@ int Menu::recountWidth() const {
  }
  
  int Menu::recountHeight() const {
-+	const auto count = int(_actionWidgets.size());
++	const auto count = int(_items.size());
 +	const auto isSeparator = [&](int index) {
 +		return (index < 0)
 +			|| (index >= count)
-+			|| !_actionWidgets[index]
-+			|| _actionWidgets[index]->action()->isSeparator();
++			|| !_items[index]
++			|| _items[index]->isSeparator();
 +	};
 +	for (auto i = 0; i != count; ++i) {
-+		if (_actionWidgets[i] && !isSeparator(i)) {
-+			_actionWidgets[i]->setSection(
++		if (_items[i] && !isSeparator(i)) {
++			_items[i]->setSection(
 +				isSeparator(i - 1),
 +				isSeparator(i + 1));
 +		}
@@ -1160,6 +1160,40 @@ index 829d708..4828a8b 100644
  	auto result = 0;
  	for (const auto &widget : _items) {
  		if (widget->y() != result) {
+@@ -168,6 +182,10 @@ int Menu::recountHeight() const {
+ }
+ 
+ void Menu::removeAction(int position) {
++	takeAction(position);
++}
++
++base::unique_qptr<ItemBase> Menu::takeAction(int position) {
+ 	Expects(position >= 0 && position < _items.size());
+ 
+ 	// Detached, not erased in place: erasing runs the widget's destructor
+@@ -180,8 +198,9 @@ void Menu::removeAction(int position) {
+ 	for (auto i = position; i < _items.size(); ++i) {
+ 		_items[i]->setIndex(i);
+ 	}
+-	widget = nullptr;
++	widget->hide();
+ 	resizeFromInner(width(), recountHeight());
++	return widget;
+ }
+ 
+ not_null<ItemBase*> Menu::addSeparator(const style::MenuSeparator *st) {
+diff --git a/ui/widgets/menu/menu.h b/ui/widgets/menu/menu.h
+index 7dcc6fe..f8e7cfa 100644
+--- a/ui/widgets/menu/menu.h
++++ b/ui/widgets/menu/menu.h
+@@ -50,6 +50,7 @@ public:
+ 		int position,
+ 		base::unique_qptr<ItemBase> widget);
+ 	void removeAction(int position);
++	base::unique_qptr<ItemBase> takeAction(int position);
+ 	void clearActions();
+ 	void clearLastSeparator();
+ 	void finishAnimating();
 diff --git a/ui/widgets/menu/menu_action.cpp b/ui/widgets/menu/menu_action.cpp
 index be4f859..b2e8eaf 100644
 --- a/ui/widgets/menu/menu_action.cpp

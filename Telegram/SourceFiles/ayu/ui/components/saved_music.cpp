@@ -90,7 +90,7 @@ QPixmap MakeNoCoverImage(const QSize &size) {
 
 	auto image = QImage(size, QImage::Format_ARGB32);
 	{
-		auto p = Painter(&image);
+		auto p = QPainter(&image);
 		auto hq = PainterHighQualityEnabler(p);
 
 		const auto bgColor = Window::Theme::IsNightMode()
@@ -338,7 +338,7 @@ void AyuMusicButton::paintEvent(QPaintEvent *e) {
 		++paints;
 		LOG(("Music: paint button %1x%2, noCover %3.").arg(width()).arg(height()).arg(_currentCover->noCover ? 1 : 0));
 	}
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
 
 	const auto radius = float64(Info::Saved::MusicRowRadius());
