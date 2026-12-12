@@ -28,6 +28,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QPainter>
 
+// AyuGram includes
+#include "styles/style_ayu_icons.h"
+
 namespace {
 
 class SelectableContactRow final : public PeerListRow {
@@ -46,7 +49,51 @@ public:
 		int y,
 		int outerWidth) override;
 
+protected:
+	QSize rightActionSize() const override {
+		return isMutualContact()
+			? QSize(st::ayuContactsMutualIcon.width(), st::ayuContactsMutualIcon.height())
+			: QSize();
+	}
+
+	QMargins rightActionMargins() const override {
+		const auto size = rightActionSize();
+		if (size.isEmpty()) {
+			return QMargins();
+		}
+		const auto right = st::contactsWithStories.item.photoPosition.x();
+		return QMargins(
+			right,
+			(st::contactsWithStories.item.height - size.height()) / 2,
+			right,
+			0);
+	}
+
+	bool rightActionDisabled() const override {
+		return false;
+	}
+
+	void rightActionPaint(
+			QPainter &p,
+			int x,
+			int y,
+			int outerWidth,
+			bool selected,
+			bool actionSelected) override {
+		if (!isMutualContact()) {
+			return;
+		}
+		(selected || actionSelected
+			? st::ayuContactsMutualIconOver
+			: st::ayuContactsMutualIcon).paint(p, x, y, outerWidth);
+	}
+
 private:
+	[[nodiscard]] bool isMutualContact() const {
+		const auto user = peer()->asUser();
+		return user && (user->flags() & UserDataFlag::MutualContact);
+	}
+
 	const Fn<bool()> _selecting;
 	Ui::RoundCheckbox _check;
 
@@ -95,6 +142,7 @@ public:
 
 	void rowClicked(not_null<PeerListRow*> row) override;
 	void rowMiddleClicked(not_null<PeerListRow*> row) override;
+	void rowRightActionClicked(not_null<PeerListRow*> row) override;
 	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) override;
@@ -182,6 +230,14 @@ void ContactsListController::rowClicked(not_null<PeerListRow*> row) {
 		toggleSelected(row);
 	} else {
 		ContactsBoxController::rowClicked(row);
+	}
+}
+
+void ContactsListController::rowRightActionClicked(not_null<PeerListRow*> row) {
+	if (const auto user = row->peer()->asUser();
+			user && (user->flags() & UserDataFlag::MutualContact)) {
+		delegate()->peerListUiShow()->showToast(
+			tr::ayu_MutualContactInfo(tr::now));
 	}
 }
 
