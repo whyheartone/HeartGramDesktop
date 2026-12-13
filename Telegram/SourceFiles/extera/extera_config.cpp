@@ -4,6 +4,7 @@
 #include "ayu/ayu_ui_settings.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QUrl>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QFile>
 #include <QtCore/QSaveFile>
@@ -127,6 +128,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"glow_size"_q, 1 },
 		{ u"md3_menus"_q, false },
 		{ u"md3_no_backing"_q, false },
+		{ u"hide_news_badge"_q, false },
 		{ u"md3_settings"_q, false },
 		{ u"md3_dialogs"_q, false },
 		{ u"material_design"_q, true },
@@ -473,6 +475,38 @@ int RecentStickersLimit(int serverLimit) {
 	return Bool(u"unlimited_recent_stickers"_q)
 		? std::max(serverLimit, 200)
 		: serverLimit;
+}
+
+namespace {
+
+const QHash<QString, QString> &Md3Rows() {
+	static const auto rows = QHash<QString, QString>{
+		{ u"md3All"_q, u"extera/material_design"_q },
+		{ u"md3_menus"_q, u"extera/option/md3_menus"_q },
+		{ u"md3_menu_no_backing"_q, u"extera/option/md3_no_backing"_q },
+		{ u"md3Slider"_q, u"extera/option/md3_sliders"_q },
+		{ u"md3Switch"_q, u"ayu/materialSwitches"_q },
+		{ u"md3SettingsSections"_q, u"extera/option/md3_settings"_q },
+		{ u"md3Player"_q, u"extera/option/player_md3"_q },
+		{ u"tiles"_q, u"extera/option/md3_chat_list"_q },
+		{ u"tiles_radius"_q, u"extera/md3_tile_radius"_q },
+		{ u"tiles_gap"_q, u"extera/md3_tile_gap"_q },
+	};
+	return rows;
+}
+
+} // namespace
+
+QString SettingLink(const QString &id) {
+	const auto row = Md3Rows().key(id);
+	return row.isEmpty()
+		? u"https://t.me/HeartGramSettings/settings?r="_q
+			+ QString::fromLatin1(QUrl::toPercentEncoding(id))
+		: u"https://t.me/HeartGramSettings/md3?r="_q + row;
+}
+
+QString SettingId(const QString &row) {
+	return Md3Rows().value(row, row);
 }
 
 } // namespace Extera

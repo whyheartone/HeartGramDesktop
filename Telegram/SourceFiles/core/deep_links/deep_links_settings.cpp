@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_cloud_password.h"
+#include "extera/extera_config.h"
 #include "apiwrap.h"
 #include "base/binary_guard.h"
 #include "boxes/peers/edit_peer_color_box.h"
@@ -235,7 +236,8 @@ Result ShowHeartGramControl(const Context &ctx) {
 		.collectAll(&ctx.controller->session());
 	for (const auto &entry : entries) {
 		if (entry.id == id || entry.altIds.contains(id)) {
-			ctx.controller->setHighlightControlId(entry.id);
+			ctx.controller->setHighlightControlId(
+				id.startsWith(u"extera/option/"_q) ? id : entry.id);
 			ctx.controller->showSettings(entry.section);
 			return Result::Handled;
 		}
@@ -2252,11 +2254,10 @@ void RegisterSettingsHandlers(Router &router) {
 QString SettingsDeepLink(
 		::Settings::Type section,
 		const QString &controlId) {
-	const auto ayuPrefix = u"ayu/"_q;
-	if (controlId.size() > ayuPrefix.size()
-		&& controlId.startsWith(ayuPrefix)) {
-		return u"https://t.me/ayuSettings?s="_q
-			+ controlId.mid(ayuPrefix.size());
+	if (controlId.startsWith(u"ayu/"_q)
+			|| controlId.startsWith(u"extera/"_q)
+			|| controlId.startsWith(u"heartgram/"_q)) {
+		return Extera::SettingLink(controlId);
 	}
 	const auto &router = Router::Instance();
 	const auto sectionPath = [&] {

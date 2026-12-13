@@ -787,7 +787,7 @@ void MainMenu::setupMenu() {
 			st::mainMenuButton,
 			firstPublicReleaseDateWithBadge,
 			badgeExtraDays);
-		result->toggleOn(std::move(shown));
+		result->toggleOn(std::move(shown), anim::type::instant);
 		result->finishAnimating();
 		return result->entity();
 	};
@@ -989,7 +989,8 @@ void MainMenu::setupMenu() {
 			tr::lng_menu_news(),
 			{ &st::menuIconNews },
 			Api::NewsAvailableValue(session),
-			QDate(2026, 12, 3));
+			Extera::Bool(u"hide_news_badge"_q) ? QDate() : QDate(2026, 12, 3));
+		tag("news");
 		news->setClickedCallback([=] {
 			showNews(news->clickModifiers());
 		});

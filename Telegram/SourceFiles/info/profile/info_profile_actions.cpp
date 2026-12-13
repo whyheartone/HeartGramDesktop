@@ -1603,6 +1603,26 @@ void AddRegistrationOrCreationButton(
 	});
 }
 
+void PaintProfileCard(not_null<Ui::VerticalLayout*> layout) {
+	layout->paintRequest() | rpl::on_next([=] {
+		if (!AyuUiSettings::isMaterialSettings()) {
+			return;
+		}
+		const auto side = style::ConvertScale(8);
+		const auto gap = style::ConvertScale(3);
+		const auto rect = layout->rect().adjusted(side, gap, -side, -gap);
+		if (rect.isEmpty()) {
+			return;
+		}
+		auto p = QPainter(layout.get());
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::color(st::boxBg->c, st::windowFg->c, 0.045));
+		const auto radius = std::min(style::ConvertScale(20), rect.height() / 2);
+		p.drawRoundedRect(rect, radius, radius);
+	}, layout->lifetime());
+}
+
 BlockPart DetailsFiller::makeInfo() {
 	const auto parent = _blocks.layout();
 	auto wrap = object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
@@ -1610,6 +1630,7 @@ BlockPart DetailsFiller::makeInfo() {
 		object_ptr<Ui::VerticalLayout>(parent));
 	const auto raw = wrap.data();
 	const auto result = raw->entity();
+	PaintProfileCard(result);
 	auto tracker = Ui::MultiSlideTracker();
 
 	// Fill context for a mention / hashtag / bot command link.
@@ -2196,6 +2217,7 @@ BlockPart DetailsFiller::makePersonalChannel(not_null<UserData*> user) {
 		parent,
 		object_ptr<Ui::VerticalLayout>(parent));
 	const auto container = result->entity();
+	PaintProfileCard(container);
 	const auto window = _controller->parentController();
 	const auto duration = st::slideWrapDuration;
 

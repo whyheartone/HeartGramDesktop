@@ -86,6 +86,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_state.h"
+#include "ayu/data/messages_storage.h"
+#include "ayu/utils/ayu_mapper.h"
 
 #include <QtGui/QPainter>
 
@@ -650,7 +652,9 @@ not_null<HistoryItem*> History::createItem(
 }
 
 std::vector<not_null<HistoryItem*>> History::createItems(
-		const QVector<MTPMessage> &data) {
+		const QVector<MTPMessage> &data,
+		bool older) {
+	const auto boundary = older ? minMsgId() : maxMsgId();
 	auto result = std::vector<not_null<HistoryItem*>>();
 	result.reserve(data.size());
 	const auto localFlags = MessageFlags();
@@ -670,6 +674,89 @@ std::vector<not_null<HistoryItem*>> History::createItems(
 			localFlags,
 			detachExistingItem));
 	}
+	const auto &settings = AyuSettings::getInstance();
+	const auto user = peer->asUser();
+	if (!settings.saveDeletedMessages()
+			|| (user && user->isBot() && !settings.saveForBots())
+			|| (result.empty() && (!data.isEmpty() || (!older && !boundary)))) {
+		return result;
+	}
+
+	// Cover the gap up to the adjacent page, but never jump across unloaded history.
+	const auto first = result.empty() ? MsgId(0) : result.front()->id;
+	const auto last = result.empty() ? MsgId(0) : result.back()->id;
+	const auto lower = older ? first : boundary;
+	const auto upper = older ? boundary : last;
+	const auto after = (!older && !boundary && !loadedAtTop()) ? first : lower;
+	const auto before = (older && !boundary && !loadedAtBottom()
+		&& (!lastMessage() || lastMessage()->id > last)) ? last : upper;
+	if (before && after >= before) {
+		return result;
+	}
+	constexpr auto kRestoreLimit = 512;
+	const auto saved = AyuMessages::getDeletedMessages(
+		peer, 0, after.bare, before.bare, kRestoreLimit);
+	if (saved.empty()) {
+		return result;
+	}
+	auto seen = base::flat_set<MsgId>();
+	for (const auto &item : result) {
+		seen.emplace(item->id);
+	}
+	for (const auto &record : saved) {
+		const auto id = MsgId(record.messageId);
+		if (!IsServerMsgId(id) || !seen.emplace(id).second) {
+			continue;
+		}
+		if (const auto existing = owner().message(peer, id)) {
+			if (existing->isDeleted() && !existing->mainView()) {
+				result.emplace_back(existing);
+			}
+			continue;
+		}
+		auto text = Ui::Text::WithEntities(record.text.empty()
+			? tr::lng_deleted_message(tr::now)
+			: QString::fromStdString(record.text));
+		if (!record.textEntities.empty() && !record.text.empty()) {
+			const auto entities = AyuMapper::deserializeTextWithEntities(record.textEntities);
+			text.entities = Api::EntitiesFromMTP(&session(), entities.v);
+		}
+		// These are serialized Telegram flags, not the in-memory MessageFlag bits.
+		constexpr auto kStoredPost = 0x4000;
+		constexpr auto kStoredOutgoing = 0x02;
+		const auto post = (record.flags & kStoredPost) != 0;
+		const auto from = (!record.fromId || post
+			|| uint64(record.fromId) == (peer->id.value & PeerId::kChatTypeMask))
+			? peer->id
+			: peerFromUser(UserId(record.fromId));
+		auto flags = MessageFlags(MessageFlag::HasFromId);
+		if (record.flags & kStoredOutgoing) {
+			flags |= MessageFlag::Outgoing;
+		}
+		if (post) {
+			flags |= MessageFlag::Post;
+		}
+		if (!record.postAuthor.empty()) {
+			flags |= MessageFlag::HasPostAuthor;
+		}
+		if (record.topicId > 0) {
+			flags |= MessageFlag::HasReplyInfo;
+		}
+		const auto item = makeMessage({
+			.id = id,
+			.flags = flags,
+			.from = from,
+			.replyTo = { .topicRootId = MsgId(record.topicId) },
+			.date = record.date,
+			.postAuthor = QString::fromStdString(record.postAuthor),
+		}, std::move(text), MTP_messageMediaEmpty());
+		item->setDeleted();
+		item->markDeletedAnimated();
+		result.emplace_back(item);
+	}
+	std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
+		return a->id < b->id;
+	});
 	return result;
 }
 
@@ -1919,6 +2006,9 @@ void History::addEdgesToSharedMedia() {
 void History::addOlderSlice(const QVector<MTPMessage> &slice) {
 	if (slice.isEmpty()) {
 		_loadedAtTop = true;
+		if (const auto saved = createItems(slice, true); !saved.empty()) {
+			addCreatedOlderSlice(saved);
+		}
 		checkLocalMessages();
 		return;
 	}
@@ -1933,7 +2023,7 @@ void History::addOlderSlice(const QVector<MTPMessage> &slice) {
 		}
 	}
 
-	if (const auto added = createItems(slice); !added.empty()) {
+	if (const auto added = createItems(slice, true); !added.empty()) {
 		addCreatedOlderSlice(added);
 	} else {
 		// If no items were added it means we've loaded everything old.
@@ -1975,7 +2065,7 @@ void History::addNewerSlice(const QVector<MTPMessage> &slice) {
 		}
 	}
 
-	if (const auto added = createItems(slice); !added.empty()) {
+	if (const auto added = createItems(slice, false); !added.empty()) {
 		Assert(!isBuildingFrontBlock());
 
 		for (const auto &item : added) {

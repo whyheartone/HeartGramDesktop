@@ -111,7 +111,7 @@ void AddAfterButtonText(
 		int extraDays) {
 	const auto expires = firstPublicReleaseDateWithBadge.addMonths(2)
 		.addDays(extraDays);
-	if (QDate::currentDate() >= expires) {
+	if (!expires.isValid() || QDate::currentDate() >= expires) {
 		return;
 	}
 	const auto badge = CreateNewBadge(
@@ -119,22 +119,15 @@ void AddAfterButtonText(
 		tr::lng_premium_summary_new_badge());
 	rpl::combine(
 		std::move(text),
-		button->widthValue()
-	) | rpl::on_next([=, &st](const QString &text, int width) {
-		const auto space = st.style.font->spacew;
+		button->sizeValue(),
+		badge->sizeValue()
+	) | rpl::on_next([=, &st](const QString &text, QSize size, QSize label) {
 		const auto left = st.padding.left()
 			+ st.style.font->width(text)
-			+ space;
-		const auto available = width - left - st.padding.right();
-		badge->setVisible(available >= badge->width());
-		if (!badge->isHidden()) {
-			const auto top = st.padding.top()
-				+ AyuUiSettings::settingsRowExtra()
-				+ st.style.font->ascent
-				- st::settingsPremiumNewBadge.style.font->ascent
-				- st::settingsPremiumNewBadgePadding.top();
-			badge->moveToLeft(left, top, width);
-		}
+			+ st.style.font->spacew;
+		badge->moveToLeft(left, (size.height() - label.height()) / 2, size.width());
+		badge->setVisible(size.height() >= label.height()
+			&& size.width() - left - st.padding.right() >= label.width());
 	}, badge->lifetime());
 }
 

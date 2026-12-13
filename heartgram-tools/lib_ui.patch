@@ -1486,7 +1486,7 @@ index e60b554..28e2c9d 100644
  			_padding.left(),
  			_padding.top(),
 diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
-index 6a41ea2..1b45fd5 100644
+index 6a41ea2..10460b4 100644
 --- a/ui/widgets/popup_menu.cpp
 +++ b/ui/widgets/popup_menu.cpp
 @@ -5,6 +5,8 @@
@@ -1519,7 +1519,7 @@ index 6a41ea2..1b45fd5 100644
  , _boxShadow(_st.shadow)
  , _scroll(this, st::defaultMultiSelect.scroll)
  , _menu(_scroll->setOwnedWidget(
-@@ -271,11 +278,34 @@ void PopupMenu::updateRoundingOverlay() {
+@@ -271,11 +278,37 @@ void PopupMenu::updateRoundingOverlay() {
  		}
  		auto p = QPainter(_roundingOverlay.data());
  		auto hq = PainterHighQualityEnabler(p);
@@ -1528,7 +1528,10 @@ index 6a41ea2..1b45fd5 100644
 +				&& !_switchState) {
 +			auto gaps = QPainterPath();
 +			gaps.setFillRule(Qt::OddEvenFill);
-+			gaps.addRect(QRectF(rect()));
++			// Additional padding belongs to the reaction selector and other controls.
++			const auto viewport = _scroll->geometry();
++			p.setClipRect(viewport, Qt::IntersectClip);
++			gaps.addRect(QRectF(viewport));
 +			for (const auto &item : _menu->items()) {
 +				if (item->isSeparator() || item->isHidden()
 +						|| item->width() <= style::ConvertScale(12)
@@ -1555,7 +1558,7 @@ index 6a41ea2..1b45fd5 100644
  		}
  	}, _roundingOverlay->lifetime());
  
-@@ -854,6 +884,9 @@ void PopupMenu::showStarted() {
+@@ -854,6 +887,9 @@ void PopupMenu::showStarted() {
  		if (weak) {
  			startShowAnimation();
  		}
@@ -1565,7 +1568,7 @@ index 6a41ea2..1b45fd5 100644
  		return;
  	} else if (!_hiding) {
  		return;
-@@ -893,9 +926,10 @@ void PopupMenu::prepareShowAnimation() {
+@@ -893,9 +929,10 @@ void PopupMenu::prepareShowAnimation() {
  
  	const auto pixelRatio = style::DevicePixelRatio();
  	_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
@@ -1579,7 +1582,26 @@ index 6a41ea2..1b45fd5 100644
  	} else {
  		_showAnimation->setSkipShadow(true);
  	}
-@@ -1208,6 +1242,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
+@@ -903,6 +940,18 @@ void PopupMenu::prepareShowAnimation() {
+ }
+ 
+ void PopupMenu::startShowAnimation() {
++	if (_useTransparency && AyuUiSettings::isMaterialMenus()
++			&& AyuUiSettings::removeButtonBacking()) {
++		// The panel animation uses an opaque snapshot. Show live tiles immediately.
++		_a_show.stop();
++		_showAnimation.reset();
++		showChildren();
++		_animatePhase = AnimatePhase::Shown;
++		Platform::AcceptAllMouseInput(this);
++		update();
++		_showStateChanges.fire({});
++		return;
++	}
+ 	if (!_useTransparency) {
+ 		_a_show.stop();
+ 		update();
+@@ -1208,6 +1257,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
  	if (::Platform::IsWindows()) {
  		ForceFullRepaintSync(this);
  	}
@@ -1587,7 +1609,7 @@ index 6a41ea2..1b45fd5 100644
  	// show() goes all the way into the platform window, deep enough for the
  	// owner to destroy this menu from inside it - a QCocoaWindow freed inside
  	// its own setVisible() is the reported shape - so nothing below may touch
-@@ -1276,6 +1311,10 @@ void PopupMenu::setupMenuWidget() {
+@@ -1276,6 +1326,10 @@ void PopupMenu::setupMenuWidget() {
  	) | rpl::on_next([=](int scrollTop, int scrollHeight, int) {
  		const auto scrollBottom = scrollTop + scrollHeight;
  		paddingWrap->setVisibleTopBottom(scrollTop, scrollBottom);

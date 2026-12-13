@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_overlay_widget.h"
 
+#include <cmath>
+
 #include "extera/extera_config.h"
 
 #include "apiwrap.h"
@@ -6904,23 +6906,18 @@ void OverlayWidget::paintMediaGlow(
 	}
 	if (_glowKey != source.cacheKey()) {
 		_glowKey = source.cacheKey();
-		_mediaGlow = QImage(32, 32, QImage::Format_ARGB32_Premultiplied);
-		_mediaGlow.fill(Qt::transparent);
-		auto painter = QPainter(&_mediaGlow);
-		painter.setOpacity(0.55);
-		painter.drawImage(QRect(3, 3, 26, 26), source.scaled(
-			10, 10, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
-		painter.end();
-		for (auto y = 0; y != 32; ++y) {
-			for (auto x = 0; x != 32; ++x) {
-				const auto sx = std::clamp(x, 3, 28);
-				const auto sy = std::clamp(y, 3, 28);
-				const auto distance = std::max(std::abs(x - sx), std::abs(y - sy));
-				if (distance) {
-					auto color = _mediaGlow.pixelColor(sx, sy);
-					color.setAlpha(color.alpha() * (3 - distance) / 3);
-					_mediaGlow.setPixelColor(x, y, color);
-				}
+		_mediaGlow = source.scaled(
+			10, 10, Qt::IgnoreAspectRatio, Qt::SmoothTransformation
+		).scaled(96, 96, Qt::IgnoreAspectRatio, Qt::SmoothTransformation
+		).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		for (auto y = 0; y != 96; ++y) {
+			for (auto x = 0; x != 96; ++x) {
+				const auto dx = std::max(0., std::abs(x - 47.5) - 30.);
+				const auto dy = std::max(0., std::abs(y - 47.5) - 30.);
+				const auto t = std::clamp((18. - std::hypot(dx, dy)) / 14., 0., 1.);
+				auto color = _mediaGlow.pixelColor(x, y);
+				color.setAlphaF(color.alphaF() * 0.55 * t * t * (3. - 2. * t));
+				_mediaGlow.setPixelColor(x, y, color);
 			}
 		}
 	}

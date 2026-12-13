@@ -4829,6 +4829,9 @@ bool HistoryItem::isService() const {
 }
 
 bool HistoryItem::unread(not_null<Data::Thread*> thread) const {
+	if (isDeleted()) {
+		return false;
+	}
 	// Messages from myself are always read, unless scheduled.
 	if (_history->peer->isSelf() && !isFromScheduled()) {
 		return false;

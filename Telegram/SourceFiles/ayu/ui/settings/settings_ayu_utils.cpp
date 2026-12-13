@@ -4,6 +4,7 @@
 // but be respectful and credit the original author.
 //
 // Copyright @Radolyn, 2026
+#include "extera/extera_config.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 
 #include "lang_auto.h"
@@ -91,15 +92,15 @@ void SetupCopyLinkMenus(
 		not_null<Window::SessionController*> controller,
 		const HighlightRegistry &highlights,
 		rpl::lifetime &lifetime) {
-	const auto prefix = u"ayu/"_q;
 	const auto menu = lifetime.make_state<base::unique_qptr<Ui::PopupMenu>>();
 	for (const auto &[id, entry] : highlights) {
 		const auto widget = entry.widget.data();
-		if (!widget || id.size() <= prefix.size() || !id.startsWith(prefix)) {
+		if (!widget || !(id.startsWith(u"ayu/"_q)
+				|| id.startsWith(u"heartgram/"_q)
+				|| id.startsWith(u"extera/"_q))) {
 			continue;
 		}
-		const auto link = u"https://t.me/ayuSettings?s="_q
-			+ id.mid(prefix.size());
+		const auto link = Extera::SettingLink(id);
 		base::install_event_filter(widget, [=](not_null<QEvent*> e) {
 			if (e->type() != QEvent::ContextMenu) {
 				return base::EventFilterResult::Continue;

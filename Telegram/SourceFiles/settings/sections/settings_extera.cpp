@@ -263,28 +263,6 @@ void AddToggle(
 		}, label->lifetime());
 	}
 	if (button) {
-		// WHY: a link to this very switch, to share or to bookmark.
-		base::install_event_filter(button, [=](not_null<QEvent*> e) {
-			if (e->type() != QEvent::ContextMenu) {
-				return base::EventFilterResult::Continue;
-			}
-			const auto menu = new Ui::PopupMenu(
-				nullptr,
-				st::popupMenuWithIcons);
-			menu->setAttribute(Qt::WA_DeleteOnClose);
-			menu->addAction(
-				Extera::Text(u"Скопировать ссылку"_q, u"Copy link"_q),
-				[=] {
-					QGuiApplication::clipboard()->setText(
-						u"https://t.me/heartgramclient?setting="_q + key);
-					controller->showToast(Extera::Text(
-						u"Ссылка скопирована"_q,
-						u"Link copied"_q));
-				},
-				&st::menuIconCopy);
-			menu->popup(QCursor::pos());
-			return base::EventFilterResult::Cancel;
-		}, button->lifetime());
 		button->toggledValue(
 		) | rpl::on_next([=](bool value) {
 			Config().setBool(key, value);
@@ -712,6 +690,11 @@ void AddSwitchGroup(
 		return;
 	}
 	const auto controller = builder.controller();
+	const auto highlights = builder.highlights();
+	auto optionIds = QStringList();
+	for (const auto &entry : entries) {
+		optionIds.push_back(u"extera/option/"_q + entry.key);
+	}
 	builder.addControl({
 		.factory = [=](not_null<Ui::VerticalLayout*> container) {
 			auto result = object_ptr<Ui::VerticalLayout>(container);
@@ -745,6 +728,12 @@ void AddSwitchGroup(
 					view->setChecked(!view->checked(), anim::type::normal);
 				});
 				const auto key = entry.key;
+				if (highlights) {
+					highlights->push_back({
+						u"extera/option/"_q + key,
+						{ button, {} },
+					});
+				}
 				view->checkedChanges(
 				) | rpl::on_next([=](bool checked) {
 					Config().setBool(key, checked);
@@ -765,9 +754,13 @@ void AddSwitchGroup(
 				std::nullopt,
 				{});
 			raw->add(std::move(wrap));
+			if (controller && optionIds.contains(controller->window().highlightControlId())) {
+				wrapRaw->show(anim::type::instant);
+			}
 			return result;
 		},
 		.id = u"extera/"_q + id,
+		.altIds = optionIds,
 		.title = title(),
 	});
 }
@@ -2095,6 +2088,11 @@ void BuildAiChat(SectionBuilder &builder) {
 // Navigation
 
 void BuildNavigation(SectionBuilder &builder) {
+	builder.card([&] {
+		AddToggle(builder, u"hide_news_badge"_q, rpl::single(Extera::Text(
+			u"Скрыть метку «Новое» у новостей"_q,
+			u"Hide the New badge on News"_q)));
+	});
 	builder.addSkip();
 	builder.add([=](const WidgetContext &ctx) {
 		auto list = object_ptr<Ui::VerticalLayout>(ctx.container);

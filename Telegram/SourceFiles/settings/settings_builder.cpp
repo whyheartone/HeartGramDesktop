@@ -222,6 +222,7 @@ SectionBuildMethod BuildHelper::Build(Fn<void(SectionBuilder&)> method) {
 		};
 		auto builder = SectionBuilder(std::move(context));
 		method(builder);
+		SetupCopyLinkMenus(controller, *highlights, lifetime);
 
 		std::move(showFinished) | rpl::on_next([=] {
 			for (const auto &[id, entry] : *highlights) {

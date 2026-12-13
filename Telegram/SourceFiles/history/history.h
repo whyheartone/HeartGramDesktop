@@ -198,7 +198,8 @@ public:
 		bool detachExistingItem = false,
 		bool newMessage = false);
 	std::vector<not_null<HistoryItem*>> createItems(
-		const QVector<MTPMessage> &data);
+		const QVector<MTPMessage> &data,
+		bool older);
 
 	void addOlderSlice(const QVector<MTPMessage> &slice);
 	void addNewerSlice(const QVector<MTPMessage> &slice);

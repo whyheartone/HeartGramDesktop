@@ -52,4 +52,7 @@ private:
 [[nodiscard]] QString String(const QString &key);
 [[nodiscard]] int RecentStickersLimit(int serverLimit);
 
+[[nodiscard]] QString SettingLink(const QString &id);
+[[nodiscard]] QString SettingId(const QString &row);
+
 } // namespace Extera

@@ -39,6 +39,7 @@ struct Item {
 		{ u"feed"_q, tr::lng_extera_feed, &st::menuIconChannel },
 		{ u"plugins"_q, tr::lng_extera_plugins, &st::exteraIconPlugins },
 		{ u"lread"_q, tr::ayu_LReadMessages, &st::ayuLReadMenuIcon },
+		{ u"news"_q, tr::lng_menu_news, &st::menuIconNews },
 		{ u"sread"_q, tr::ayu_SReadMessages, &st::ayuSReadMenuIcon },
 		{ u"settings"_q, tr::lng_menu_settings, &st::menuIconSettings },
 		{ u"night"_q, tr::lng_menu_night_mode, &st::menuIconNightMode },

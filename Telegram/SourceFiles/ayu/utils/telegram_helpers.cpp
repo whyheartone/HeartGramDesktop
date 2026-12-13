@@ -734,6 +734,9 @@ bool isMessageSavable(const not_null<HistoryItem*> item) {
 }
 
 void processMessageDelete(not_null<HistoryItem*> item) {
+	if (item->isDeleted()) {
+		return;
+	}
 	if (!isMessageSavable(item)) {
 		item->destroy();
 	} else {

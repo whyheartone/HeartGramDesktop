@@ -239,8 +239,8 @@ void CheckNow(Fn<void(CheckResult)> done) {
 		} else {
 			state.available = false;
 			SetStatus(Extera::Text(
-				u"Установлена последняя версия."_q,
-				u"You have the latest version."_q));
+				u"Актуально"_q,
+				u"Up to date"_q));
 			if (done) {
 				done(CheckResult::Latest);
 			}
