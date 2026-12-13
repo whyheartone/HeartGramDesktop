@@ -775,6 +775,7 @@ private:
 	QImage _staticContent;
 	QImage _mediaGlow;
 	qint64 _glowKey = 0;
+	int _glowStyle = -1;
 	void paintMediaGlow(not_null<Renderer*> renderer, const QImage &source);
 	bool _staticContentTransparent = false;
 	bool _blurred = true;

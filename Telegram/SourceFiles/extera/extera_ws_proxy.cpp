@@ -1,3 +1,4 @@
+#include <QtNetwork/QNetworkProxy>
 #include "extera/extera_ws_proxy.h"
 
 #include "core/application.h"
@@ -37,7 +38,8 @@ constexpr quint32 kProtoAbridged = 0xEFEFEFEFU;
 constexpr quint32 kProtoIntermediate = 0xEEEEEEEEU;
 constexpr quint32 kProtoPadded = 0xDDDDDDDDU;
 constexpr auto kDefaultPort = 14430;
-constexpr auto kAttemptTimeout = 5000;
+constexpr auto kAttemptTimeout = 3000;
+constexpr auto kWsBudget = 8500;
 constexpr auto kTcpTimeout = 8000;
 constexpr auto kMaxMessage = 16 * 1024 * 1024;
 
@@ -259,7 +261,7 @@ private:
 				payload = (first & 0x7F) * 4;
 				header = 1;
 			}
-			if (payload <= 0) {
+			if (payload <= 0 || payload > kMaxMessage) {
 				return 0;
 			}
 			const auto packet = header + payload;
@@ -273,7 +275,7 @@ private:
 					| (quint32(at(1)) << 8)
 					| (quint32(at(2)) << 16)
 					| (quint32(at(3)) << 24)) & 0x7FFFFFFFU);
-			if (payload <= 0) {
+			if (payload <= 0 || payload > kMaxMessage) {
 				return 0;
 			}
 			const auto packet = 4 + payload;
@@ -329,7 +331,7 @@ struct State {
 
 [[nodiscard]] QString SecretHex() {
 	auto secret = Extera::String(u"wsproxy_secret"_q);
-	if (secret.size() != 32) {
+	if (secret.size() != 32 || QByteArray::fromHex(secret.toLatin1()).size() != 16) {
 		secret = QString::fromLatin1(RandomBytes(16).toHex());
 		Extera::Config::Instance().setString(u"wsproxy_secret"_q, secret);
 	}
@@ -365,7 +367,7 @@ struct State {
 class Connection final : public QObject {
 public:
 	explicit Connection(not_null<QTcpSocket*> client)
-	: QObject(nullptr)
+	: QObject(client->parent())
 	, _client(client) {
 		_client->setParent(this);
 		++Global().stats.total;
@@ -406,6 +408,10 @@ private:
 			return;
 		}
 		_clientBuffer.append(_client->readAll());
+		if (_clientBuffer.size() > kMaxMessage + kHandshakeLen) {
+			fail();
+			return;
+		}
 		if (_stage == Stage::Handshake) {
 			if (_clientBuffer.size() >= kHandshakeLen) {
 				processHandshake();
@@ -519,6 +525,7 @@ private:
 		_splitter = std::make_unique<Splitter>(_proto);
 
 		buildCandidates();
+		_wsDeadline = crl::now() + kWsBudget;
 		_stage = Stage::Connecting;
 		tryNextCandidate();
 	}
@@ -543,6 +550,10 @@ private:
 			!own.isEmpty() && !ips.contains(own)) {
 			ips.push_back(own);
 		}
+		// A fixed gateway can become unreachable while Telegram DNS still works.
+		for (const auto &domain : domains) {
+			_candidates.push_back({ domain, domain, false });
+		}
 		const auto fronting = Extera::Bool(u"wsproxy_fronting"_q);
 		for (const auto &ip : ips) {
 			for (const auto &domain : domains) {
@@ -559,12 +570,15 @@ private:
 			return;
 		}
 		dropWs();
-		if (_candidateIndex >= _candidates.size()) {
+		const auto remaining = _wsDeadline - crl::now();
+		if (_candidateIndex >= _candidates.size()
+				|| (remaining <= 0 && Extera::Bool(u"wsproxy_tcp"_q))) {
 			startTcpFallback();
 			return;
 		}
 		const auto candidate = _candidates[_candidateIndex++];
 		_ws = new QSslSocket(this);
+		_ws->setProxy(QNetworkProxy::NoProxy);
 		_ws->setSocketOption(QAbstractSocket::LowDelayOption, 1);
 		if (candidate.fronted) {
 			_ws->setPeerVerifyMode(QSslSocket::VerifyNone);
@@ -608,7 +622,9 @@ private:
 				wsFailed();
 			}
 		});
-		_attemptTimer.start(kAttemptTimeout);
+		_attemptTimer.start(Extera::Bool(u"wsproxy_tcp"_q)
+			? int(std::min<crl::time>(remaining, kAttemptTimeout))
+			: kAttemptTimeout);
 		ws->connectToHostEncrypted(
 			candidate.ip,
 			443,
@@ -616,14 +632,18 @@ private:
 	}
 
 	void wsFailed() {
-		if (_stage != Stage::Connecting) {
-			return;
+		if (_stage == Stage::Bridging) {
+			finish();
+		} else if (_stage == Stage::Connecting) {
+			tryNextCandidate();
 		}
-		tryNextCandidate();
 	}
 
 	void sendUpgrade(const Candidate &candidate) {
 		const auto key = RandomBytes(16).toBase64();
+		_expectedAccept = QCryptographicHash::hash(
+			key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+			QCryptographicHash::Sha1).toBase64();
 		const auto request = QByteArray("GET /apiws HTTP/1.1\r\nHost: ")
 			+ candidate.domain.toLatin1()
 			+ "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -649,8 +669,15 @@ private:
 			const auto status = _wsBuffer.left(_wsBuffer.indexOf("\r\n"));
 			const auto parts = status.split(' ');
 			const auto code = (parts.size() >= 2) ? parts[1].toInt() : 0;
+			auto accepted = false;
+			for (const auto &line : _wsBuffer.left(end).split('\n')) {
+				const auto colon = line.indexOf(':');
+				if (colon > 0 && line.left(colon).trimmed().toLower() == "sec-websocket-accept") {
+					accepted = line.mid(colon + 1).trimmed() == _expectedAccept;
+				}
+			}
 			_wsBuffer.remove(0, end + 4);
-			if (code != 101) {
+			if (code != 101 || !accepted) {
 				wsFailed();
 				return;
 			}
@@ -690,6 +717,10 @@ private:
 				}
 				length = 0;
 				for (auto i = 0; i != 8; ++i) {
+					if (length > (kMaxMessage >> 8)) {
+						fail();
+						return;
+					}
 					length = (length << 8) | qint64(quint8(_wsBuffer[2 + i]));
 				}
 				offset = 10;
@@ -783,6 +814,7 @@ private:
 			return;
 		}
 		_direct = new QTcpSocket(this);
+		_direct->setProxy(QNetworkProxy::NoProxy);
 		_direct->setSocketOption(QAbstractSocket::LowDelayOption, 1);
 		const auto direct = _direct;
 		QObject::connect(direct, &QTcpSocket::connected, this, [=] {
@@ -834,6 +866,8 @@ private:
 	Stage _stage = Stage::Handshake;
 	QByteArray _clientBuffer;
 	QByteArray _wsBuffer;
+	QByteArray _expectedAccept;
+	crl::time _wsDeadline = 0;
 	QByteArray _fragments;
 	QByteArray _relay;
 	Ctr _cltDec;
@@ -857,6 +891,7 @@ private:
 		return int(state.server->serverPort());
 	}
 	state.server = std::make_unique<QTcpServer>();
+	state.server->setProxy(QNetworkProxy::NoProxy);
 	auto listening = state.server->listen(QHostAddress::LocalHost, quint16(port));
 	if (!listening) {
 		LOG(("WsProxy: port %1 is busy, taking a free one.").arg(port));
@@ -944,6 +979,8 @@ void OnAppStart() {
 	if (port > 0) {
 		Extera::Config::Instance().setInt(u"wsproxy_port"_q, port);
 		Register(port, true, true);
+	} else {
+		Extera::Config::Instance().setBool(u"wsproxy_enabled"_q, false);
 	}
 }
 

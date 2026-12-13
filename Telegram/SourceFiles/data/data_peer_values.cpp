@@ -116,7 +116,8 @@ std::optional<QString> OnlineTextCommon(LastseenStatus status, TimeId now) {
 		const auto &messages = (*b)->messages;
 		for (auto m = messages.rbegin(); m != messages.rend(); ++m) {
 			const auto item = (*m)->data();
-			if (!item->out() && !item->isService()) {
+			if (!item->out() && !item->isService() && !item->isDeleted()
+					&& !item->isFromScheduled() && item->from()->id == user->id) {
 				return item->date();
 			} else if (++checked >= 40) {
 				return 0;
@@ -149,7 +150,9 @@ std::optional<QString> OnlineTextCommon(LastseenStatus status, TimeId now) {
 	if (!window) {
 		return std::nullopt;
 	}
-	const auto date = LastIncomingDate(user);
+	const auto date = std::max(
+		LastIncomingDate(user),
+		user->owner().latestSharedActivity(user->id));
 	if (!date || date > now + 60 || now - date > window) {
 		return std::nullopt;
 	}
@@ -169,7 +172,8 @@ std::optional<QString> OnlineTextCommon(LastseenStatus status, TimeId now) {
 	return tr::lng_status_lastseen_date(
 		tr::now,
 		lt_date,
-		u"~"_q + QLocale().toString(at.date(), QLocale::ShortFormat));
+		QLocale().toString(at.date(), QLocale::ShortFormat)
+			+ u" ~"_q + Extera::FormatTime(at.time()));
 }
 
 [[nodiscard]] int UniqueReactionsLimit(not_null<Main::AppConfig*> config) {

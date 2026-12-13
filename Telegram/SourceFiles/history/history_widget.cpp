@@ -5122,9 +5122,8 @@ void HistoryWidget::newItemAdded(not_null<HistoryItem*> item) {
 		}
 		return;
 	}
-	if (Extera::Bool(u"am_enabled"_q) && !item->out()) {
-		// our entrance animation replaces the native reveal of incoming
-		// messages; sending keeps the native one, it is smoother
+	if (Extera::Bool(u"am_enabled"_q) && !Extera::Bool(u"weak_device_mode"_q)) {
+		controller()->sendingAnimation().dropPendingSnapshot(item);
 		return;
 	}
 	const auto streamed = item->history()->streamedDraftsIfExists();

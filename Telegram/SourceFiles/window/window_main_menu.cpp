@@ -399,7 +399,9 @@ MainMenu::MainMenu(
 	}, shadow->lifetime());
 
 	_nightThemeSwitch.setCallback([this] {
-		Expects(_nightThemeToggle != nullptr);
+		if (!_nightThemeToggle) {
+			return;
+		}
 
 		const auto nightMode = Window::Theme::IsNightMode();
 		if (_nightThemeToggle->toggled() != nightMode) {
@@ -792,7 +794,6 @@ void MainMenu::setupMenu() {
 		return result->entity();
 	};
 	if (!_controller->session().supportMode()) {
-		if (settings.showMyProfileInDrawer())
 		_menu->add(
 			CreateButtonWithIcon(
 				_menu,
@@ -808,13 +809,11 @@ void MainMenu::setupMenu() {
 		if (settings.showBotsInDrawer())
 		SetupMenuBots(_menu, controller);
 
-		if (settings.showMyProfileInDrawer() || settings.showBotsInDrawer())
 		_menu->add(
 			object_ptr<Ui::PlainShadow>(_menu),
 			{ 0, st::mainMenuSkip, 0, st::mainMenuSkip }
 		)->setProperty("hgDrawerLine", true);
 
-		if (settings.showNewGroupInDrawer())
 		AddMyChannelsBox(addAction(
 			tr::lng_create_group_title(),
 			{ &st::menuIconGroups }
@@ -825,7 +824,6 @@ void MainMenu::setupMenu() {
 		});
 		tag("new_group");
 
-		if (settings.showNewChannelInDrawer())
 		AddMyChannelsBox(addAction(
 			tr::lng_create_channel_title(),
 			{ &st::menuIconChannel }
@@ -836,7 +834,7 @@ void MainMenu::setupMenu() {
 		});
 		tag("new_channel");
 
-		if (settings.showContactsInDrawer()) {
+		{
 			addAction(
 				tr::lng_menu_contacts(),
 				{ &st::menuIconUserShow }
@@ -845,7 +843,7 @@ void MainMenu::setupMenu() {
 			});
 			tag("contacts");
 		}
-		if (settings.showCallsInDrawer()) {
+		{
 			addAction(
 				tr::lng_menu_calls(),
 				{ &st::menuIconPhone }
@@ -854,7 +852,7 @@ void MainMenu::setupMenu() {
 			});
 			tag("calls");
 		}
-		if (settings.showSavedMessagesInDrawer()) {
+		{
 			addAction(
 				tr::lng_saved_messages(),
 				{ &st::menuIconSavedMessages }
@@ -911,7 +909,7 @@ void MainMenu::setupMenu() {
 		});
 		tag("plugins");
 
-		if (settings.showLReadToggleInDrawer()) {
+		{
 			addAction(
 				tr::ayu_LReadMessages(),
 				{&st::ayuLReadMenuIcon}
@@ -929,7 +927,7 @@ void MainMenu::setupMenu() {
 			tag("lread");
 		}
 
-		if (settings.showSReadToggleInDrawer()) {
+		{
 			auto callback = [=](Fn<void()> &&close) mutable {
 				auto &ghost = AyuSettings::ghost(&controller->session());
 				const auto prev = ghost.sendReadMessages();
@@ -1036,7 +1034,7 @@ void MainMenu::setupMenu() {
 	});
 	tag("settings");
 
-	if (settings.showNightModeToggleInDrawer()) {
+	{
 
 	_nightThemeToggle = addAction(
 		tr::lng_menu_night_mode(),
@@ -1079,7 +1077,7 @@ void MainMenu::setupMenu() {
 
 	}
 
-	if (settings.showGhostToggleInDrawer()) {
+	{
 		auto ghostActiveChanges = AyuSettings::getInstance().useGlobalGhostModeValue()
 			| rpl::map([controller = _controller](bool) {
 				return AyuSettings::ghost(&controller->session()).ghostModeActiveValue();
@@ -1102,7 +1100,7 @@ void MainMenu::setupMenu() {
 			ghostModeToggle->lifetime());
 	}
 
-	if (settings.showStreamerToggleInDrawer()) {
+	{
 		const auto streamerModeToggle = addAction(
 			tr::ayu_StreamerModeToggle(),
 			{&st::ayuStreamerModeMenuIcon}

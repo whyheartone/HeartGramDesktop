@@ -583,6 +583,7 @@ public:
 	[[nodiscard]] bool suggestToGigagroup(
 		not_null<ChannelData*> group) const;
 
+	[[nodiscard]] TimeId latestSharedActivity(PeerId author) const;
 	void registerMessage(not_null<HistoryItem*> item);
 	void unregisterMessage(not_null<HistoryItem*> item);
 
@@ -1273,6 +1274,7 @@ private:
 
 	MsgId _localMessageIdCounter = StartClientMsgId;
 	std::unordered_map<PeerId, Messages> _messages;
+	std::unordered_map<PeerId, FullMsgId> _latestSharedActivity;
 	std::map<
 		not_null<HistoryItem*>,
 		base::flat_set<not_null<HistoryItem*>>> _dependentMessages;

@@ -44,12 +44,14 @@ void HorizontalFitContainer::updateLayout(QSize size) {
 	}
 	const auto count = int(_buttons.size());
 	const auto totalSpacing = _spacing * (count - 1);
-	const auto buttonWidth = (size.width() - totalSpacing) / count;
+	const auto available = std::max(0, size.width() - totalSpacing);
 	const auto h = size.height();
-	auto x = 0;
+	auto index = 0;
 	for (const auto &[id, button] : _buttons) {
-		button->setGeometry(x, 0, buttonWidth, h);
-		x += buttonWidth + _spacing;
+		const auto left = available * index / count;
+		const auto right = available * (index + 1) / count;
+		button->setGeometry(left + index * _spacing, 0, right - left, h);
+		++index;
 	}
 }
 

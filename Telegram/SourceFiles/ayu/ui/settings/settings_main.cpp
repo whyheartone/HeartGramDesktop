@@ -222,7 +222,7 @@ void BuildLinks(SectionBuilder &builder) {
 	builder.addButton({
 		.id = u"heartgram/repository"_q,
 		.title = rpl::single(Extera::Text(u"Репозиторий"_q, u"Repository"_q)),
-		.icon = { &st::menuIconIpAddress },
+		.icon = { &st::menuIconGithub },
 		.label = rpl::single(QString("GitHub")),
 		.onClick = [=] {
 			QDesktopServices::openUrl(

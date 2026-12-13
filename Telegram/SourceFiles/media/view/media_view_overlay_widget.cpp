@@ -6904,7 +6904,12 @@ void OverlayWidget::paintMediaGlow(
 			|| Extera::Bool(u"weak_device_mode"_q)) {
 		return;
 	}
-	if (_glowKey != source.cacheKey()) {
+	const auto brightness = std::clamp(Extera::Int(u"glow_opacity"_q), 10, 100);
+	const auto softness = std::clamp(Extera::Int(u"glow_softness"_q), 4, 28);
+	const auto radius = std::clamp(Extera::Int(u"glow_roundness"_q), 6, 48);
+	const auto glowStyle = (brightness << 16) | (softness << 8) | radius;
+	if (_glowKey != source.cacheKey() || _glowStyle != glowStyle) {
+		_glowStyle = glowStyle;
 		_glowKey = source.cacheKey();
 		_mediaGlow = source.scaled(
 			10, 10, Qt::IgnoreAspectRatio, Qt::SmoothTransformation
@@ -6912,17 +6917,19 @@ void OverlayWidget::paintMediaGlow(
 		).convertToFormat(QImage::Format_ARGB32_Premultiplied);
 		for (auto y = 0; y != 96; ++y) {
 			for (auto x = 0; x != 96; ++x) {
-				const auto dx = std::max(0., std::abs(x - 47.5) - 30.);
-				const auto dy = std::max(0., std::abs(y - 47.5) - 30.);
-				const auto t = std::clamp((18. - std::hypot(dx, dy)) / 14., 0., 1.);
+				const auto dx = std::abs(x - 47.5) - (48. - radius);
+				const auto dy = std::abs(y - 47.5) - (48. - radius);
+				const auto distance = std::hypot(std::max(dx, 0.), std::max(dy, 0.))
+					+ std::min(std::max(dx, dy), 0.) - radius;
+				const auto t = std::clamp((-distance - 0.5) / softness, 0., 1.);
 				auto color = _mediaGlow.pixelColor(x, y);
-				color.setAlphaF(color.alphaF() * 0.55 * t * t * (3. - 2. * t));
+				color.setAlphaF(color.alphaF() * (brightness / 100.) * t * t * (3. - 2. * t));
 				_mediaGlow.setPixelColor(x, y, color);
 			}
 		}
 	}
 	auto geometry = contentGeometry();
-	const auto margin = 0.04 * (1 + std::clamp(Extera::Int(u"glow_size"_q), 0, 3));
+	const auto margin = 0.04 * (1 + std::clamp(Extera::Int(u"glow_size"_q), 0, 7));
 	const auto dx = geometry.rect.width() * margin;
 	const auto dy = geometry.rect.height() * margin;
 	geometry.rect.adjust(-dx, -dy, dx, dy);

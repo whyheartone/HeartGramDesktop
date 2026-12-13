@@ -377,6 +377,7 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 
 	const auto skip = st::infoProfileSkip;
 	Ui::AddSkip(result.data(), skip);
+	result.data()->setProperty("hgProfile", true);
 	auto blocks = Ui::VerticalBlocks(result.data(), {
 		.skip = skip,
 		.duration = st::infoSlideDuration,

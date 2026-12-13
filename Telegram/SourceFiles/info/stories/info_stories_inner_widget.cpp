@@ -319,6 +319,7 @@ void InnerWidget::createProfileTop() {
 	}
 	const auto skip = st::infoProfileSkip;
 	Ui::AddSkip(_top, skip);
+	_top->setProperty("hgProfile", true);
 	auto blocks = Ui::VerticalBlocks(_top, {
 		.skip = skip,
 		.duration = st::infoSlideDuration,

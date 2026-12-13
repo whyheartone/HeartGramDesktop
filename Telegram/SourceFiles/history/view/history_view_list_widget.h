@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "extera/extera_animated_messages.h"
 #include "base/timer.h"
 #include "data/data_messages.h"
 #include "data/data_report.h"
@@ -964,6 +965,7 @@ private:
 	void applyUpdatedScrollState();
 	void scrollToAnimationCallback(FullMsgId attachToId, int relativeTo);
 	[[nodiscard]] bool scrollingToBottom() const;
+	[[nodiscard]] bool useMessageEntrance() const;
 	void startItemRevealAnimations();
 	void revealItemsCallback();
 	[[nodiscard]] bool keepsBottomForSending() const;
@@ -1098,6 +1100,8 @@ private:
 	int _visibleTopFromItem = 0;
 	ScrollTopState _scrollTopState;
 	Tgw::ScrollFlight _scrollToFlight;
+	Extera::AnimatedMessages::Controller _entrance;
+	Ui::Animations::Basic _entranceAnimation;
 	Ui::Animations::Simple _scrollToAnimation;
 	bool _scrollToBottomAnimation = false;
 	Fn<bool()> _overrideInitialScroll;

@@ -1,3 +1,4 @@
+#include "ayu/ayu_ui_settings.h"
 #include "extera/extera_plugins_ui.h"
 
 #include "apiwrap.h"
@@ -651,7 +652,9 @@ void FillPluginsList(
 				auto p = QPainter(card);
 				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
-				p.setBrush(st::windowBgOver);
+				p.setBrush(AyuUiSettings::isMaterialSettings()
+					? anim::color(st::boxBg->c, st::windowFg->c, 0.045)
+					: st::windowBgOver->c);
 				p.drawRoundedRect(
 					card->rect(),
 					st::exteraPluginCardRadius,
@@ -1587,7 +1590,9 @@ void ShowInstallBox(
 				auto p = QPainter(card);
 				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
-				p.setBrush(st::windowBgOver);
+				p.setBrush(AyuUiSettings::isMaterialSettings()
+					? anim::color(st::boxBg->c, st::windowFg->c, 0.045)
+					: st::windowBgOver->c);
 				p.drawRoundedRect(
 					card->rect(),
 					st::exteraInstallCardRadius,

@@ -1,3 +1,4 @@
+#include "ayu/ayu_settings.h"
 #include "extera/extera_navigation.h"
 
 #include "extera/extera_config.h"
@@ -59,7 +60,25 @@ struct Item {
 }
 
 [[nodiscard]] QStringList Hidden() {
-	return String(u"menu_hidden"_q).split(',', Qt::SkipEmptyParts);
+	auto hidden = String(u"menu_hidden"_q).split(',', Qt::SkipEmptyParts);
+	if (!Bool(u"drawer_migrated"_q)) {
+		const auto &old = AyuSettings::getInstance();
+		if (!old.showMyProfileInDrawer()) hidden.push_back(u"profile"_q);
+		if (!old.showNewGroupInDrawer()) hidden.push_back(u"new_group"_q);
+		if (!old.showNewChannelInDrawer()) hidden.push_back(u"new_channel"_q);
+		if (!old.showContactsInDrawer()) hidden.push_back(u"contacts"_q);
+		if (!old.showCallsInDrawer()) hidden.push_back(u"calls"_q);
+		if (!old.showSavedMessagesInDrawer()) hidden.push_back(u"saved"_q);
+		if (!old.showLReadToggleInDrawer()) hidden.push_back(u"lread"_q);
+		if (!old.showSReadToggleInDrawer()) hidden.push_back(u"sread"_q);
+		if (!old.showNightModeToggleInDrawer()) hidden.push_back(u"night"_q);
+		if (!old.showGhostToggleInDrawer()) hidden.push_back(u"ghost"_q);
+		if (!old.showStreamerToggleInDrawer()) hidden.push_back(u"streamer"_q);
+		hidden.removeDuplicates();
+		Config::Instance().setString(u"menu_hidden"_q, hidden.join(','));
+		Config::Instance().setBool(u"drawer_migrated"_q, true);
+	}
+	return hidden;
 }
 
 [[nodiscard]] QStringList Order() {

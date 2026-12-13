@@ -631,6 +631,13 @@ ListWidget::ListWidget(
 		[=] { mouseActionUpdate(QCursor::pos()); setCursor(_cursor); },
 		[=] { return window()->isActiveWindow(); }) {
 	setAttribute(Qt::WA_AcceptTouchEvents);
+	_entranceAnimation.init([=](crl::time) {
+		update();
+		return _entrance.running();
+	});
+	session->data().itemIdChanged() | rpl::on_next([=](Data::Session::IdChange change) {
+		_entrance.rekey(FullMsgId(change.newId.peer, change.oldId), change.newId);
+	}, lifetime());
 	setMouseTracking(true);
 	setAccessibleName(tr::lng_sr_message_list(tr::now));
 	if (const auto scroll = _delegate->listScrollArea()) {
@@ -1042,7 +1049,14 @@ void ListWidget::refreshRows(const Data::MessagesSlice &old) {
 		const auto streamed = item->history()->streamedDraftsIfExists();
 		if (!item->isSponsored()
 			&& (!streamed || !streamed->hasFor(item))) {
-			_itemRevealPending.emplace(*i);
+			if (useMessageEntrance()) {
+				_entrance.mark(item);
+				if (const auto sending = _delegate->listSendingAnimation()) {
+					sending->dropPendingSnapshot(item);
+				}
+			} else {
+				_itemRevealPending.emplace(*i);
+			}
 		}
 	}
 	updateAroundPositionFromNearest(nearestIndex);
@@ -1112,7 +1126,11 @@ void ListWidget::refreshRows(const Data::MessagesSlice &old) {
 	const auto sendingAnimation = _delegate->listSendingAnimation();
 	if (sendingAnimation && !_inverted) {
 		sendingAnimation->startPendingTextFlights(_items, [=](auto item) {
-			startMessageSendingAnimation(item, true);
+			if (useMessageEntrance()) {
+				sendingAnimation->dropPendingSnapshot(item);
+			} else {
+				startMessageSendingAnimation(item, true);
+			}
 		});
 	}
 	if (!_itemsRevealHeight) {
@@ -3265,6 +3283,14 @@ void ListWidget::keepRoomAtTheEnd(int idsLimit) {
 	}
 }
 
+bool ListWidget::useMessageEntrance() const {
+	return (_context == Context::History || _context == Context::Replies
+			|| _context == Context::SavedSublist || _context == Context::Monoforum)
+		&& Extera::Bool(u"am_enabled"_q)
+		&& !Extera::Bool(u"weak_device_mode"_q)
+		&& !anim::Disabled();
+}
+
 void ListWidget::startItemRevealAnimations() {
 	for (const auto &view : base::take(_itemRevealPending)) {
 		if (const auto height = view->height()) {
@@ -3662,6 +3688,7 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	context = context.translated(0, -top);
 	p.translate(0, top);
 	const auto sendingAnimation = _delegate->listSendingAnimation();
+	const auto animateMessages = useMessageEntrance();
 	const auto keptToPaint = (_kept && !_kept->painted)
 		? keptView()
 		: nullptr;
@@ -3691,7 +3718,40 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			context.fullMessageSelected = selection.fullMessageSelected;
 			context.messageSelection = selection.messageSelection;
 			context.highlight = _highlighter.state(item);
-			view->draw(p, context);
+			const auto animated = animateMessages && !item->isSponsored();
+			const auto band = (animated && view->displayDate() && !item->isService())
+				? view->displayedDateHeight()
+				: 0;
+			const auto frames = animated
+				? _entrance.framesFor(item, QSize(width(), height), band)
+				: Extera::AnimatedMessages::Frames();
+			if (!frames.message && !frames.date) {
+				view->draw(p, context);
+			} else {
+				const auto draw = [&](const auto &frame, int y, int h) {
+					if (h <= 0) {
+						return;
+					}
+					p.save();
+					if (frames.date) {
+						p.setClipRect(0, y, width(), h, Qt::IntersectClip);
+					}
+					if (frame) {
+						p.setOpacity(p.opacity() * frame->opacity);
+						p.setTransform(frame->transform, true);
+					}
+					auto local = context;
+					local.clip = QRect(0, y, width(), h);
+					view->draw(p, local);
+					p.restore();
+				};
+				const auto split = frames.date ? band : 0;
+				draw(frames.message, split, height - split);
+				draw(frames.date, 0, split);
+				if (!_entranceAnimation.animating()) {
+					_entranceAnimation.start();
+				}
+			}
 			if (view == keptToPaint) {
 				markKeptPainted();
 			}

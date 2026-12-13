@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "ayu/ayu_ui_settings.h"
 #include "info/profile/info_profile_top_bar.h"
 #include "logs.h"
 
@@ -997,7 +998,12 @@ void TopBar::finalizeActions(
 		*shadowShown = st.shadowColor.has_value();
 		shadowRaw->update();
 	}, _actions->lifetime());
-	const auto padding = st::infoProfileTopBarActionButtonsPadding;
+	auto padding = st::infoProfileTopBarActionButtonsPadding;
+	if (AyuUiSettings::isMaterialSettings()) {
+		padding.setLeft(style::ConvertScale(8));
+		padding.setRight(style::ConvertScale(8));
+		padding.setBottom(style::ConvertScale(8));
+	}
 	rpl::combine(
 		sizeValue(),
 		_pillsReserve.value()
@@ -1159,7 +1165,7 @@ void TopBar::setupActions(not_null<Window::SessionController*> controller) {
 	if (_source == Source::Community) {
 		_actions = base::make_unique_q<Ui::HorizontalFitContainer>(
 			this,
-			st::infoProfileTopBarActionButtonsSpace);
+			AyuUiSettings::isMaterialSettings() ? style::ConvertScale(6) : st::infoProfileTopBarActionButtonsSpace);
 		auto buttons = std::vector<not_null<TopBarActionButton*>>();
 		if (channel && channel->canEditInformation()) {
 			const auto manage = Ui::CreateChild<TopBarActionButton>(
@@ -1193,7 +1199,7 @@ void TopBar::setupActions(not_null<Window::SessionController*> controller) {
 	auto buttons = std::vector<not_null<TopBarActionButton*>>();
 	_actions = base::make_unique_q<Ui::HorizontalFitContainer>(
 		this,
-		st::infoProfileTopBarActionButtonsSpace);
+		AyuUiSettings::isMaterialSettings() ? style::ConvertScale(6) : st::infoProfileTopBarActionButtonsSpace);
 	const auto chechMax = [&, max = 3] {
 		return buttons.size() >= max;
 	};
@@ -2192,7 +2198,11 @@ void TopBar::paintEdges(
 
 void TopBar::paintEdges(QPainter &p, const QRect &clip) const {
 	if (!_solidBg) {
-		paintEdges(p, clip, st::boxDividerBg);
+		if (AyuUiSettings::isMaterialSettings()) {
+			paintEdges(p, clip, st::boxBg);
+		} else {
+			paintEdges(p, clip, st::boxDividerBg);
+		}
 	} else {
 		paintEdges(p, clip, *_solidBg);
 	}
@@ -4263,7 +4273,15 @@ rpl::producer<QString> TopBar::nameValue() const {
 
 TopBarActionButtonStyle TopBar::mapActionStyle(
 		std::optional<QColor> c) const {
-	if (c) {
+	if (AyuUiSettings::isMaterialSettings()) {
+		const auto base = c.value_or(st::boxBg->c);
+		const auto fg = ContentColorOverBackground(base);
+		return TopBarActionButtonStyle{
+			.bgColor = Ui::BlendColors(base, fg, 0.085),
+			.fgColor = fg,
+			.shadowColor = std::nullopt,
+		};
+	} else if (c) {
 		return TopBarActionButtonStyle{
 			.bgColor = Ui::BlendColors(
 				*c,

@@ -1486,7 +1486,7 @@ index e60b554..28e2c9d 100644
  			_padding.left(),
  			_padding.top(),
 diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
-index 6a41ea2..10460b4 100644
+index 6a41ea2..0e4b8a4 100644
 --- a/ui/widgets/popup_menu.cpp
 +++ b/ui/widgets/popup_menu.cpp
 @@ -5,6 +5,8 @@
@@ -1582,26 +1582,25 @@ index 6a41ea2..10460b4 100644
  	} else {
  		_showAnimation->setSkipShadow(true);
  	}
-@@ -903,6 +940,18 @@ void PopupMenu::prepareShowAnimation() {
+@@ -903,6 +940,17 @@ void PopupMenu::prepareShowAnimation() {
  }
  
  void PopupMenu::startShowAnimation() {
 +	if (_useTransparency && AyuUiSettings::isMaterialMenus()
 +			&& AyuUiSettings::removeButtonBacking()) {
-+		// The panel animation uses an opaque snapshot. Show live tiles immediately.
++		// Fade the composited tiles, including controls in the extra margins.
 +		_a_show.stop();
 +		_showAnimation.reset();
 +		showChildren();
-+		_animatePhase = AnimatePhase::Shown;
-+		Platform::AcceptAllMouseInput(this);
-+		update();
 +		_showStateChanges.fire({});
++		Platform::AcceptAllMouseInput(this);
++		startOpacityAnimation(false);
 +		return;
 +	}
  	if (!_useTransparency) {
  		_a_show.stop();
  		update();
-@@ -1208,6 +1257,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
+@@ -1208,6 +1256,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
  	if (::Platform::IsWindows()) {
  		ForceFullRepaintSync(this);
  	}
@@ -1609,7 +1608,7 @@ index 6a41ea2..10460b4 100644
  	// show() goes all the way into the platform window, deep enough for the
  	// owner to destroy this menu from inside it - a QCocoaWindow freed inside
  	// its own setVisible() is the reported shape - so nothing below may touch
-@@ -1276,6 +1326,10 @@ void PopupMenu::setupMenuWidget() {
+@@ -1276,6 +1325,10 @@ void PopupMenu::setupMenuWidget() {
  	) | rpl::on_next([=](int scrollTop, int scrollHeight, int) {
  		const auto scrollBottom = scrollTop + scrollHeight;
  		paddingWrap->setVisibleTopBottom(scrollTop, scrollBottom);
@@ -1869,3 +1868,52 @@ index 0d4ff39..5580368 100644
  protected:
  	int resizeGetHeight(int newWidth) override;
  	void wrappedSizeUpdated(QSize size) override;
+diff --git a/ui/wrap/vertical_blocks.cpp b/ui/wrap/vertical_blocks.cpp
+index 9daebee..0e69946 100644
+--- a/ui/wrap/vertical_blocks.cpp
++++ b/ui/wrap/vertical_blocks.cpp
+@@ -5,6 +5,7 @@
+ // https://github.com/desktop-app/legal/blob/master/LEGAL
+ //
+ #include "ui/wrap/vertical_blocks.h"
++#include "ayu/ayu_ui_settings.h"
+ 
+ #include "base/invoke_queued.h"
+ #include "ui/widgets/labels.h"
+@@ -44,6 +45,7 @@ private:
+ 
+ 	const style::DividerBar &_st;
+ 	const int _skip = 0;
++	bool _profile = false;
+ 	object_ptr<FlatLabel> _label = { nullptr };
+ 	Neighbor _above = Neighbor::Content;
+ 	Neighbor _below = Neighbor::Content;
+@@ -55,6 +57,7 @@ Divider::Divider(QWidget *parent, int skip, bool text)
+ : RpWidget(parent)
+ , _st(st::defaultDividerLabel.bar)
+ , _skip(skip) {
++	_profile = parent->property("hgProfile").toBool();
+ 	if (text) {
+ 		_label.create(this, st::defaultDividerLabel.label);
+ 		_label->heightValue() | rpl::on_next([=] {
+@@ -98,7 +101,9 @@ int Divider::bottomSkip() const {
+ int Divider::resizeGetHeight(int newWidth) {
+ 	const auto top = topSkip();
+ 	if (!_label) {
+-		return top + st::boxDividerHeight + bottomSkip();
++		return (_profile && AyuUiSettings::isMaterialSettings())
++			? style::ConvertScale(8)
++			: top + st::boxDividerHeight + bottomSkip();
+ 	}
+ 	const auto &padding = st::defaultBoxDividerLabelPadding;
+ 	_resizing = true;
+@@ -113,6 +118,9 @@ int Divider::resizeGetHeight(int newWidth) {
+ }
+ 
+ void Divider::paintEvent(QPaintEvent *e) {
++	if (_profile && AyuUiSettings::isMaterialSettings()) {
++		return;
++	}
+ 	auto p = QPainter(this);
+ 
+ 	const auto top = topSkip();

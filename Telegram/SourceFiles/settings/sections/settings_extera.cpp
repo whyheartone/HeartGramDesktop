@@ -1,3 +1,7 @@
+#include "ayu/ayu_settings.h"
+#include <cmath>
+#include "ui/widgets/color_editor.h"
+#include "window/themes/window_theme_preview.h"
 #include "settings/sections/settings_extera.h"
 
 #include "core/application.h"
@@ -142,7 +146,7 @@ using Phrase = tr::phrase<>;
 		{ u"am_random_chat"_q, { u"У каждого чата свой постоянный случайный стиль."_q, u"Every chat keeps its own random style."_q } },
 		{ u"disable_number_rounding"_q, { u"Точные числа вместо округлённых вроде 1,2K."_q, u"Exact numbers instead of rounded ones like 1.2K."_q } },
 		{ u"relative_last_seen"_q, { u"«Был(а) 5 минут назад» вместо точного времени."_q, u"Seen 5 minutes ago instead of the exact time."_q } },
-		{ u"approx_last_seen"_q, { u"Для скрытого времени визита показывает примерное, например «в ~14:48»."_q, u"Shows an approximate time like at ~14:48 when the exact one is hidden."_q } },
+		{ u"approx_last_seen"_q, { u"Оценка по загруженным сообщениям в личном чате и общих группах. Время входа может отличаться."_q, u"Estimated from loaded direct and shared chat messages. The actual visit time can differ."_q } },
 		{ u"hide_status"_q, { u"Прячет ваш эмодзи-статус возле имени в боковом меню."_q, u"Hides your emoji status next to your name in the side menu."_q } },
 		{ u"sender_mini_avatars"_q, { u"В списке чатов перед сообщением группы показан маленький аватар отправителя."_q, u"The chat list shows a small sender avatar before the last group message."_q } },
 		{ u"comma_after_mention"_q, { u"После выбора @упоминания из подсказки ставится запятая."_q, u"A comma follows an @mention picked from the suggestions."_q } },
@@ -1425,6 +1429,12 @@ void BuildGeneral(SectionBuilder &builder) {
 			tr::lng_extera_lastseen_days(lt_count, rpl::single(2.)));
 		AddToggle(
 			builder,
+			u"clean_links"_q,
+			rpl::single(Extera::Text(
+				u"Удалять UTM и рекламные метки при открытии ссылок"_q,
+				u"Remove UTM and ad click IDs when opening links"_q)));
+		AddToggle(
+			builder,
 			u"approx_last_seen"_q,
 			rpl::single(Extera::Text(
 				QString::fromUtf8("Примерное время в сети"),
@@ -1470,7 +1480,136 @@ void BuildGeneral(SectionBuilder &builder) {
 
 // Appearance
 
+// Match the original tone in linear light so text and its background retain
+// their contrast even for very bright or very dark seeds.
+[[nodiscard]] double MonetLuminance(const QColor &color) {
+	const auto linear = [](double value) {
+		return (value <= 0.04045)
+			? value / 12.92
+			: std::pow((value + 0.055) / 1.055, 2.4);
+	};
+	return 0.2126 * linear(color.redF())
+		+ 0.7152 * linear(color.greenF())
+		+ 0.0722 * linear(color.blueF());
+}
+
+[[nodiscard]] QColor MonetTone(QColor original, QColor seed, bool dark, bool oled) {
+	const auto hue = original.hslHue();
+	const auto accent = hue >= 175 && hue <= 255;
+	if (!accent && original.hslSaturation() > 45) {
+		return original; // Errors, confirmations and multicolour icons.
+	}
+	const auto surface = dark && original.lightness() < 76;
+	if (oled && surface && original.lightness() <= 34) {
+		return QColor(Qt::black);
+	}
+	const auto saturation = accent && !surface
+		? std::clamp(seed.hslSaturation(), 65, 220)
+		: surface && original.lightness() > 52
+		? 86 : 32;
+	const auto target = (!dark && original.lightness() >= 250)
+		? 0.965
+		: MonetLuminance(original);
+	const auto tone = [&](int lightness) {
+		return QColor::fromHsl(std::max(seed.hslHue(), 0),
+			seed.hslHue() < 0 ? 0 : saturation, lightness);
+	};
+	auto lo = 0;
+	auto hi = 255;
+	while (lo < hi) {
+		const auto mid = (lo + hi) / 2;
+		if (MonetLuminance(tone(mid)) < target) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return tone(lo);
+}
+
+[[nodiscard]] bool PreviewMonet() {
+	const auto mode = Extera::Int(u"monet_mode"_q);
+	const auto seed = QColor(Extera::String(u"monet_seed"_q));
+	const auto dark = mode != 1;
+	const auto original = Window::Theme::ReadPaletteContent(dark
+		? u":/gui/night.tdesktop-theme"_q
+		: u":/gui/day-blue.tdesktop-theme"_q);
+	if (!original || !seed.isValid()) {
+		return false;
+	}
+	auto bytes = QByteArray();
+	const auto ok = Window::Theme::ReadPaletteValues(*original, [&](
+			QLatin1String name, QLatin1String value) {
+		auto raw = QByteArray(value.data(), value.size());
+		if (raw.startsWith('#') && (raw.size() == 7 || raw.size() == 9)) {
+			const auto color = QColor(QString::fromLatin1(raw.left(7)));
+			if (color.isValid()) {
+				raw = MonetTone(color, seed, dark, mode == 2).name().toLatin1()
+					+ raw.mid(7);
+			}
+		}
+		bytes += QByteArray(name.data(), name.size()) + ": " + raw + ";\n";
+		return true;
+	});
+	if (!ok || bytes.isEmpty()) {
+		return false;
+	}
+	auto preview = Window::Theme::PreviewFromFile(
+		bytes,
+		u"HeartGram-Monet.tdesktop-palette"_q,
+		{});
+	return preview && Window::Theme::Apply(std::move(preview));
+}
+
+void BuildMonet(SectionBuilder &builder) {
+	const auto controller = builder.controller();
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(u"Monet"_q));
+	builder.card([&] {
+		AddTextChoice(builder, u"monet_mode"_q, Extera::Text(
+			u"Оформление Monet"_q, u"Monet style"_q), {
+			Extera::Text(u"Тёмное"_q, u"Dark"_q),
+			Extera::Text(u"Светлое"_q, u"Light"_q),
+			u"AMOLED"_q,
+		});
+		builder.addButton({
+			.id = u"extera/monet_seed"_q,
+			.title = rpl::single(Extera::Text(u"Основной цвет"_q, u"Seed color"_q)),
+			.st = &st::settingsButtonNoIcon,
+			.label = Config().stringChanges(u"monet_seed"_q),
+			.onClick = [=] {
+				controller->show(Box([](not_null<Ui::GenericBox*> box) {
+					const auto editor = box->addRow(object_ptr<ColorEditor>(
+						box, ColorEditor::Mode::HSL, QColor(Extera::String(u"monet_seed"_q))));
+					const auto save = [=] {
+						Config().setString(u"monet_seed"_q, editor->color().name());
+						box->closeBox();
+					};
+					box->setTitle(rpl::single(u"Monet"_q));
+					box->setWidth(editor->width());
+					box->setFocusCallback([=] { editor->setInnerFocus(); });
+					editor->submitRequests() | rpl::on_next(save, editor->lifetime());
+					box->addButton(tr::lng_settings_save(), save);
+					box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+				}));
+			},
+		});
+		builder.addButton({
+			.id = u"extera/monet_apply"_q,
+			.title = rpl::single(Extera::Text(u"Применить тему Monet"_q, u"Apply Monet theme"_q)),
+			.icon = { &st::menuIconPalette },
+			.onClick = [=] {
+				if (!PreviewMonet()) {
+					controller->showToast(Extera::Text(
+						u"Не удалось создать тему"_q, u"Could not generate theme"_q));
+				}
+			},
+		});
+	});
+}
+
 void BuildAppearance(SectionBuilder &builder) {
+	BuildMonet(builder);
 	const auto controller = builder.controller();
 
 	builder.addSkip();
@@ -1524,8 +1663,23 @@ void BuildAppearance(SectionBuilder &builder) {
 			u"Свечение фото и видео"_q, u"Photo and video glow"_q)));
 		AddSlider(builder, u"glow_size"_q, [] {
 			return rpl::single(Extera::Text(u"Размер свечения"_q, u"Glow size"_q));
-		}, { 0, 1, 2, 3 }, {}, [](int value) {
-			return QString::number(value + 1);
+		}, { 0, 1, 2, 3, 4, 5, 6, 7 }, {}, [](int value) {
+			return QString::number(4 * (value + 1)) + u"%"_q;
+		});
+		AddSlider(builder, u"glow_opacity"_q, [] {
+			return rpl::single(Extera::Text(u"Яркость"_q, u"Brightness"_q));
+		}, { 10, 20, 30, 40, 50, 55, 60, 70, 80, 90, 100 }, {}, [](int value) {
+			return QString::number(value) + u"%"_q;
+		});
+		AddSlider(builder, u"glow_softness"_q, [] {
+			return rpl::single(Extera::Text(u"Мягкость краёв"_q, u"Edge softness"_q));
+		}, { 4, 6, 8, 10, 12, 14, 16, 20, 24, 28 }, {}, [](int value) {
+			return QString::number(value);
+		});
+		AddSlider(builder, u"glow_roundness"_q, [] {
+			return rpl::single(Extera::Text(u"Скругление свечения"_q, u"Glow roundness"_q));
+		}, { 6, 10, 14, 18, 22, 26, 30, 36, 42, 48 }, {}, [](int value) {
+			return QString::number(value);
 		});
 	});
 
@@ -2088,6 +2242,17 @@ void BuildAiChat(SectionBuilder &builder) {
 // Navigation
 
 void BuildNavigation(SectionBuilder &builder) {
+	const auto bots = builder.addButton({
+		.id = u"ayu/showBotsInDrawer"_q,
+		.title = tr::lng_filters_type_bots(),
+		.icon = { &st::menuIconBot },
+		.toggled = rpl::single(AyuSettings::getInstance().showBotsInDrawer()),
+	});
+	if (bots) {
+		bots->toggledChanges() | rpl::on_next([](bool shown) {
+			AyuSettings::getInstance().setShowBotsInDrawer(shown);
+		}, bots->lifetime());
+	}
 	builder.card([&] {
 		AddToggle(builder, u"hide_news_badge"_q, rpl::single(Extera::Text(
 			u"Скрыть метку «Новое» у новостей"_q,
@@ -2160,8 +2325,8 @@ void BuildOther(SectionBuilder &builder) {
 			builder,
 			u"wsproxy_enabled"_q,
 			rpl::single(Extera::Text(
-				u"WebSocket-прокси (tg-ws-proxy)"_q,
-				u"WebSocket proxy (tg-ws-proxy)"_q)));
+				u"Встроенный WebSocket-прокси"_q,
+				u"Built-in WebSocket proxy"_q)));
 		AddToggle(
 			builder,
 			u"wsproxy_fronting"_q,

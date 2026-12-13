@@ -3290,6 +3290,21 @@ auto Session::messagesListForInsert(PeerId peerId)
 	return &_messages[peerId];
 }
 
+TimeId Session::latestSharedActivity(PeerId author) const {
+	const auto i = _latestSharedActivity.find(author);
+	if (i == _latestSharedActivity.end()) {
+		return 0;
+	}
+	const auto item = message(i->second);
+	if (!item || item->isDeleted() || item->from()->id != author) {
+		return 0;
+	}
+	const auto peer = item->history()->peer;
+	const auto joined = peer->isChannel() ? peer->asChannel()->amIn()
+		: (peer->isChat() && peer->asChat()->amIn());
+	return joined ? item->date() : 0;
+}
+
 void Session::registerMessage(not_null<HistoryItem*> item) {
 	const auto peerId = item->history()->peer->id;
 	const auto list = messagesListForInsert(peerId);
@@ -3301,6 +3316,17 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
 		i->second->destroy();
 	}
 	list->emplace(itemId, item);
+
+	// Only author-attributed messages already loaded in this account.
+	if (IsServerMsgId(itemId) && !item->out() && !item->isService()
+			&& !item->isSponsored() && !item->isScheduled()
+			&& !item->isFromScheduled() && item->hasRealFromId()
+			&& !item->isPostHidingAuthor()
+			&& !item->history()->peer->isUser() && item->from()->isUser()
+			&& item->date() <= base::unixtime::now()
+			&& item->date() > latestSharedActivity(item->from()->id)) {
+		_latestSharedActivity[item->from()->id] = item->fullId();
+	}
 
 	if (!peerIsChannel(peerId) && IsServerMsgId(itemId)) {
 		_nonChannelMessages.emplace(itemId, item);
@@ -3581,6 +3607,10 @@ void Session::removeDependencyMessage(not_null<HistoryItem*> item) {
 }
 
 void Session::unregisterMessage(not_null<HistoryItem*> item) {
+	const auto activity = _latestSharedActivity.find(item->from()->id);
+	if (activity != _latestSharedActivity.end() && activity->second == item->fullId()) {
+		_latestSharedActivity.erase(activity);
+	}
 	const auto peerId = item->history()->peer->id;
 	const auto itemId = item->id;
 	_itemRemoved.fire_copy(item);

@@ -44,6 +44,13 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"streamer_capture"_q, 0 },
 		{ u"menu_order"_q, QString() },
 		{ u"menu_hidden"_q, QString() },
+		{ u"drawer_migrated"_q, false },
+		{ u"clean_links"_q, true },
+		{ u"glow_opacity"_q, 55 },
+		{ u"glow_softness"_q, 14 },
+		{ u"glow_roundness"_q, 18 },
+		{ u"monet_mode"_q, 0 },
+		{ u"monet_seed"_q, QString("#8663D6") },
 		{ u"streamer_name"_q, true },
 		{ u"streamer_avatar"_q, true },
 		{ u"streamer_profile"_q, true },
@@ -347,7 +354,11 @@ rpl::producer<QString> Config::changes() const {
 
 QByteArray Config::exportJson() const {
 	const_cast<Config*>(this)->load();
-	return QJsonDocument(_values).toJson(QJsonDocument::Indented);
+	auto portable = _values;
+	portable.remove(u"ai_chat_key"_q);
+	portable.remove(u"wsproxy_secret"_q);
+	portable.remove(u"wsproxy_registered_port"_q);
+	return QJsonDocument(portable).toJson(QJsonDocument::Indented);
 }
 
 bool Config::importJson(const QByteArray &data) {
@@ -358,7 +369,8 @@ bool Config::importJson(const QByteArray &data) {
 	load();
 	const auto imported = document.object();
 	for (auto i = imported.begin(); i != imported.end(); ++i) {
-		if (Defaults().contains(i.key())) {
+		if (Defaults().contains(i.key()) && i.key() != u"wsproxy_secret"_q
+				&& i.key() != u"wsproxy_registered_port"_q && i.key() != u"ai_chat_key"_q) {
 			set(i.key(), i.value());
 		}
 	}
