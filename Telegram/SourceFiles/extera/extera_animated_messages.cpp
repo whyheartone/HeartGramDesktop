@@ -1,7 +1,7 @@
 #include "extera/extera_animated_messages.h"
 
 #include "base/flat_map.h"
-#include "base/flat_set.h"
+#include "data/data_session.h"
 #include "base/unixtime.h"
 #include "data/data_peer.h"
 #include "extera/extera_config.h"
@@ -11,23 +11,16 @@
 #include <QtCore/QtMath>
 
 #include <array>
-#include <deque>
+#include <unordered_set>
 #include <cmath>
 
 namespace Extera::AnimatedMessages {
 namespace {
 
-constexpr auto kMaxEntries = 200;
-constexpr auto kMaxConcurrent = size_t(5);
-constexpr auto kMaxSeen = size_t(800);
-constexpr auto kOpenWindow = crl::time(700);
-constexpr auto kOpenStagger = crl::time(35);
-
 struct Entry {
 	crl::time created = 0;
 	crl::time start = 0;
-	crl::time delay = 0;
-	bool started = false;
+	bool gentle = false;
 	int duration = 0;
 	int style = 0;
 	float64 intensity = 1.;
@@ -38,24 +31,6 @@ struct Entry {
 	int dateDuration = 0;
 	float64 dateScale = 0.65;
 	float64 dateTension = 4.;
-};
-
-// First-in-first-out, so only the oldest keys are forgotten (as in the plugin).
-struct SeenSet {
-	std::deque<FullMsgId> order;
-	base::flat_set<FullMsgId> keys;
-
-	bool add(const FullMsgId &item) {
-		if (!keys.emplace(item).second) {
-			return false;
-		}
-		order.push_back(item);
-		while (order.size() > kMaxSeen) {
-			keys.erase(order.front());
-			order.pop_front();
-		}
-		return true;
-	}
 };
 
 [[nodiscard]] float64 Clamp(float64 value, float64 a, float64 b) {
@@ -202,10 +177,11 @@ struct Profile {
 } // namespace
 
 struct Controller::State {
-	SeenSet seen;
+	std::unordered_set<FullMsgId> pending;
 	base::flat_map<FullMsgId, Entry> entries;
-	std::optional<crl::time> openedAt;
-	int openedCount = 0;
+	bool opening = true;
+	bool painted = false;
+	crl::time nextStart = 0;
 };
 
 Controller::Controller() : _state(std::make_unique<State>()) {
@@ -220,23 +196,28 @@ void Controller::rekey(FullMsgId oldId, FullMsgId newId) {
 		entries.erase(i);
 		entries[newId] = std::move(entry);
 	}
-	if (_state->seen.keys.contains(oldId)) {
-		_state->seen.add(newId);
+	if (_state->pending.erase(oldId)) {
+		_state->pending.emplace(newId);
 	}
 }
 
 void Controller::mark(not_null<HistoryItem*> item) {
-	if (!Bool(u"am_enabled"_q) || Bool(u"weak_device_mode"_q)) {
+	if (item->out() && Bool(u"am_native_send"_q)) {
+		item->history()->owner().rememberMessageEntrance(item->fullId());
 		return;
 	}
-	auto &entries = _state->entries;
-	if (entries.size() > kMaxEntries) {
-		entries.clear();
+	if (Bool(u"am_enabled"_q) && !Bool(u"weak_device_mode"_q)) {
+		if (_state->pending.size() >= 512) {
+			_state->pending.erase(_state->pending.begin());
+		}
+		_state->pending.emplace(item->fullId());
 	}
-	_state->seen.add(item->fullId());
-	auto entry = MakeEntry(item);
-	entry.start = 0;
-	entries[item->fullId()] = std::move(entry);
+}
+
+void Controller::finishPaint() {
+	if (_state->painted) {
+		_state->opening = false;
+	}
 }
 
 bool Controller::running() {
@@ -244,11 +225,7 @@ bool Controller::running() {
 	const auto now = crl::now();
 	for (auto i = entries.begin(); i != entries.end();) {
 		const auto &e = i->second;
-		const auto total = std::max(e.duration, e.dateDuration) + e.delay;
-		const auto expired = e.started
-			? (now - e.start > total)
-			: (now - e.created > 3000);
-		if (expired) {
+		if (now - e.start >= std::max(e.duration, e.dateDuration)) {
 			i = entries.erase(i);
 		} else {
 			++i;
@@ -260,39 +237,61 @@ bool Controller::running() {
 Frames Controller::framesFor(
 		not_null<HistoryItem*> item,
 		QSize size,
-		int dateBand) {
-	if (!Bool(u"am_enabled"_q) || Bool(u"weak_device_mode"_q)) {
+		int dateBand,
+		int top,
+		int visibleTop,
+		int visibleBottom) {
+	if (size.isEmpty() || visibleBottom <= visibleTop
+			|| top >= visibleBottom || top + size.height() <= visibleTop
+			|| item->isSponsored() || !Bool(u"am_enabled"_q)
+			|| Bool(u"weak_device_mode"_q)) {
 		return {};
 	}
+	_state->painted = true;
 	auto &entries = _state->entries;
-	auto i = entries.find(item->fullId());
-	if (i == end(entries) && _state->seen.add(item->fullId())) {
-		if (!_state->openedAt) {
-			_state->openedAt = crl::now();
-		}
-		const auto fresh = (base::unixtime::now() - item->date()) < 3;
-		const auto opening = (crl::now() - *_state->openedAt) < kOpenWindow;
-		if (fresh || (opening && Bool(u"am_on_open"_q)
-				&& entries.size() < kMaxConcurrent)) {
-			auto entry = MakeEntry(item);
-			if (opening && !fresh) {
-				// the bottom message comes first, older ones follow
-				entry.delay = std::min(_state->openedCount++, 8) * kOpenStagger;
-			}
-			i = entries.emplace(item->fullId(), entry).first;
-		}
-	}
+	const auto id = item->fullId();
+	auto i = entries.find(id);
 	if (i == end(entries)) {
-		return {};
+		const auto pending = _state->pending.erase(id) != 0;
+		if (!item->history()->owner().rememberMessageEntrance(id)) {
+			return {};
+		}
+		const auto age = base::unixtime::now() - item->date();
+		const auto live = pending || (age >= 0 && age < 3) || item->isSending();
+		if (live && item->out() && Bool(u"am_native_send"_q)) {
+			return {};
+		}
+		const auto opening = _state->opening;
+		if (!live && !(opening ? Bool(u"am_on_open"_q) : Bool(u"am_on_scroll"_q))) {
+			return {};
+		}
+		auto entry = MakeEntry(item);
+		const auto now = entry.created;
+		if (live) {
+			// Gradually shorten the gap so long bursts don't hit a hard cutoff.
+			const auto delay = std::clamp<crl::time>(_state->nextStart - now, 0, 192);
+			entry.start = now + delay;
+			_state->nextStart = entry.start + std::max<crl::time>(1, (192 - delay) / 8);
+		} else if (opening) {
+			// A bounded wave from the bottom, independent of paint order.
+			const auto distance = std::max(0, visibleBottom - top - size.height());
+			entry.start += 160 * distance / (visibleBottom - visibleTop);
+		}
+		entry.gentle = (!live && !opening) || entries.size() >= 6;
+		if (entry.gentle) {
+			entry.duration = std::clamp(entry.duration / 2, 150, 320);
+			entry.dateDuration = entry.duration;
+		}
+		if (!dateBand || !Bool(u"am_dates"_q)) {
+			entry.dateDuration = 0;
+		}
+		i = entries.emplace(id, entry).first;
 	}
-	auto &e = i->second;
-	if (!e.started) {
-		e.started = true;
-		e.start = crl::now() + e.delay;
-	}
+	const auto &e = i->second;
 	const auto elapsed = crl::now() - e.start;
 	auto result = Frames();
-	if (dateBand > 0 && Bool(u"am_dates"_q)) {
+	result.direct = e.gentle;
+	if (dateBand > 0 && e.dateDuration && !e.gentle && Bool(u"am_dates"_q)) {
 		result.date = DateFrame(e, elapsed, size.width(), dateBand);
 	}
 	if (elapsed >= std::max(e.duration, dateBand > 0 ? e.dateDuration : 0)) {
@@ -310,6 +309,19 @@ Frames Controller::framesFor(
 		return result;
 	}
 	const auto linear = Clamp(float64(elapsed) / e.duration, 0., 1.);
+	if (e.gentle) {
+		const auto progress = Decelerate(linear);
+		auto transform = QTransform();
+		if (!e.reduce) {
+			transform.translate(0., std::min(12., size.height() * 0.15)
+				* e.intensity * (1. - progress));
+		}
+		result.message = Frame{
+			.opacity = 0.05 + 0.95 * progress,
+			.transform = transform,
+		};
+		return result;
+	}
 	// the plugin measures a phone-wide cell; here a bubble is much narrower
 	const auto w = float64(std::min(size.width(), 420));
 	const auto h = float64(size.height());

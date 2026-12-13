@@ -19,6 +19,7 @@ struct Frame {
 };
 
 struct Frames {
+	bool direct = false;
 	std::optional<Frame> message;
 	// For the date separator band (dateBand px at the top of the element).
 	std::optional<Frame> date;
@@ -31,7 +32,9 @@ public:
 
 	void mark(not_null<HistoryItem*> item);
 	void rekey(FullMsgId oldId, FullMsgId newId);
-	[[nodiscard]] Frames framesFor(not_null<HistoryItem*> item, QSize size, int dateBand);
+	[[nodiscard]] Frames framesFor(not_null<HistoryItem*> item, QSize size, int dateBand,
+		int top, int visibleTop, int visibleBottom);
+	void finishPaint();
 	[[nodiscard]] bool running();
 
 private:

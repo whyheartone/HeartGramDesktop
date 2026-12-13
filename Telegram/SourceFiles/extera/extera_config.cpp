@@ -172,6 +172,11 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"player_line_progress"_q, true },
 		{ u"am_enabled"_q, true },
 		{ u"am_on_open"_q, true },
+		{ u"am_on_scroll"_q, true },
+		{ u"am_native_send"_q, true },
+		{ u"bubble_in_opacity"_q, 85 },
+		{ u"bubble_out_opacity"_q, 85 },
+		{ u"bubble_dim"_q, 25 },
 		{ u"am_dates"_q, true },
 		{ u"am_date_style"_q, 0 },
 		{ u"am_date_size"_q, 1 },
@@ -285,7 +290,8 @@ void Config::set(const QString &key, QJsonValue value) {
 		AyuUiSettings::setTypingAnimation(
 			boolValue(u"typing_animation"_q) && !boolValue(u"weak_device_mode"_q));
 	}
-	if (key.startsWith(u"md3_"_q) || key == u"weak_device_mode"_q) {
+	if (key.startsWith(u"md3_"_q) || key.startsWith(u"bubble_"_q)
+			|| key == u"weak_device_mode"_q) {
 		RepaintAll();
 	}
 	_changes.fire_copy(key);

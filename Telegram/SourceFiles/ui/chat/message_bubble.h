@@ -89,6 +89,9 @@ struct BubbleSelectionInterval {
 
 struct BubblePattern {
 	QPixmap pixmap;
+	mutable QPixmap dimmed;
+	mutable qint64 dimmedSource = 0;
+	mutable int dimmedPercent = 0;
 	std::array<QImage, 4> cornersSmall;
 	std::array<QImage, 4> cornersLarge;
 	QImage tailLeft;
@@ -114,6 +117,8 @@ struct SimpleBubble {
 	bool shadowed = true;
 	bool outbg = false;
 	BubbleRounding rounding;
+	int opacityPercent = 100;
+	int dimPercent = 0;
 };
 
 struct ComplexBubble {

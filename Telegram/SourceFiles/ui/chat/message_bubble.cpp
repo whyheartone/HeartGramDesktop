@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/message_bubble.h"
 
+#include <QtGui/QPixmapCache>
+
 #include "ui/chat/chat_style.h"
 #include "ui/chat/torn_edge.h"
 #include "ui/image/image_prepare.h"
@@ -23,6 +25,57 @@ namespace Ui {
 namespace {
 
 using Corner = BubbleCornerRounding;
+
+[[nodiscard]] int Dimming(const SimpleBubble &args) {
+	return args.selected ? 0 : args.dimPercent;
+}
+
+[[nodiscard]] QColor Background(const SimpleBubble &args) {
+	const auto &st = args.st->messageStyle(args.outbg, args.selected);
+	const auto color = st.msgBg->c;
+	const auto factor = 100 - Dimming(args);
+	return QColor(
+		(color.red() * factor + 50) / 100,
+		(color.green() * factor + 50) / 100,
+		(color.blue() * factor + 50) / 100,
+		color.alpha());
+}
+
+[[nodiscard]] QPixmap Dimmed(QPixmap image, int percent) {
+	auto p = QPainter(&image);
+	p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+	p.fillRect(image.rect(), QColor(0, 0, 0, (255 * percent + 50) / 100));
+	p.end();
+	return image;
+}
+
+[[nodiscard]] QPixmap CornerImage(const QPixmap &source, int percent) {
+	if (!percent) {
+		return source;
+	}
+	const auto key = u"hg-bubble-%1-%2"_q.arg(source.cacheKey()).arg(percent);
+	auto result = QPixmap();
+	if (!QPixmapCache::find(key, &result)) {
+		result = Dimmed(source, percent);
+		QPixmapCache::insert(key, result);
+	}
+	return result;
+}
+
+[[nodiscard]] const QPixmap &PatternImage(const SimpleBubble &args) {
+	const auto pattern = args.pattern;
+	const auto dim = Dimming(args);
+	if (!dim) {
+		return pattern->pixmap;
+	}
+	if (pattern->dimmedSource != pattern->pixmap.cacheKey()
+			|| pattern->dimmedPercent != dim) {
+		pattern->dimmed = Dimmed(pattern->pixmap, dim);
+		pattern->dimmedSource = pattern->pixmap.cacheKey();
+		pattern->dimmedPercent = dim;
+	}
+	return pattern->dimmed;
+}
 
 [[nodiscard]] bool UsePatternBubble(const SimpleBubble &args) {
 	return !args.selected
@@ -220,6 +273,7 @@ void PaintPatternBubble(QPainter &p, const SimpleBubble &args) {
 	const auto opacity = PatternBubbleOpacity(args, wasOpacity);
 	const auto shadowOpacity = opacity * args.st->msgOutShadow()->c.alphaF();
 	const auto pattern = args.pattern;
+	const auto &image = PatternImage(args);
 	const auto &tail = (args.rounding.bottomRight == Corner::Tail)
 		? pattern->tailRight
 		: pattern->tailLeft;
@@ -232,7 +286,7 @@ void PaintPatternBubble(QPainter &p, const SimpleBubble &args) {
 			PaintPatternBubblePart(
 				p,
 				args.patternViewport,
-				pattern->pixmap,
+				image,
 				fill);
 		}
 	};
@@ -249,7 +303,7 @@ void PaintPatternBubble(QPainter &p, const SimpleBubble &args) {
 		PaintPatternBubblePart(
 			p,
 			args.patternViewport,
-			pattern->pixmap,
+			image,
 			QRect(QPoint(x, y), mask.size() / int(mask.devicePixelRatio())),
 			mask,
 			cache);
@@ -280,7 +334,7 @@ void PaintPatternBubble(QPainter &p, const SimpleBubble &args) {
 
 void PaintSolidBubble(QPainter &p, const SimpleBubble &args) {
 	const auto &st = args.st->messageStyle(args.outbg, args.selected);
-	const auto &bg = st.msgBg;
+	const auto bg = Background(args);
 	const auto sh = (args.rounding.bottomRight == Corner::None)
 		? nullptr
 		: &st.msgShadow;
@@ -294,14 +348,20 @@ void PaintSolidBubble(QPainter &p, const SimpleBubble &args) {
 	PaintBubbleGeneric(args, [&](const QRect &rect) {
 		p.fillRect(rect, bg);
 	}, [&](const QRect &rect) {
-		p.fillRect(rect, *sh);
+		if (sh) {
+			p.fillRect(rect, *sh);
+		}
 	}, [&](int x, int y, int index, Corner size) {
 		auto &corners = (size == Corner::Large)
 			? st.msgBgCornersLarge
 			: st.msgBgCornersSmall;
-		p.drawPixmap(x, y, corners.p[index]);
+		p.drawPixmap(x, y, CornerImage(corners.p[index], Dimming(args)));
 	}, [&](const QPoint &bottomPosition) {
-		tail.paint(p, bottomPosition - tailShift, args.outerWidth);
+		if (Dimming(args)) {
+			tail.paint(p, bottomPosition - tailShift, args.outerWidth, bg);
+		} else {
+			tail.paint(p, bottomPosition - tailShift, args.outerWidth);
+		}
 		return tail.width();
 	});
 }
@@ -369,11 +429,16 @@ BubbleRounding BubbleRoundingForPiece(
 }
 
 void PaintBubble(QPainter &p, const SimpleBubble &args) {
+	const auto opacity = p.opacity();
+	if (!args.selected) {
+		p.setOpacity(opacity * (args.opacityPercent / 100.));
+	}
 	if (UsePatternBubble(args)) {
 		PaintPatternBubble(p, args);
 	} else {
 		PaintSolidBubble(p, args);
 	}
+	p.setOpacity(opacity);
 }
 
 void PaintBubble(QPainter &p, const ComplexBubble &args) {
@@ -439,22 +504,23 @@ void PaintBubble(QPainter &p, const BubbleWithGaps &args) {
 			y,
 			width,
 			mask.height() / int(mask.devicePixelRatio()));
+		const auto original = p.opacity();
+		if (!args.simple.selected) {
+			p.setOpacity(original * (args.simple.opacityPercent / 100.));
+		}
 		if (pattern) {
 			const auto wasOpacity = p.opacity();
 			p.setOpacity(PatternBubbleOpacity(args.simple, wasOpacity));
 			PaintPatternBubblePart(
 				p,
 				args.simple.patternViewport,
-				args.simple.pattern->pixmap,
+				PatternImage(args.simple),
 				target,
 				mask,
 				patternCache);
 			p.setOpacity(wasOpacity);
 		} else {
-			const auto &st = args.simple.st->messageStyle(
-				args.simple.outbg,
-				args.simple.selected);
-			const auto color = st.msgBg->c;
+			const auto color = Background(args.simple);
 			if (solidCache.size() != mask.size() || solidColor != color) {
 				if (solidCache.size() != mask.size()) {
 					solidCache = QImage(
@@ -467,6 +533,7 @@ void PaintBubble(QPainter &p, const BubbleWithGaps &args) {
 			}
 			p.drawImage(target, solidCache);
 		}
+		p.setOpacity(original);
 	};
 	const auto torn = args.torn;
 	const auto stripHeight = torn->maskTop.height()

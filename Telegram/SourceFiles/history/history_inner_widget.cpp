@@ -1621,14 +1621,14 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 
 	auto animating = false;
 	auto animatedRect = QRect();
-	const auto drawAnimated = [&](not_null<Element*> view) {
+	const auto drawAnimated = [&](not_null<Element*> view, int top) {
 		const auto band = (view->displayDate() && !view->data()->isService())
 			? view->displayedDateHeight()
 			: 0;
 		const auto frames = _entrance.framesFor(
 			view->data(),
 			QSize(width(), view->height()),
-			band);
+			band, top, _visibleAreaTop, _visibleAreaBottom);
 		if (!frames.message && !frames.date) {
 			if (!_extraSnapshots.empty()) {
 				_extraSnapshots.remove(view->data()->fullId());
@@ -1637,6 +1637,16 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			return;
 		}
 		animating = true;
+		animatedRect = animatedRect.united(
+			QRect(0, top - view->height(), width(), 3 * view->height()));
+		if (frames.direct && frames.message) {
+			p.save();
+			p.setOpacity(p.opacity() * frames.message->opacity);
+			p.setTransform(frames.message->transform, true);
+			view->draw(p, context);
+			p.restore();
+			return;
+		}
 		// The message is drawn once into an image and only that image is
 		// moved and scaled while it animates, as Telegram's own reveal does.
 		auto &snapshot = _extraSnapshots[view->data()->fullId()];
@@ -1652,9 +1662,6 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			copy.clip = QRect(0, 0, width(), view->height());
 			view->draw(q, copy);
 		}
-		const auto rowTop = itemTop(view);
-		animatedRect = animatedRect.united(
-			QRect(0, rowTop - view->height(), width(), 3 * view->height()));
 		const auto drawWith = [&](
 				const std::optional<Extera::AnimatedMessages::Frame> &frame,
 				QRect clip) {
@@ -1815,7 +1822,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			context.fullMessageSelected = selection.fullMessageSelected;
 			context.messageSelection = selection.messageSelection;
 			context.highlight = _widget->itemHighlight(view->data());
-			drawAnimated(view);
+			drawAnimated(view, top);
 			processPainted(view, top, height);
 
 			top += height;
@@ -1884,7 +1891,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 				context.fullMessageSelected = selection.fullMessageSelected;
 				context.messageSelection = selection.messageSelection;
 				context.highlight = _widget->itemHighlight(item);
-				drawAnimated(view);
+				drawAnimated(view, top);
 				processPainted(view, top, height);
 			}
 			top += height;
@@ -2061,6 +2068,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 
 	_replyButtonManager->paint(p, context);
 	_reactionsManager->paint(p, context);
+	_entrance.finishPaint();
 	if (animating) {
 		_extraAnimatedRect = _extraAnimatedRect.united(animatedRect);
 		if (!_extraAnimation.animating()) {

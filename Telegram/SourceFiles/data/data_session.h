@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <deque>
+#include <unordered_set>
+
 #include "base/invoke_queued.h"
 #include "base/timer.h"
 #include "data/data_cloud_file.h"
@@ -394,6 +397,7 @@ public:
 		FullMsgId newId;
 		MsgId oldId = 0;
 	};
+	bool rememberMessageEntrance(FullMsgId id);
 	void notifyItemIdChange(IdChange event);
 	[[nodiscard]] rpl::producer<IdChange> itemIdChanged() const;
 	void notifyItemLayoutChange(not_null<const HistoryItem*> item);
@@ -1273,6 +1277,8 @@ private:
 	bool _dialogsUnreadOnTop = false;
 
 	MsgId _localMessageIdCounter = StartClientMsgId;
+	std::unordered_set<FullMsgId> _seenEntrances;
+	std::deque<FullMsgId> _entranceOrder;
 	std::unordered_map<PeerId, Messages> _messages;
 	std::unordered_map<PeerId, FullMsgId> _latestSharedActivity;
 	std::map<

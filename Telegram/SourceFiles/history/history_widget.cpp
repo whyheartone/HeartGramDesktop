@@ -5122,7 +5122,9 @@ void HistoryWidget::newItemAdded(not_null<HistoryItem*> item) {
 		}
 		return;
 	}
-	if (Extera::Bool(u"am_enabled"_q) && !Extera::Bool(u"weak_device_mode"_q)) {
+	if (Extera::Bool(u"am_enabled"_q)
+			&& !Extera::Bool(u"weak_device_mode"_q)
+			&& !(item->out() && Extera::Bool(u"am_native_send"_q))) {
 		controller()->sendingAnimation().dropPendingSnapshot(item);
 		return;
 	}

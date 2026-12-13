@@ -2269,7 +2269,25 @@ rpl::producer<> Session::itemVisibilitiesUpdates() const {
 	return _itemVisibilitiesUpdates.events();
 }
 
+bool Session::rememberMessageEntrance(FullMsgId id) {
+	// Views are rebuilt on every chat switch. Keep a bounded, account-local
+	// history of visible rows, including those from unloaded pages.
+	constexpr auto kLimit = 32768;
+	if (!_seenEntrances.emplace(id).second) {
+		return false;
+	}
+	_entranceOrder.push_back(id);
+	if (_entranceOrder.size() > kLimit) {
+		_seenEntrances.erase(_entranceOrder.front());
+		_entranceOrder.pop_front();
+	}
+	return true;
+}
+
 void Session::notifyItemIdChange(IdChange event) {
+	if (_seenEntrances.contains(FullMsgId(event.newId.peer, event.oldId))) {
+		rememberMessageEntrance(event.newId);
+	}
 	const auto item = changeMessageId(
 		event.newId.peer,
 		event.oldId,

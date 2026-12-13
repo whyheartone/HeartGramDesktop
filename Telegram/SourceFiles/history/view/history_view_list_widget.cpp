@@ -1049,13 +1049,14 @@ void ListWidget::refreshRows(const Data::MessagesSlice &old) {
 		const auto streamed = item->history()->streamedDraftsIfExists();
 		if (!item->isSponsored()
 			&& (!streamed || !streamed->hasFor(item))) {
-			if (useMessageEntrance()) {
+			const auto custom = useMessageEntrance();
+			if (custom) {
 				_entrance.mark(item);
-				if (const auto sending = _delegate->listSendingAnimation()) {
-					sending->dropPendingSnapshot(item);
-				}
-			} else {
+			}
+			if (!custom || (item->out() && Extera::Bool(u"am_native_send"_q))) {
 				_itemRevealPending.emplace(*i);
+			} else if (const auto sending = _delegate->listSendingAnimation()) {
+				sending->dropPendingSnapshot(item);
 			}
 		}
 	}
@@ -1126,7 +1127,7 @@ void ListWidget::refreshRows(const Data::MessagesSlice &old) {
 	const auto sendingAnimation = _delegate->listSendingAnimation();
 	if (sendingAnimation && !_inverted) {
 		sendingAnimation->startPendingTextFlights(_items, [=](auto item) {
-			if (useMessageEntrance()) {
+			if (useMessageEntrance() && !Extera::Bool(u"am_native_send"_q)) {
 				sendingAnimation->dropPendingSnapshot(item);
 			} else {
 				startMessageSendingAnimation(item, true);
@@ -3723,7 +3724,8 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 				? view->displayedDateHeight()
 				: 0;
 			const auto frames = animated
-				? _entrance.framesFor(item, QSize(width(), height), band)
+				? _entrance.framesFor(item, QSize(width(), height), band,
+					top, _visibleTop, _visibleBottom)
 				: Extera::AnimatedMessages::Frames();
 			if (!frames.message && !frames.date) {
 				view->draw(p, context);
@@ -3835,6 +3837,7 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	context.translate(0, top);
 	p.translate(0, -top);
 
+	_entrance.finishPaint();
 	paintUserpics(p, context, clip);
 	paintDates(p, context, clip);
 	paintForumThreadBars(p, context, clip);

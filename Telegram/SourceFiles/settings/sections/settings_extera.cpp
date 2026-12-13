@@ -138,7 +138,7 @@ using Phrase = tr::phrase<>;
 		{ u"wsproxy_tcp"_q, { u"Если WebSocket недоступен, идти к дата-центру напрямую по TCP."_q, u"If WebSocket is unavailable, go to the data center directly over TCP."_q } },
 		{ u"typing_animation"_q, { u"Набираемые символы плавно проявляются в поле ввода."_q, u"Typed characters fade in smoothly in the message field."_q } },
 		{ u"am_enabled"_q, { u"Новые сообщения появляются в открытом чате с анимацией."_q, u"New messages animate in an open chat."_q } },
-		{ u"am_on_open"_q, { u"Анимация и при первом открытии чата: сначала нижнее сообщение, за ним старые."_q, u"Also animate when a chat is first opened, newest first."_q } },
+		{ u"am_on_open"_q, { u"При открытии чата анимируются только сообщения, ещё не показанные в этом сеансе."_q, u"Only animate messages not yet shown in this session."_q } },
 		{ u"am_dark_safe"_q, { u"Сообщение до начала анимации остаётся чуть видимым, без чёрных вспышек на тёмной теме."_q, u"A message stays faintly visible before its animation starts, no black flashes on dark themes."_q } },
 		{ u"am_reduce_motion"_q, { u"Движение слабее почти вдвое."_q, u"Motion is almost halved."_q } },
 		{ u"am_follow_profile"_q, { u"Стиль и скорость берутся из пресета, а не из настроек ниже."_q, u"Style and speed come from the preset, not from the settings below."_q } },
@@ -397,6 +397,14 @@ void BuildAnimatedMessages(SectionBuilder &builder) {
 			rpl::single(text(
 				"Анимировать сообщения при первой загрузке",
 				"Animate messages the first time they load")));
+		AddToggle(
+			builder,
+			u"am_on_scroll"_q,
+			rpl::single(text("Плавное появление при прокрутке", "Fade in messages while scrolling")));
+		AddToggle(
+			builder,
+			u"am_native_send"_q,
+			rpl::single(text("Анимация отправки Telegram", "Telegram send animation")));
 		AddToggle(
 			builder,
 			u"am_dark_safe"_q,
@@ -1610,6 +1618,23 @@ void BuildMonet(SectionBuilder &builder) {
 
 void BuildAppearance(SectionBuilder &builder) {
 	BuildMonet(builder);
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Фон сообщений"_q, u"Message backgrounds"_q)));
+	builder.card([&] {
+		const auto percent = [](int value) { return QString::number(value) + u"%"_q; };
+		const auto levels = std::vector<int>{
+			20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 };
+		AddSlider(builder, u"bubble_in_opacity"_q, [] {
+			return rpl::single(Extera::Text(u"Непрозрачность входящих"_q, u"Incoming opacity"_q));
+		}, levels, {}, percent);
+		AddSlider(builder, u"bubble_out_opacity"_q, [] {
+			return rpl::single(Extera::Text(u"Непрозрачность исходящих"_q, u"Outgoing opacity"_q));
+		}, levels, {}, percent);
+		AddSlider(builder, u"bubble_dim"_q, [] {
+			return rpl::single(Extera::Text(u"Затемнение фона"_q, u"Background dimming"_q));
+		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80 }, {}, percent);
+	});
 	const auto controller = builder.controller();
 
 	builder.addSkip();

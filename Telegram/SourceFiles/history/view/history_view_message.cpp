@@ -2055,6 +2055,9 @@ void Message::draw(QPainter &p, PaintContext context) const {
 			.selected = context.selected(),
 			.outbg = context.outbg,
 			.rounding = countBubbleRounding(messageRounding),
+			.opacityPercent = std::clamp(Extera::Int(context.outbg
+				? u"bubble_out_opacity"_q : u"bubble_in_opacity"_q), 20, 100),
+			.dimPercent = std::clamp(Extera::Int(u"bubble_dim"_q), 0, 80),
 		};
 		const auto rich = const_cast<Message*>(this)->richpage();
 		auto richPageGaps = std::vector<Ui::BubbleSelectionInterval>();
