@@ -104,6 +104,7 @@ void ToggleNightModeWithConfirmation(
 	not_null<Controller*> window,
 	Fn<void()> toggle);
 void ResetToSomeDefault();
+[[nodiscard]] bool IsHeartGramMonet();
 [[nodiscard]] bool IsNonDefaultBackground();
 // Counts a theme being applied but not kept yet.
 [[nodiscard]] std::optional<EmbeddedType> CurrentEmbeddedType();

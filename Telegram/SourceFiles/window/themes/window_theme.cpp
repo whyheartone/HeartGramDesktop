@@ -1479,6 +1479,14 @@ QString NightThemePath() {
 	return kNightThemeFile.utf16();
 }
 
+bool IsHeartGramMonet() {
+	const auto &object = AreTestingTheme()
+		? GlobalApplying.data.object
+		: Background()->themeObject();
+	return !object.cloud.id
+		&& object.pathAbsolute.endsWith(u"/HeartGram-Monet.tdesktop-palette"_q);
+}
+
 bool IsNonDefaultBackground() {
 	return Background()->isNonDefaultBackground();
 }

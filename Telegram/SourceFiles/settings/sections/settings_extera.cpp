@@ -1620,9 +1620,11 @@ void BuildAppearance(SectionBuilder &builder) {
 	BuildMonet(builder);
 	builder.addSkip();
 	builder.addSubsectionTitle(rpl::single(Extera::Text(
-		u"Фон сообщений"_q, u"Message backgrounds"_q)));
+		u"Фон сообщений Monet"_q, u"Monet message backgrounds"_q)));
 	builder.card([&] {
 		const auto percent = [](int value) { return QString::number(value) + u"%"_q; };
+		AddToggle(builder, u"bubble_other_themes"_q, rpl::single(Extera::Text(
+			u"Применять и без Monet"_q, u"Also apply without Monet"_q)));
 		const auto levels = std::vector<int>{
 			20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 };
 		AddSlider(builder, u"bubble_in_opacity"_q, [] {
@@ -1631,9 +1633,14 @@ void BuildAppearance(SectionBuilder &builder) {
 		AddSlider(builder, u"bubble_out_opacity"_q, [] {
 			return rpl::single(Extera::Text(u"Непрозрачность исходящих"_q, u"Outgoing opacity"_q));
 		}, levels, {}, percent);
-		AddSlider(builder, u"bubble_dim"_q, [] {
-			return rpl::single(Extera::Text(u"Затемнение фона"_q, u"Background dimming"_q));
-		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80 }, {}, percent);
+		const auto dim = std::vector<int>{
+			0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 };
+		AddSlider(builder, u"bubble_in_dim"_q, [] {
+			return rpl::single(Extera::Text(u"Затемнение входящих сообщений"_q, u"Darken incoming messages"_q));
+		}, dim, {}, percent);
+		AddSlider(builder, u"bubble_out_dim"_q, [] {
+			return rpl::single(Extera::Text(u"Затемнение исходящих сообщений"_q, u"Darken outgoing messages"_q));
+		}, dim, {}, percent);
 	});
 	const auto controller = builder.controller();
 

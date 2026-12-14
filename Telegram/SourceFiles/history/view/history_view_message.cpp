@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_message.h"
 
 #include "extera/extera_config.h"
+#include "window/themes/window_theme.h"
 
 #include "api/api_suggest_post.h"
 #include "api/api_transcribes.h"
@@ -2046,6 +2047,8 @@ void Message::draw(QPainter &p, PaintContext context) const {
 		if (from && (_fromNameVersion < from->nameVersion())) {
 			fromNameUpdated(g.width());
 		}
+		const auto customize = Window::Theme::IsHeartGramMonet()
+			|| Extera::Bool(u"bubble_other_themes"_q);
 		const auto simple = Ui::SimpleBubble{
 			.st = context.st,
 			.geometry = g,
@@ -2055,9 +2058,10 @@ void Message::draw(QPainter &p, PaintContext context) const {
 			.selected = context.selected(),
 			.outbg = context.outbg,
 			.rounding = countBubbleRounding(messageRounding),
-			.opacityPercent = std::clamp(Extera::Int(context.outbg
-				? u"bubble_out_opacity"_q : u"bubble_in_opacity"_q), 20, 100),
-			.dimPercent = std::clamp(Extera::Int(u"bubble_dim"_q), 0, 80),
+			.opacityPercent = customize ? std::clamp(Extera::Int(context.outbg
+				? u"bubble_out_opacity"_q : u"bubble_in_opacity"_q), 20, 100) : 100,
+			.dimPercent = customize ? std::clamp(Extera::Int(context.outbg
+				? u"bubble_out_dim"_q : u"bubble_in_dim"_q), 0, 100) : 0,
 		};
 		const auto rich = const_cast<Message*>(this)->richpage();
 		auto richPageGaps = std::vector<Ui::BubbleSelectionInterval>();

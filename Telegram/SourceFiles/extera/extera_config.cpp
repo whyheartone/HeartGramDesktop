@@ -176,7 +176,9 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"am_native_send"_q, true },
 		{ u"bubble_in_opacity"_q, 85 },
 		{ u"bubble_out_opacity"_q, 85 },
-		{ u"bubble_dim"_q, 25 },
+		{ u"bubble_other_themes"_q, false },
+		{ u"bubble_in_dim"_q, 25 },
+		{ u"bubble_out_dim"_q, 25 },
 		{ u"am_dates"_q, true },
 		{ u"am_date_style"_q, 0 },
 		{ u"am_date_size"_q, 1 },
@@ -249,6 +251,14 @@ void Config::load() {
 	const auto document = QJsonDocument::fromJson(file.readAll());
 	if (document.isObject()) {
 		_values = document.object();
+		if (_values.contains(u"bubble_dim"_q)) {
+			const auto dim = _values.take(u"bubble_dim"_q);
+			for (const auto &key : { u"bubble_in_dim"_q, u"bubble_out_dim"_q }) {
+				if (!_values.contains(key)) {
+					_values.insert(key, dim);
+				}
+			}
+		}
 	}
 }
 
