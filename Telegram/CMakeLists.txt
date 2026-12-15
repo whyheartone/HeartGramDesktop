@@ -2366,6 +2366,7 @@ PRIVATE
     extera/extera_runtime.cpp
     extera/extera_runtime.h
     extera/extera_animated_messages.h
+    extera/extera_theme_colors.h
     extera/extera_badges.cpp
     ayu/features/project_badges/project_badges.cpp
     ayu/features/project_badges/project_badges.h

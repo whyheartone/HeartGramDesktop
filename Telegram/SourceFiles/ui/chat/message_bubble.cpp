@@ -7,7 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/message_bubble.h"
 
-#include <QtGui/QPixmapCache>
+#include "extera/extera_theme_colors.h"
 
 #include "ui/chat/chat_style.h"
 #include "ui/chat/torn_edge.h"
@@ -32,13 +32,26 @@ using Corner = BubbleCornerRounding;
 
 [[nodiscard]] QColor Background(const SimpleBubble &args) {
 	const auto &st = args.st->messageStyle(args.outbg, args.selected);
-	const auto color = st.msgBg->c;
-	const auto factor = 100 - Dimming(args);
-	return QColor(
-		(color.red() * factor + 50) / 100,
-		(color.green() * factor + 50) / 100,
-		(color.blue() * factor + 50) / 100,
-		color.alpha());
+	const auto original = st.msgBg->c;
+	if (args.selected || (!args.colorOverride.isValid() && !args.dimPercent)) {
+		return original;
+	}
+	// The message style owns this cache and invalidates it on palette swaps.
+	// Neither colour conversion nor corner generation runs per scroll frame.
+	auto &fill = st.bubbleFill;
+	if (fill.dim != args.dimPercent || fill.requested != args.colorOverride) {
+		const auto color = args.colorOverride.isValid() ? args.colorOverride : original;
+		const auto text = st.historyTextFg->c;
+		const auto rgb = Extera::ThemeColors::Bubble(
+			{ color.red(), color.green(), color.blue() },
+			{ text.red(), text.green(), text.blue() },
+			args.dimPercent);
+		fill = {};
+		fill.requested = args.colorOverride;
+		fill.dim = args.dimPercent;
+		fill.result = QColor(rgb.r, rgb.g, rgb.b, original.alpha());
+	}
+	return fill.result;
 }
 
 [[nodiscard]] QPixmap Dimmed(QPixmap image, int percent) {
@@ -47,19 +60,6 @@ using Corner = BubbleCornerRounding;
 	p.fillRect(image.rect(), QColor(0, 0, 0, (255 * percent + 50) / 100));
 	p.end();
 	return image;
-}
-
-[[nodiscard]] QPixmap CornerImage(const QPixmap &source, int percent) {
-	if (!percent) {
-		return source;
-	}
-	const auto key = u"hg-bubble-%1-%2"_q.arg(source.cacheKey()).arg(percent);
-	auto result = QPixmap();
-	if (!QPixmapCache::find(key, &result)) {
-		result = Dimmed(source, percent);
-		QPixmapCache::insert(key, result);
-	}
-	return result;
 }
 
 [[nodiscard]] const QPixmap &PatternImage(const SimpleBubble &args) {
@@ -80,6 +80,7 @@ using Corner = BubbleCornerRounding;
 [[nodiscard]] bool UsePatternBubble(const SimpleBubble &args) {
 	return !args.selected
 		&& args.outbg
+		&& !args.colorOverride.isValid()
 		&& args.pattern
 		&& !args.patternViewport.isEmpty()
 		&& !args.pattern->pixmap.size().isEmpty();
@@ -352,12 +353,24 @@ void PaintSolidBubble(QPainter &p, const SimpleBubble &args) {
 			p.fillRect(rect, *sh);
 		}
 	}, [&](int x, int y, int index, Corner size) {
-		auto &corners = (size == Corner::Large)
-			? st.msgBgCornersLarge
-			: st.msgBgCornersSmall;
-		p.drawPixmap(x, y, CornerImage(corners.p[index], Dimming(args)));
+		const auto large = (size == Corner::Large);
+		const auto &corners = large ? st.msgBgCornersLarge : st.msgBgCornersSmall;
+		if (bg == st.msgBg->c) {
+			p.drawPixmap(x, y, corners.p[index]);
+			return;
+		}
+		auto &custom = large ? st.bubbleFill.large : st.bubbleFill.small;
+		if (custom.p[0].isNull() || custom.p[0].size() != corners.p[0].size()
+				|| custom.p[0].devicePixelRatio() != style::DevicePixelRatio()) {
+			const auto fill = style::owned_color(bg);
+			custom = PrepareCornerPixmaps(
+				large ? BubbleRadiusLarge() : BubbleRadiusSmall(),
+				fill.color(),
+				&st.msgShadow);
+		}
+		p.drawPixmap(x, y, custom.p[index]);
 	}, [&](const QPoint &bottomPosition) {
-		if (Dimming(args)) {
+		if (bg != st.msgBg->c) {
 			tail.paint(p, bottomPosition - tailShift, args.outerWidth, bg);
 		} else {
 			tail.paint(p, bottomPosition - tailShift, args.outerWidth);

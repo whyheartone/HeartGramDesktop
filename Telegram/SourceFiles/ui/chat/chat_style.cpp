@@ -739,6 +739,7 @@ void ChatStyle::assignPalette(not_null<const style::palette*> palette) {
 
 	clearColorIndexCaches();
 	for (auto &style : _messageStyles) {
+		style.bubbleFill = {};
 		style.msgBgCornersSmall = {};
 		style.msgBgCornersLarge = {};
 		style.preCache = nullptr;

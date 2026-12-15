@@ -2,6 +2,12 @@
 #include <cmath>
 #include "ui/widgets/color_editor.h"
 #include "window/themes/window_theme_preview.h"
+#include "window/themes/window_theme.h"
+#include "window/section_widget.h"
+#include "ui/chat/chat_theme.h"
+#include "extera/extera_theme_colors.h"
+#include "ayu/ui/settings/settings_appearance.h"
+#include <QtGui/QPainterPath>
 #include "settings/sections/settings_extera.h"
 
 #include "core/application.h"
@@ -211,13 +217,19 @@ void AddToggle(
 	}
 	const auto withSubtitle = bool(subtitle);
 	const auto &subtitleSt = st::exteraButtonWithSubtitle;
+	const auto toggled = [&]() -> rpl::producer<bool> {
+		if (key == u"wallpaper_blur"_q || key == u"bubble_other_themes"_q) {
+			return Config().boolChanges(key);
+		}
+		return rpl::single(Extera::Bool(key));
+	};
 	const auto button = builder.addButton({
 		.id = u"extera/"_q + key,
 		.title = std::move(title),
 		.st = (withSubtitle
 			? &subtitleSt
 			: &st::settingsButtonNoIcon),
-		.toggled = rpl::single(Extera::Bool(key)),
+		.toggled = toggled(),
 		.keywords = std::move(keywords),
 	});
 	if (button && withSubtitle) {
@@ -614,14 +626,17 @@ void AddSlider(
 			const auto label = sliderWithLabel.label;
 			slider->setMaterialStyle(Extera::Bool(u"md3_sliders"_q));
 
-			const auto current = Extera::Int(key);
-			auto index = 0;
-			for (auto i = 0; i != int(values.size()); ++i) {
-				if (std::abs(values[i] - current)
-					< std::abs(values[index] - current)) {
-					index = i;
+			const auto closest = [=](int value) {
+				auto index = 0;
+				for (auto i = 1; i < int(values.size()); ++i) {
+					if (std::abs(int64(values[i]) - value)
+							< std::abs(int64(values[index]) - value)) {
+						index = i;
+					}
 				}
-			}
+				return index;
+			};
+			const auto index = closest(Extera::Int(key));
 			label->setText(text(values[index]));
 			slider->setPseudoDiscrete(
 				int(values.size()),
@@ -639,6 +654,15 @@ void AddSlider(
 					}
 				});
 
+			if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
+					|| key.startsWith(u"wallpaper_"_q)) {
+				// Reset and import should update both thumb and label in place.
+				Config().intChanges(key) | rpl::skip(1) | rpl::on_next([=](int value) {
+					const auto i = closest(value);
+					label->setText(text(values[i]));
+					slider->setValue(i / float64(values.size() - 1));
+				}, slider->lifetime());
+			}
 			if (captions.empty()) {
 				return result;
 			}
@@ -1488,78 +1512,127 @@ void BuildGeneral(SectionBuilder &builder) {
 
 // Appearance
 
-// Match the original tone in linear light so text and its background retain
-// their contrast even for very bright or very dark seeds.
-[[nodiscard]] double MonetLuminance(const QColor &color) {
-	const auto linear = [](double value) {
-		return (value <= 0.04045)
-			? value / 12.92
-			: std::pow((value + 0.055) / 1.055, 2.4);
-	};
-	return 0.2126 * linear(color.redF())
-		+ 0.7152 * linear(color.greenF())
-		+ 0.0722 * linear(color.blueF());
+using Extera::ThemeColors::Monet;
+using Extera::ThemeColors::Rgb;
+
+[[nodiscard]] Rgb RgbOf(const QColor &c) {
+	return { c.red(), c.green(), c.blue() };
 }
 
-[[nodiscard]] QColor MonetTone(QColor original, QColor seed, bool dark, bool oled) {
-	const auto hue = original.hslHue();
-	const auto accent = hue >= 175 && hue <= 255;
-	if (!accent && original.hslSaturation() > 45) {
-		return original; // Errors, confirmations and multicolour icons.
-	}
-	const auto surface = dark && original.lightness() < 76;
-	if (oled && surface && original.lightness() <= 34) {
-		return QColor(Qt::black);
-	}
-	const auto saturation = accent && !surface
-		? std::clamp(seed.hslSaturation(), 65, 220)
-		: surface && original.lightness() > 52
-		? 86 : 32;
-	const auto target = (!dark && original.lightness() >= 250)
-		? 0.965
-		: MonetLuminance(original);
-	const auto tone = [&](int lightness) {
-		return QColor::fromHsl(std::max(seed.hslHue(), 0),
-			seed.hslHue() < 0 ? 0 : saturation, lightness);
+[[nodiscard]] QColor MonetSeed() {
+	const auto seed = QColor(Extera::String(u"monet_seed"_q));
+	return seed.isValid() ? seed : QColor(134, 99, 214);
+}
+
+[[nodiscard]] Monet CurrentMonet(QColor seed = {}) {
+	return {
+		.seed = RgbOf(seed.isValid() ? seed : MonetSeed()),
+		.mode = std::clamp(Extera::Int(u"monet_mode"_q), 0, 2),
+		.brightness = Extera::Int(u"monet_brightness"_q),
+		.intensity = Extera::Int(u"monet_intensity"_q),
 	};
-	auto lo = 0;
-	auto hi = 255;
-	while (lo < hi) {
-		const auto mid = (lo + hi) / 2;
-		if (MonetLuminance(tone(mid)) < target) {
-			lo = mid + 1;
-		} else {
-			hi = mid;
+}
+
+[[nodiscard]] QColor MonetTone(
+		const QByteArray &name,
+		QColor original,
+		const Monet &style) {
+	const auto key = std::string_view(name.constData(), size_t(name.size()));
+	const auto rgb = Extera::ThemeColors::Tone(
+		key,
+		RgbOf(original),
+		original.hslHue(),
+		original.hslSaturation(),
+		style);
+	return QColor(rgb.r, rgb.g, rgb.b, original.alpha());
+}
+
+struct MonetEntry {
+	QByteArray name;
+	QByteArray raw;
+	QColor literal;
+};
+
+// Parse the bundled palettes once. Dragging a slider must not reopen an
+// archive, switch the active theme, write files or restart its revert timer.
+[[nodiscard]] const std::vector<MonetEntry> &MonetEntries(bool dark) {
+	const auto read = [](const QString &path) {
+		auto result = std::vector<MonetEntry>();
+		const auto original = Window::Theme::ReadPaletteContent(path);
+		if (!original || !Window::Theme::ReadPaletteValues(*original, [&](
+				QLatin1String name, QLatin1String value) {
+			auto raw = QByteArray(value.data(), value.size());
+			auto color = QColor();
+			if (raw.startsWith('#') && (raw.size() == 7 || raw.size() == 9)) {
+				// Telegram palettes use #RRGGBBAA, not Qt's #AARRGGBB.
+				color = QColor(QString::fromLatin1(raw.left(7)));
+				if (color.isValid() && raw.size() == 9) {
+					color.setAlpha(raw.mid(7).toInt(nullptr, 16));
+				}
+			}
+			result.push_back({ QByteArray(name.data(), name.size()), raw, color });
+			return true;
+		})) {
+			result.clear();
+		}
+		return result;
+	};
+	if (dark) {
+		static const auto entries = read(u":/gui/night.tdesktop-theme"_q);
+		return entries;
+	}
+	static const auto entries = read(u":/gui/day-blue.tdesktop-theme"_q);
+	return entries;
+}
+
+[[nodiscard]] QColor MonetValue(const MonetEntry &entry, const Monet &style) {
+	if (style.mode == 2) {
+		const auto key = std::string_view(entry.name.constData(), size_t(entry.name.size()));
+		if (const auto rgb = Extera::ThemeColors::Caption(key)) {
+			return QColor(rgb->r, rgb->g, rgb->b);
 		}
 	}
-	return tone(lo);
+	return entry.literal.isValid()
+		? MonetTone(entry.name, entry.literal, style)
+		: QColor();
+}
+
+[[nodiscard]] QColor SampleColor(const Monet &style, QByteArray name, QColor fallback) {
+	const auto &entries = MonetEntries(style.mode != 1);
+	// The bundled day-blue palette inherits titleBgActive from titleBg.
+	// Don't accidentally sample the current dark desktop title instead.
+	if (style.mode == 1 && name == "titleBgActive") {
+		name = "titleBg";
+	}
+	// A reference points at an earlier key. Resolve only the few colours
+	// visible in the preview; the actual palette retains all aliases.
+	for (auto i = entries.crbegin(); i != entries.crend(); ++i) {
+		if (i->name == name) {
+			const auto color = MonetValue(*i, style);
+			if (color.isValid()) {
+				return color;
+			}
+			name = i->raw;
+		}
+	}
+	return fallback;
 }
 
 [[nodiscard]] bool PreviewMonet() {
-	const auto mode = Extera::Int(u"monet_mode"_q);
-	const auto seed = QColor(Extera::String(u"monet_seed"_q));
-	const auto dark = mode != 1;
-	const auto original = Window::Theme::ReadPaletteContent(dark
-		? u":/gui/night.tdesktop-theme"_q
-		: u":/gui/day-blue.tdesktop-theme"_q);
-	if (!original || !seed.isValid()) {
-		return false;
-	}
+	const auto style = CurrentMonet();
 	auto bytes = QByteArray();
-	const auto ok = Window::Theme::ReadPaletteValues(*original, [&](
-			QLatin1String name, QLatin1String value) {
-		auto raw = QByteArray(value.data(), value.size());
-		if (raw.startsWith('#') && (raw.size() == 7 || raw.size() == 9)) {
-			const auto color = QColor(QString::fromLatin1(raw.left(7)));
-			if (color.isValid()) {
-				raw = MonetTone(color, seed, dark, mode == 2).name().toLatin1()
-					+ raw.mid(7);
+	for (const auto &entry : MonetEntries(style.mode != 1)) {
+		const auto color = MonetValue(entry, style);
+		auto raw = entry.raw;
+		if (color.isValid()) {
+			raw = color.name().toLatin1();
+			if (entry.literal.isValid() && entry.raw.size() == 9) {
+				raw += entry.raw.mid(7); // Preserve Telegram's alpha suffix.
 			}
 		}
-		bytes += QByteArray(name.data(), name.size()) + ": " + raw + ";\n";
-		return true;
-	});
-	if (!ok || bytes.isEmpty()) {
+		bytes += entry.name + ": " + raw + ";\n";
+	}
+	if (bytes.isEmpty()) {
 		return false;
 	}
 	auto preview = Window::Theme::PreviewFromFile(
@@ -1569,10 +1642,194 @@ void BuildGeneral(SectionBuilder &builder) {
 	return preview && Window::Theme::Apply(std::move(preview));
 }
 
+enum class SampleKind {
+	Monet,
+	Bubbles,
+	Wallpaper,
+};
+
+[[nodiscard]] int SampleHeight(SampleKind kind) {
+	const auto line = st::normalFont->height + style::ConvertScale(12);
+	return (kind == SampleKind::Wallpaper)
+		? style::ConvertScale(132)
+		: (kind == SampleKind::Monet ? 3 : 2) * line + style::ConvertScale(24);
+}
+
+void BindThemeSample(
+		not_null<Ui::FixedHeightWidget*> widget,
+		SampleKind kind,
+		const QString &key = {},
+		ColorEditor *editor = nullptr) {
+	const auto raw = widget.get();
+	const auto draft = raw->lifetime().make_state<QColor>();
+	if (editor) {
+		editor->colorValue() | rpl::on_next([=](QColor c) {
+			*draft = c;
+			raw->update();
+		}, raw->lifetime());
+	}
+	const auto monet = (kind == SampleKind::Monet);
+	// Never resize the active chat's wallpaper cache for a small preview.
+	const auto theme = monet ? std::shared_ptr<Ui::ChatTheme>()
+		: std::shared_ptr<Ui::ChatTheme>(Window::Theme::DefaultChatThemeOn(raw->lifetime()));
+	if (theme) {
+		theme->repaintBackgroundRequests() | rpl::on_next([=] {
+			raw->update();
+		}, raw->lifetime());
+	}
+	Config().changes() | rpl::on_next([=](const QString &changed) {
+		if (changed.startsWith(u"monet_"_q) || changed.startsWith(u"bubble_"_q)
+				|| changed.startsWith(u"wallpaper_"_q)) {
+			raw->update();
+		}
+	}, raw->lifetime());
+	raw->paintRequest() | rpl::on_next([=] {
+		const auto frame = raw->rect();
+		if (frame.isEmpty()) {
+			return;
+		}
+		const auto palette = CurrentMonet(monet ? *draft : QColor());
+		const auto tone = [&](const char *name, const style::color &fallback) {
+			return monet ? SampleColor(palette, QByteArray(name), fallback->c) : fallback->c;
+		};
+		auto p = QPainter(raw);
+		auto hq = PainterHighQualityEnabler(p);
+		auto clip = QPainterPath();
+		const auto radius = st::exteraCardRadius;
+		clip.addRoundedRect(QRectF(frame), radius, radius);
+		p.setClipPath(clip);
+		p.fillRect(frame, tone("windowBg", st::windowBg));
+		if (theme) {
+			Window::SectionWidget::PaintBackground(p, theme.get(), frame.size(), frame, true);
+		}
+		if (kind == SampleKind::Wallpaper) {
+			return;
+		}
+		const auto pad = style::ConvertScale(10);
+		const auto line = st::normalFont->height + style::ConvertScale(12);
+		p.setFont(st::normalFont);
+		if (monet) {
+			const auto header = QRect(0, 0, frame.width(), line);
+			p.fillRect(header, tone("titleBgActive", st::titleBgActive));
+			p.setPen(tone("titleFgActive", st::titleFgActive));
+			p.drawText(header.adjusted(pad, 0, -pad, 0),
+				Qt::AlignVCenter | Qt::AlignLeft, (palette.mode == 2) ? u"AMOLED"_q : u"Monet"_q);
+			p.setPen(Qt::NoPen);
+			p.setBrush(tone("windowBgActive", st::windowBgActive));
+			const auto r = style::ConvertScale(6);
+			p.drawEllipse(QPoint(frame.width() - pad - r, line / 2), r, r);
+		}
+		const auto bubble = [&](bool out, const QString &text) {
+			const auto fg = out
+				? tone("historyTextOutFg", st::historyTextOutFg)
+				: tone("historyTextInFg", st::historyTextInFg);
+			const auto original = out
+				? tone("msgOutBg", st::msgOutBg)
+				: tone("msgInBg", st::msgInBg);
+			const auto &settings = Config().bubble(out);
+			const auto editing = (key == (out ? u"bubble_out_color"_q : u"bubble_in_color"_q));
+			const auto chosen = (editing && draft->isValid()) ? *draft : settings.color;
+			const auto rgb = Extera::ThemeColors::Bubble(
+				RgbOf(chosen.isValid() ? chosen : original), RgbOf(fg), settings.dim);
+			const auto width = std::min(frame.width() - 2 * pad, st::normalFont->width(text) + 2 * pad);
+			if (width <= 2 * pad) {
+				return;
+			}
+			const auto rect = QRect(
+				out ? frame.width() - pad - width : pad,
+				(monet ? line : 0) + pad + (out ? line + style::ConvertScale(4) : 0),
+				width,
+				line);
+			p.setPen(Qt::NoPen);
+			p.setBrush(QColor(rgb.r, rgb.g, rgb.b, original.alpha() * settings.opacity / 100));
+			p.drawRoundedRect(rect, pad, pad);
+			p.setPen(fg);
+			p.drawText(rect, Qt::AlignCenter, st::normalFont->elided(text, width - 2 * pad));
+		};
+		bubble(false, Extera::Text(u"Входящее"_q, u"Incoming"_q));
+		bubble(true, Extera::Text(u"Исходящее"_q, u"Outgoing"_q));
+	}, raw->lifetime());
+}
+
+void AddThemeSample(SectionBuilder &builder, SampleKind kind) {
+	builder.add([=](const WidgetContext &ctx) {
+		auto widget = object_ptr<Ui::FixedHeightWidget>(ctx.container, SampleHeight(kind));
+		BindThemeSample(widget.data(), kind);
+		return SectionBuilder::WidgetToAdd{
+			.widget = std::move(widget),
+			.margin = st::exteraPreviewPadding,
+		};
+	});
+}
+
+void AddColorEditor(SectionBuilder &builder, const QString &key, const QString &title) {
+	const auto controller = builder.controller();
+	const auto seed = (key == u"monet_seed"_q);
+	builder.addButton({
+		.id = u"extera/"_q + key,
+		.title = rpl::single(title),
+		.st = &st::settingsButtonNoIcon,
+		.label = Config().stringChanges(key) | rpl::map([](const QString &hex) {
+			return QColor(hex).isValid()
+				? hex.toUpper()
+				: Extera::Text(u"По теме"_q, u"Automatic"_q);
+		}),
+		.onClick = [=] {
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				const auto out = (key == u"bubble_out_color"_q);
+				const auto fallback = (out ? st::msgOutBg : st::msgInBg)->c;
+				const auto chosen = seed ? MonetSeed() : Config().bubble(out).color;
+				const auto initial = chosen.isValid() ? chosen : fallback;
+				const auto editor = box->addRow(object_ptr<ColorEditor>(
+					box, ColorEditor::Mode::HSL, initial));
+				const auto kind = seed ? SampleKind::Monet : SampleKind::Bubbles;
+				const auto sample = box->addRow(object_ptr<Ui::FixedHeightWidget>(
+					box, SampleHeight(kind)), st::exteraPreviewPadding);
+				BindThemeSample(sample, kind, key, editor);
+				const auto save = [=] {
+					Config().setString(key, editor->color().name());
+					box->closeBox();
+				};
+				box->setTitle(rpl::single(title));
+				box->setWidth(editor->width());
+				box->setFocusCallback([=] { editor->setInnerFocus(); });
+				editor->submitRequests() | rpl::on_next(save, editor->lifetime());
+				box->addButton(tr::lng_settings_save(), save);
+				box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+				box->addLeftButton(rpl::single(seed
+					? Extera::Text(u"Сбросить"_q, u"Reset"_q)
+					: Extera::Text(u"По теме"_q, u"Automatic"_q)), [=] {
+					Config().resetKey(key);
+					box->closeBox();
+				});
+			}));
+		},
+	});
+}
+
+void AddThemeReset(SectionBuilder &builder, const QString &id,
+		const QString &title, const QStringList &keys) {
+	builder.addButton({
+		.id = u"extera/"_q + id,
+		.title = rpl::single(title),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			for (const auto &key : keys) {
+				Config().resetKey(key);
+			}
+		},
+	});
+}
+
 void BuildMonet(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	builder.addSkip();
-	builder.addSubsectionTitle(rpl::single(u"Monet"_q));
+	builder.addSubsectionTitle({
+		.id = u"extera/monet"_q,
+		.title = rpl::single(u"Monet"_q),
+		.keywords = { u"AMOLED"_q, u"цвет"_q, u"оттенок"_q, u"tint"_q },
+		.icon = { &st::menuIconPalette },
+	});
 	builder.card([&] {
 		AddTextChoice(builder, u"monet_mode"_q, Extera::Text(
 			u"Оформление Monet"_q, u"Monet style"_q), {
@@ -1580,28 +1837,16 @@ void BuildMonet(SectionBuilder &builder) {
 			Extera::Text(u"Светлое"_q, u"Light"_q),
 			u"AMOLED"_q,
 		});
-		builder.addButton({
-			.id = u"extera/monet_seed"_q,
-			.title = rpl::single(Extera::Text(u"Основной цвет"_q, u"Seed color"_q)),
-			.st = &st::settingsButtonNoIcon,
-			.label = Config().stringChanges(u"monet_seed"_q),
-			.onClick = [=] {
-				controller->show(Box([](not_null<Ui::GenericBox*> box) {
-					const auto editor = box->addRow(object_ptr<ColorEditor>(
-						box, ColorEditor::Mode::HSL, QColor(Extera::String(u"monet_seed"_q))));
-					const auto save = [=] {
-						Config().setString(u"monet_seed"_q, editor->color().name());
-						box->closeBox();
-					};
-					box->setTitle(rpl::single(u"Monet"_q));
-					box->setWidth(editor->width());
-					box->setFocusCallback([=] { editor->setInnerFocus(); });
-					editor->submitRequests() | rpl::on_next(save, editor->lifetime());
-					box->addButton(tr::lng_settings_save(), save);
-					box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-				}));
-			},
-		});
+		AddColorEditor(builder, u"monet_seed"_q,
+			Extera::Text(u"Основной цвет"_q, u"Seed color"_q));
+		AddThemeSample(builder, SampleKind::Monet);
+		const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
+		AddSlider(builder, u"monet_brightness"_q, [] {
+			return rpl::single(Extera::Text(u"Яркость Monet"_q, u"Monet brightness"_q));
+		}, { 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 }, {}, percent);
+		AddSlider(builder, u"monet_intensity"_q, [] {
+			return rpl::single(Extera::Text(u"Насыщенность оттенка"_q, u"Tint strength"_q));
+		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 }, {}, percent);
 		builder.addButton({
 			.id = u"extera/monet_apply"_q,
 			.title = rpl::single(Extera::Text(u"Применить тему Monet"_q, u"Apply Monet theme"_q)),
@@ -1613,18 +1858,26 @@ void BuildMonet(SectionBuilder &builder) {
 				}
 			},
 		});
+		AddThemeReset(builder, u"monet_reset"_q,
+			Extera::Text(u"Сбросить настройки Monet"_q, u"Reset Monet settings"_q),
+			{ u"monet_mode"_q, u"monet_seed"_q, u"monet_brightness"_q, u"monet_intensity"_q });
 	});
 }
 
-void BuildAppearance(SectionBuilder &builder) {
+void BuildThemeEditor(SectionBuilder &builder) {
 	BuildMonet(builder);
 	builder.addSkip();
 	builder.addSubsectionTitle(rpl::single(Extera::Text(
-		u"Фон сообщений Monet"_q, u"Monet message backgrounds"_q)));
+		u"Фон сообщений"_q, u"Message backgrounds"_q)));
 	builder.card([&] {
 		const auto percent = [](int value) { return QString::number(value) + u"%"_q; };
 		AddToggle(builder, u"bubble_other_themes"_q, rpl::single(Extera::Text(
 			u"Применять и без Monet"_q, u"Also apply without Monet"_q)));
+		AddThemeSample(builder, SampleKind::Bubbles);
+		AddColorEditor(builder, u"bubble_in_color"_q,
+			Extera::Text(u"Цвет входящих"_q, u"Incoming color"_q));
+		AddColorEditor(builder, u"bubble_out_color"_q,
+			Extera::Text(u"Цвет исходящих"_q, u"Outgoing color"_q));
 		const auto levels = std::vector<int>{
 			20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 };
 		AddSlider(builder, u"bubble_in_opacity"_q, [] {
@@ -1641,9 +1894,41 @@ void BuildAppearance(SectionBuilder &builder) {
 		AddSlider(builder, u"bubble_out_dim"_q, [] {
 			return rpl::single(Extera::Text(u"Затемнение исходящих сообщений"_q, u"Darken outgoing messages"_q));
 		}, dim, {}, percent);
+		AddThemeReset(builder, u"bubble_reset"_q,
+			Extera::Text(u"Сбросить фон сообщений"_q, u"Reset message backgrounds"_q),
+			{ u"bubble_in_color"_q, u"bubble_out_color"_q, u"bubble_in_opacity"_q,
+			  u"bubble_out_opacity"_q, u"bubble_in_dim"_q, u"bubble_out_dim"_q,
+			  u"bubble_other_themes"_q });
 	});
-	const auto controller = builder.controller();
+	AddAbout(builder, rpl::single(Extera::Text(
+		u"Слишком близкий к тексту цвет автоматически корректируется. Прозрачность меняет только фон."_q,
+		u"Very low-contrast colors are adjusted for readability. Opacity affects only the background."_q)));
 
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(u"Обои"_q, u"Wallpaper"_q)));
+	builder.card([&] {
+		AddThemeSample(builder, SampleKind::Wallpaper);
+		AddHeartGramWallpaperPicker(builder);
+		const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
+		AddSlider(builder, u"wallpaper_dim"_q, [] {
+			return rpl::single(Extera::Text(u"Затемнение обоев"_q, u"Wallpaper dimming"_q));
+		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 }, {}, percent);
+		AddSlider(builder, u"wallpaper_tint"_q, [] {
+			return rpl::single(Extera::Text(u"Оттенок темы на обоях"_q, u"Theme tint on wallpaper"_q));
+		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40 }, {}, percent);
+		AddToggle(builder, u"wallpaper_blur"_q, rpl::single(Extera::Text(
+			u"Размыть фоновое фото"_q, u"Blur default background photo"_q)));
+		AddThemeReset(builder, u"wallpaper_reset"_q,
+			Extera::Text(u"Сбросить эффекты обоев"_q, u"Reset wallpaper effects"_q),
+			{ u"wallpaper_dim"_q, u"wallpaper_tint"_q, u"wallpaper_blur"_q });
+	});
+	AddAbout(builder, rpl::single(Extera::Text(
+		u"Эффекты видны только на этом устройстве. Размытие применяется к общему фоновому фото, не к узорам."_q,
+		u"Local effects only. Blur applies to the default wallpaper photo, not to patterns."_q)));
+}
+
+void BuildAppearance(SectionBuilder &builder) {
+	const auto controller = builder.controller();
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_chat_list());
 	builder.card([&] {
@@ -2559,6 +2844,7 @@ using ExteraOther = ExteraSection<5>;
 using ExteraPluginsEngine = ExteraSection<6>;
 using ExteraNavigation = ExteraSection<7>;
 using ExteraAiChat = ExteraSection<8>;
+using HeartGramThemeEditor = ExteraSection<9>;
 
 const auto kMainMeta = BuildHelper({
 	.id = ExteraMain::Id(),
@@ -2623,6 +2909,17 @@ const auto kAiChatMeta = BuildHelper({
 	.icon = &st::menuIconBotCommands,
 }, BuildAiChat);
 
+const auto kThemeEditorMeta = BuildHelper({
+	.id = HeartGramThemeEditor::Id(),
+	.parentId = AyuAppearanceId(),
+	.title = u"Monet"_q,
+	.icon = &st::menuIconPalette,
+}, BuildThemeEditor);
+
+[[nodiscard]] QString ThemeEditorTitle() {
+	return Extera::Text(u"Monet, сообщения и обои"_q, u"Monet, messages and wallpaper"_q);
+}
+
 [[nodiscard]] const BuildHelper &Meta(int index) {
 	switch (index) {
 	case 0: return kMainMeta;
@@ -2634,6 +2931,7 @@ const auto kAiChatMeta = BuildHelper({
 	case 6: return kPluginsEngineMeta;
 	case 7: return kNavigationMeta;
 	case 8: return kAiChatMeta;
+	case 9: return kThemeEditorMeta;
 	}
 	Unexpected("Index in Extera Meta.");
 }
@@ -2649,6 +2947,7 @@ const auto kAiChatMeta = BuildHelper({
 	case 6: return tr::lng_extera_plugins_engine_title();
 	case 7: return tr::lng_extera_nav_title();
 	case 8: return tr::lng_extera_ai_chat();
+	case 9: return rpl::single(ThemeEditorTitle());
 	}
 	Unexpected("Index in Extera Title.");
 }
@@ -2685,6 +2984,15 @@ void BuildExteraCategories(Builder::SectionBuilder &builder) {
 	});
 }
 
+void AddHeartGramThemeEditor(Builder::SectionBuilder &builder) {
+	builder.addSectionButton({
+		.title = rpl::single(ThemeEditorTitle()),
+		.targetSection = HeartGramThemeEditor::Id(),
+		.icon = { &st::menuIconPalette },
+		.keywords = { u"Monet"_q, u"AMOLED"_q, u"wallpaper"_q, u"обои"_q, u"цвет"_q },
+	});
+}
+
 void BuildExteraGeneral(Builder::SectionBuilder &builder) {
 	BuildGeneral(builder);
 }
@@ -2705,6 +3013,16 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 				u"md3_menus"_q,
 				nullptr,
 				Extera::Text(u"Меню блоками"_q, u"Menu groups"_q),
+			},
+			{
+				u"md3_menu_backing"_q,
+				nullptr,
+				Extera::Text(u"Подложка меню"_q, u"Menu backing"_q),
+			},
+			{
+				u"md3_menu_stagger"_q,
+				nullptr,
+				Extera::Text(u"Появление пунктов сверху вниз"_q, u"Reveal menu items top to bottom"_q),
 			},
 			{
 				u"md3_no_backing"_q,

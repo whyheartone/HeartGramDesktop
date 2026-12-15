@@ -22,10 +22,10 @@ index fbfc1c3..fd34e9b 100644
      ui/widgets/menu/menu_item_base.h
 diff --git a/ayu/ayu_ui_settings.cpp b/ayu/ayu_ui_settings.cpp
 new file mode 100644
-index 0000000..ac46b4c
+index 0000000..a0ef4ab
 --- /dev/null
 +++ b/ayu/ayu_ui_settings.cpp
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,135 @@
 +// This is the source code of AyuGram for Desktop.
 +//
 +// We do not and cannot prevent the use of our code,
@@ -44,6 +44,8 @@ index 0000000..ac46b4c
 +double wideMultiplier = 1.0;
 +bool materialSwitches;
 +bool materialMenus = false;
++bool menuBacking = true;
++bool menuStagger = true;
 +bool noButtonBacking = false;
 +bool materialDialogs = false;
 +bool materialSettings = false;
@@ -98,6 +100,22 @@ index 0000000..ac46b4c
 +	return materialMenus;
 +}
 +
++void setMenuBacking(bool val) {
++	menuBacking = val;
++}
++
++bool hasMenuBacking() {
++	return menuBacking;
++}
++
++void setMenuStagger(bool val) {
++	menuStagger = val;
++}
++
++bool hasMenuStagger() {
++	return menuStagger;
++}
++
 +void setMaterialSettings(bool val) {
 +	materialSettings = val;
 +}
@@ -145,10 +163,10 @@ index 0000000..ac46b4c
 +}
 diff --git a/ayu/ayu_ui_settings.h b/ayu/ayu_ui_settings.h
 new file mode 100644
-index 0000000..2c9893b
+index 0000000..fd4db1c
 --- /dev/null
 +++ b/ayu/ayu_ui_settings.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,46 @@
 +// This is the source code of AyuGram for Desktop.
 +//
 +// We do not and cannot prevent the use of our code,
@@ -176,6 +194,10 @@ index 0000000..2c9893b
 +bool removeButtonBacking();
 +void setMaterialMenus(bool val);
 +bool isMaterialMenus();
++void setMenuBacking(bool val);
++bool hasMenuBacking();
++void setMenuStagger(bool val);
++bool hasMenuStagger();
 +void setMaterialSettings(bool val);
 +bool isMaterialSettings();
 +void setMaterialDialogs(bool val);
@@ -495,6 +517,240 @@ index 433128b..84a89af 100644
  
  boxButtonFont: font(boxFontSize semibold);
  defaultBoxButtonTextStyle: TextStyle(semiboldTextStyle) {
+diff --git a/ui/platform/win/ui_window_win.cpp b/ui/platform/win/ui_window_win.cpp
+index 6480227..82bcccc 100644
+--- a/ui/platform/win/ui_window_win.cpp
++++ b/ui/platform/win/ui_window_win.cpp
+@@ -52,6 +52,8 @@
+ constexpr auto kDWMWCP_ROUND = DWORD(2);
+ constexpr auto kDWMWCP_DONOTROUND = DWORD(1);
+ constexpr auto kDWMWA_WINDOW_CORNER_PREFERENCE = DWORD(33);
++constexpr auto kDWMWA_BORDER_COLOR = DWORD(34);
++constexpr auto kDWMWA_COLOR_DEFAULT = COLORREF(0xFFFFFFFFu);
+ constexpr auto kDWMWA_CAPTION_COLOR = DWORD(35);
+ constexpr auto kDWMWA_TEXT_COLOR = DWORD(36);
+ 
+@@ -132,6 +134,24 @@
+ [[nodiscard]] bool IsTaskbarAutoHidden(
+ 		LPRECT rcMon = nullptr,
+ 		PUINT pEdge = nullptr) {
++	// ABM_GETSTATE describes the primary taskbar, not necessarily this
++	// monitor. In particular a secondary taskbar has a different HWND.
++	if (rcMon && ::Platform::IsWindows8OrGreater()) {
++		constexpr auto kGetAutoHideBarEx = DWORD(0x0B);
++		auto bar = APPBARDATA{};
++		bar.cbSize = sizeof(bar);
++		bar.rc = *rcMon;
++		for (const auto edge : { ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP }) {
++			bar.uEdge = edge;
++			if (SHAppBarMessage(kGetAutoHideBarEx, &bar)) {
++				if (pEdge) {
++					*pEdge = edge;
++				}
++				return true;
++			}
++		}
++		return false;
++	}
+ 	HWND hTaskbar = FindTaskbarWindow(rcMon);
+ 	if (!hTaskbar) {
+ 		if (pEdge) {
+@@ -158,6 +178,24 @@
+ 	}
+ 
+ 	return bAutoHidden;
++}
++
++// WM_NCCALCSIZE uses exclusive physical edges, unlike QRect. A restored
++// frame can already have an inset. Leave exactly one reveal pixel for an
++// auto-hidden taskbar and never subtract it from an already inset client.
++void AdjustMaximizedClient(RECT &r, const MONITORINFO &mi, UINT autoHideEdge) {
++	const auto &work = mi.rcWork;
++	const auto &screen = mi.rcMonitor;
++	if (r.left == work.left && r.right == work.right && r.top == work.top
++			&& r.bottom == work.bottom - 1) {
++		r.bottom = work.bottom;
++	}
++	switch (autoHideEdge) {
++	case ABE_LEFT: if (r.left == screen.left) ++r.left; break;
++	case ABE_RIGHT: if (r.right == screen.right) --r.right; break;
++	case ABE_TOP: if (r.top == screen.top) ++r.top; break;
++	case ABE_BOTTOM: if (r.bottom == screen.bottom) --r.bottom; break;
++	}
+ }
+ 
+ // Qt 6 dropped "WindowsCustomMargins" property for native interface.
+@@ -355,6 +393,7 @@
+ 		updateMargins();
+ 		updateWindowFrameColors();
+ 		fixMaximizedWindow();
++		scheduleFrameRefresh();
+ 		SetWindowPos(
+ 			_handle,
+ 			0,
+@@ -493,6 +532,7 @@
+ 
+ 	window()->winIdValue() | rpl::on_next([=](WId winId) {
+ 		_handle = reinterpret_cast<HWND>(winId);
++		_themedBorder = false;
+ 
+ 		if (_handle) {
+ 			_dpi = GetDpiForWindowSupported()
+@@ -502,6 +542,7 @@
+ 			updateShadow();
+ 			updateCornersRounding();
+ 			updateMargins();
++			scheduleFrameRefresh();
+ 			if (window()->isHidden()) {
+ 				enableCloakingForHidden();
+ 			}
+@@ -515,6 +556,7 @@
+ 		}
+ 		updateWindowFrameColors();
+ 		Ui::ForceFullRepaint(window());
++		scheduleFrameRefresh();
+ 	}, window()->lifetime());
+ 
+ 	const auto queueSizeConstraintsUpdate = [=] {
+@@ -553,6 +595,7 @@
+ 
+ 	_dpi.value() | rpl::on_next([=](uint dpi) {
+ 		updateMargins();
++		scheduleFrameRefresh();
+ 	}, window()->lifetime());
+ 
+ 	if (_handle && !::Platform::IsWindows8OrGreater()) {
+@@ -568,6 +611,7 @@
+ 			});
+ 		}
+ 		if (state != Qt::WindowMinimized) {
++			scheduleFrameRefresh();
+ 			const auto is = (state == Qt::WindowMaximized)
+ 				&& window()->testAttribute(Qt::WA_TranslucentBackground);
+ 			if (_isMaximizedAndTranslucent != is) {
+@@ -584,10 +628,12 @@
+ 
+ 	ActivateDirectManipulation(window());
+ 
+-	window()->shownValue() | rpl::filter([=](bool shown) {
+-		return _handle && !shown;
+-	}) | rpl::on_next([=] {
+-		enableCloakingForHidden();
++	window()->shownValue() | rpl::on_next([=](bool shown) {
++		if (shown) {
++			scheduleFrameRefresh();
++		} else if (_handle) {
++			enableCloakingForHidden();
++		}
+ 	}, window()->lifetime());
+ }
+ 
+@@ -703,20 +749,15 @@
+ 			r->bottom -= border.height();
+ 		}
+ 		if (maximized) {
+-			const auto hMonitor = MonitorFromWindow(
+-				_handle,
+-				MONITOR_DEFAULTTONEAREST);
+-			MONITORINFO mi;
++			const auto monitor = MonitorFromRect(r, MONITOR_DEFAULTTONEAREST);
++			auto mi = MONITORINFO{};
+ 			mi.cbSize = sizeof(mi);
+-			UINT uEdge = (UINT)-1;
+-			if (GetMonitorInfo(hMonitor, &mi)
+-				&& IsTaskbarAutoHidden(&mi.rcMonitor, &uEdge)) {
+-				switch (uEdge) {
+-				case ABE_LEFT: r->left += 1; break;
+-				case ABE_RIGHT: r->right -= 1; break;
+-				case ABE_TOP: r->top += 1; break;
+-				case ABE_BOTTOM: r->bottom -= 1; break;
++			if (GetMonitorInfo(monitor, &mi)) {
++				auto edge = UINT(-1);
++				if (!IsTaskbarAutoHidden(&mi.rcMonitor, &edge)) {
++					edge = UINT(-1);
+ 				}
++				AdjustMaximizedClient(*r, mi, edge);
+ 			}
+ 		}
+ 		if (result) *result = addBorders ? 0 : WVR_REDRAW;
+@@ -986,6 +1027,37 @@
+ 	return false;
+ }
+ 
++void WindowHelper::scheduleFrameRefresh() {
++	if (!_handle || _frameRefreshPending) {
++		return;
++	}
++	_frameRefreshPending = true;
++	// Both WM_SIZE and the Qt state notification can arrive before the
++	// backing store and title geometry have caught up after restore.
++	InvokeQueued(_title, [=] {
++		const auto guard = gsl::finally([&] { _frameRefreshPending = false; });
++		if (!_handle || IsIconic(_handle) || !IsWindowVisible(_handle)
++				|| _isFullScreen || !window()->windowHandle()) {
++			return;
++		}
++		const auto maximized = IsZoomed(_handle);
++		if (maximized || _themedBorder) {
++			updateWindowFrameColors();
++		}
++		if (!maximized) {
++			return;
++		}
++		updateMargins();
++		const auto rect = window()->rect().adjusted(0, titleHeight(), 0, 0);
++		if (!rect.isEmpty() && _body->geometry() != rect) {
++			_body->setGeometry(rect);
++		}
++		Ui::ForceFullRepaint(window());
++		RedrawWindow(_handle, nullptr, nullptr,
++			RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_NOERASE);
++	});
++}
++
+ void WindowHelper::updateWindowFrameColors() {
+ 	updateWindowFrameColors(window()->isActiveWindow());
+ }
+@@ -998,6 +1070,18 @@
+ 		? _title->st()->bgActive->c
+ 		: _title->st()->bg->c;
+ 	COLORREF bgRef = RGB(bg.red(), bg.green(), bg.blue());
++	// Do not hide the resize border or change the global Windows accent.
++	// Restore its system colour as soon as the window is no longer zoomed.
++	const auto maximized = IsZoomed(_handle) && !_isFullScreen;
++	if (maximized || _themedBorder) {
++		const auto border = maximized ? bgRef : kDWMWA_COLOR_DEFAULT;
++		DwmSetWindowAttribute(
++			_handle,
++			kDWMWA_BORDER_COLOR,
++			&border,
++			sizeof(border));
++		_themedBorder = maximized;
++	}
+ 	DwmSetWindowAttribute(
+ 		_handle,
+ 		kDWMWA_CAPTION_COLOR,
+diff --git a/ui/platform/win/ui_window_win.h b/ui/platform/win/ui_window_win.h
+index d042ae2..50d38c2 100644
+--- a/ui/platform/win/ui_window_win.h
++++ b/ui/platform/win/ui_window_win.h
+@@ -58,6 +58,7 @@
+ 	void updateCloaking();
+ 	void enableCloakingForHidden();
+ 	[[nodiscard]] std::optional<bool> cloakForPlacement();
++	void scheduleFrameRefresh();
+ 	void updateWindowFrameColors();
+ 	void updateWindowFrameColors(bool active);
+ 	void updateShadow();
+@@ -96,6 +97,8 @@
+ 	std::optional<int> _maximumBodyHeight;
+ 	HWND _handle = nullptr;
+ 	bool _updatingMargins = false;
++	bool _frameRefreshPending = false;
++	bool _themedBorder = false;
+ 	bool _isFullScreen = false;
+ 	bool _isMaximizedAndTranslucent = false;
+ 	bool _cloakedForPlacement = false;
 diff --git a/ui/style/style_core_font.cpp b/ui/style/style_core_font.cpp
 index 747532c..eab9be0 100644
 --- a/ui/style/style_core_font.cpp
@@ -1486,7 +1742,7 @@ index e60b554..28e2c9d 100644
  			_padding.left(),
  			_padding.top(),
 diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
-index 6a41ea2..0e4b8a4 100644
+index 6a41ea2..4e18b8a 100644
 --- a/ui/widgets/popup_menu.cpp
 +++ b/ui/widgets/popup_menu.cpp
 @@ -5,6 +5,8 @@
@@ -1498,18 +1754,18 @@ index 6a41ea2..0e4b8a4 100644
  
  #include "base/platform/base_platform_info.h"
  #include "base/invoke_queued.h"
-@@ -21,6 +23,10 @@
+@@ -20,6 +22,10 @@
+ #include "ui/screen_reader_mode.h"
  #include "base/timer.h"
  #include "ui/ui_utility.h"
- 
++
 +// AyuGram includes
 +#include "ayu/ayu_ui_settings.h"
 +
-+
+ 
  #include <QtGui/QtEvents>
  #include <QtGui/QCursor>
- #include <QtGui/QPainter>
-@@ -107,7 +113,8 @@ struct PopupMenu::SubmenuAim {
+@@ -107,7 +113,8 @@
  PopupMenu::PopupMenu(QWidget *parent, const style::PopupMenu &st)
  : RpWidget(parent)
  , _st(st)
@@ -1519,19 +1775,20 @@ index 6a41ea2..0e4b8a4 100644
  , _boxShadow(_st.shadow)
  , _scroll(this, st::defaultMultiSelect.scroll)
  , _menu(_scroll->setOwnedWidget(
-@@ -271,11 +278,37 @@ void PopupMenu::updateRoundingOverlay() {
+@@ -271,11 +278,66 @@
  		}
  		auto p = QPainter(_roundingOverlay.data());
  		auto hq = PainterHighQualityEnabler(p);
-+		if (AyuUiSettings::isMaterialMenus()
-+				&& AyuUiSettings::removeButtonBacking()
-+				&& !_switchState) {
-+			auto gaps = QPainterPath();
-+			gaps.setFillRule(Qt::OddEvenFill);
-+			// Additional padding belongs to the reaction selector and other controls.
++		if (AyuUiSettings::isMaterialMenus() && !_switchState) {
++			// Only the action list. Reactions, custom margins and the scrollbar
++			// belong to the parent and must not be used as rows of the cascade.
 +			const auto viewport = _scroll->geometry();
 +			p.setClipRect(viewport, Qt::IntersectClip);
++			auto gaps = QPainterPath();
++			gaps.setFillRule(Qt::OddEvenFill);
 +			gaps.addRect(QRectF(viewport));
++			const auto progress = _a_rowReveal.value(1.);
++			p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
 +			for (const auto &item : _menu->items()) {
 +				if (item->isSeparator() || item->isHidden()
 +						|| item->width() <= style::ConvertScale(12)
@@ -1539,14 +1796,42 @@ index 6a41ea2..0e4b8a4 100644
 +					continue;
 +				}
 +				const auto pos = item->mapTo(this, QPoint());
-+				gaps.addPath(Menu::ItemTilePath(
++				if (!viewport.intersects(QRect(pos, item->size()))) {
++					continue;
++				}
++				const auto tile = Menu::ItemTilePath(
 +					item->width(),
 +					item->height(),
 +					item->sectionFirst(),
-+					item->sectionLast()).translated(pos.x(), pos.y()));
++					item->sectionLast()).translated(pos.x(), pos.y());
++				gaps.addPath(tile);
++				if (progress < 1.) {
++					// Logical coordinates: a longer or scrolled menu still takes
++					// one short animation, independent of DPI and row count.
++					const auto span = std::max(1, viewport.height() - item->height());
++					const auto rank = std::clamp((pos.y() - viewport.y())
++						/ float64(span), 0., 1.);
++					const auto left = 1. - std::clamp(progress * 2. - rank, 0., 1.);
++					p.fillPath(tile, QColor(0, 0, 0, int(255 * left * left)));
++				}
 +			}
 +			p.setCompositionMode(QPainter::CompositionMode_Clear);
 +			p.fillPath(gaps, Qt::black);
++			if (AyuUiSettings::hasMenuBacking()) {
++				// Paint behind, not over the actions: no hollow rows mid-reveal
++				// and no change to the text opacity of a finished row.
++				const auto side = style::ConvertScale(2);
++				const auto radius = style::ConvertScale(13);
++				auto shell = QPainterPath();
++				shell.addRoundedRect(
++					QRectF(viewport).adjusted(side, 0, -side, 0),
++					radius,
++					radius);
++				auto color = _st.menu.itemBg->c;
++				color.setAlpha((color.alpha() * 104 + 127) / 255);
++				p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
++				p.fillPath(shell, color);
++			}
 +			return;
 +		}
  		p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
@@ -1558,7 +1843,49 @@ index 6a41ea2..0e4b8a4 100644
  		}
  	}, _roundingOverlay->lifetime());
  
-@@ -854,6 +887,9 @@ void PopupMenu::showStarted() {
+@@ -401,7 +463,10 @@
+ 		}
+ 		p.setOpacity(_a_opacity.value(0.));
+ 		p.drawPixmap(0, 0, _cache);
+-	} else if (_hiding || isHidden()) {
++	} else if (_hiding || (isHidden()
++			&& !(_useTransparency && AyuUiSettings::isMaterialMenus()))) {
++		// On Windows a transparent MD3 popup may be painted synchronously
++		// before show(). Don't finish its reveal as if it were a hide.
+ 		hideFinished();
+ 	} else if (_showAnimation) {
+ 		_showAnimation->paintFrame(p, 0, 0, width(), 1., 1.);
+@@ -604,6 +669,13 @@
+ }
+ 
+ bool PopupMenu::handleKeyPress(int key) {
++	if (_a_rowReveal.animating()) {
++		const auto weak = base::make_weak(this);
++		finishRowReveal();
++		if (!weak) {
++			return true;
++		}
++	}
+ 	// Keyboard takes over, pending mouse aim must not switch items.
+ 	clearSubmenuAim();
+ 	if (_activeSubmenu) {
+@@ -791,6 +863,7 @@
+ }
+ 
+ void PopupMenu::hideFinished() {
++	_a_rowReveal.stop();
+ 	_hiding = false;
+ 	_a_show.stop();
+ 	_cache = QPixmap();
+@@ -834,6 +907,7 @@
+ 	}
+ 	_hiding = false;
+ 	prepareCache();
++	_a_rowReveal.stop();
+ 	_hiding = hiding;
+ 	_animatePhase = hiding
+ 		? AnimatePhase::StartHide
+@@ -854,6 +928,9 @@
  		if (weak) {
  			startShowAnimation();
  		}
@@ -1568,7 +1895,7 @@ index 6a41ea2..0e4b8a4 100644
  		return;
  	} else if (!_hiding) {
  		return;
-@@ -893,9 +929,10 @@ void PopupMenu::prepareShowAnimation() {
+@@ -893,16 +970,56 @@
  
  	const auto pixelRatio = style::DevicePixelRatio();
  	_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
@@ -1576,54 +1903,114 @@ index 6a41ea2..0e4b8a4 100644
 -	if (_useTransparency) {
 -		_showAnimation->setCornerMasks(Images::CornersMask(_st.radius));
 +	_showAnimation->setFinalImage(std::move(cache), QRect(_inner.topLeft() * pixelRatio, _inner.size() * pixelRatio), _radius);
-+	if (_useTransparency && !(AyuUiSettings::isMaterialMenus()
-+			&& AyuUiSettings::removeButtonBacking())) {
++	if (_useTransparency && !AyuUiSettings::isMaterialMenus()) {
 +		_showAnimation->setCornerMasks(Images::CornersMask(_radius));
  	} else {
  		_showAnimation->setSkipShadow(true);
  	}
-@@ -903,6 +940,17 @@ void PopupMenu::prepareShowAnimation() {
+ 	_showAnimation->start();
  }
  
- void PopupMenu::startShowAnimation() {
-+	if (_useTransparency && AyuUiSettings::isMaterialMenus()
-+			&& AyuUiSettings::removeButtonBacking()) {
-+		// Fade the composited tiles, including controls in the extra margins.
+-void PopupMenu::startShowAnimation() {
++void PopupMenu::finishRowReveal() {
++	_a_rowReveal.stop();
++	if (_roundingOverlay) {
++		_roundingOverlay->update();
++	}
++	_animatePhase = AnimatePhase::Shown;
++	_showStateChanges.fire({});
++}
++
++void PopupMenu::startShowAnimation(bool keyboard) {
++	if (_useTransparency && AyuUiSettings::isMaterialMenus()) {
++		// Leave real children visible and interactive from frame one.
++		// Keyboard and screen-reader invocations skip the visual delay.
 +		_a_show.stop();
++		_a_opacity.stop();
++		_a_rowReveal.stop();
 +		_showAnimation.reset();
++		_hiding = false;
++		_animatePhase = AnimatePhase::StartShow;
 +		showChildren();
-+		_showStateChanges.fire({});
 +		Platform::AcceptAllMouseInput(this);
-+		startOpacityAnimation(false);
++		update();
++		if (_roundingOverlay && !_switchState && !keyboard
++				&& AyuUiSettings::hasMenuStagger()
++				&& !anim::Disabled() && !Ui::ScreenReaderModeActive()) {
++			_a_rowReveal.start([=] {
++				if (_roundingOverlay) {
++					_roundingOverlay->update();
++				}
++			}, 0., 1., 160);
++			_a_rowReveal.setFinishedCallback([=] { finishRowReveal(); });
++			_showStateChanges.fire({
++				.appearingWidth = _inner.width(),
++				.appearingHeight = _inner.height(),
++				.appearing = true,
++			});
++		} else {
++			finishRowReveal();
++		}
 +		return;
 +	}
  	if (!_useTransparency) {
  		_a_show.stop();
  		update();
-@@ -1208,6 +1256,7 @@ void PopupMenu::showPrepared(TriggeredSource source) {
+@@ -1203,16 +1320,26 @@
+ }
+ 
+ void PopupMenu::showPrepared(TriggeredSource source) {
+-	startShowAnimation();
++	const auto weak = base::make_weak(this);
++	startShowAnimation(source == TriggeredSource::Keyboard);
++	if (!weak) {
++		return;
++	}
+ 
  	if (::Platform::IsWindows()) {
  		ForceFullRepaintSync(this);
- 	}
+-	}
++		if (!weak) {
++			return;
++		}
++	}
 +	Integration::Instance().preparePopupMenu(this);
  	// show() goes all the way into the platform window, deep enough for the
  	// owner to destroy this menu from inside it - a QCocoaWindow freed inside
  	// its own setVisible() is the reported shape - so nothing below may touch
-@@ -1276,6 +1325,10 @@ void PopupMenu::setupMenuWidget() {
+ 	// the menu without checking that it is still there.
+-	const auto weak = base::make_weak(this);
++	if (!weak) {
++		return;
++	}
+ 	show();
+ 	if (!weak) {
+ 		return;
+@@ -1276,6 +1403,9 @@
  	) | rpl::on_next([=](int scrollTop, int scrollHeight, int) {
  		const auto scrollBottom = scrollTop + scrollHeight;
  		paddingWrap->setVisibleTopBottom(scrollTop, scrollBottom);
-+		if (_roundingOverlay && AyuUiSettings::isMaterialMenus()
-+				&& AyuUiSettings::removeButtonBacking()) {
++		if (_roundingOverlay && AyuUiSettings::isMaterialMenus()) {
 +			_roundingOverlay->update();
 +		}
  	}, paddingWrap->lifetime());
  
  	_menu->scrollToRequests(
 diff --git a/ui/widgets/popup_menu.h b/ui/widgets/popup_menu.h
-index 304d48e..87a27fa 100644
+index 304d48e..0a3bebc 100644
 --- a/ui/widgets/popup_menu.h
 +++ b/ui/widgets/popup_menu.h
-@@ -231,6 +231,7 @@ private:
+@@ -173,7 +173,8 @@
+ 
+ 	QImage grabForPanelAnimation();
+ 	void prepareShowAnimation();
+-	void startShowAnimation();
++	void startShowAnimation(bool keyboard = false);
++	void finishRowReveal();
+ 	void startOpacityAnimation(bool hiding);
+ 	void prepareCache();
+ 	void childHiding(PopupMenu *child);
+@@ -231,6 +232,7 @@
  	void updateRoundingOverlay();
  
  	const style::PopupMenu &_st;
@@ -1631,6 +2018,14 @@ index 304d48e..87a27fa 100644
  
  	RoundRect _roundRect;
  	BoxShadow _boxShadow;
+@@ -260,6 +262,7 @@
+ 	std::optional<PanelAnimation::Origin> _forcedOrigin;
+ 	std::unique_ptr<PanelAnimation> _showAnimation;
+ 	Animations::Simple _a_show;
++	Animations::Simple _a_rowReveal;
+ 	rpl::event_stream<ShowState> _showStateChanges;
+ 	rpl::variable<AnimatePhase> _animatePhase = AnimatePhase::Hidden;
+ 
 diff --git a/ui/widgets/shadow.cpp b/ui/widgets/shadow.cpp
 index d6f416b..1692d71 100644
 --- a/ui/widgets/shadow.cpp

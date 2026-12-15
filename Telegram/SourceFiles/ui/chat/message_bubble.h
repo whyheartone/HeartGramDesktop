@@ -119,6 +119,7 @@ struct SimpleBubble {
 	BubbleRounding rounding;
 	int opacityPercent = 100;
 	int dimPercent = 0;
+	QColor colorOverride;
 };
 
 struct ComplexBubble {

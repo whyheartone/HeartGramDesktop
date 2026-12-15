@@ -51,6 +51,11 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"glow_roundness"_q, 18 },
 		{ u"monet_mode"_q, 0 },
 		{ u"monet_seed"_q, QString("#8663D6") },
+		{ u"monet_brightness"_q, 100 },
+		{ u"monet_intensity"_q, 60 },
+		{ u"wallpaper_dim"_q, 0 },
+		{ u"wallpaper_tint"_q, 0 },
+		{ u"wallpaper_blur"_q, false },
 		{ u"streamer_name"_q, true },
 		{ u"streamer_avatar"_q, true },
 		{ u"streamer_profile"_q, true },
@@ -134,6 +139,8 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"media_glow"_q, false },
 		{ u"glow_size"_q, 1 },
 		{ u"md3_menus"_q, false },
+		{ u"md3_menu_backing"_q, true },
+		{ u"md3_menu_stagger"_q, true },
 		{ u"md3_no_backing"_q, false },
 		{ u"hide_news_badge"_q, false },
 		{ u"md3_settings"_q, false },
@@ -174,6 +181,8 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"am_on_open"_q, true },
 		{ u"am_on_scroll"_q, true },
 		{ u"am_native_send"_q, true },
+		{ u"bubble_in_color"_q, QString() },
+		{ u"bubble_out_color"_q, QString() },
 		{ u"bubble_in_opacity"_q, 85 },
 		{ u"bubble_out_opacity"_q, 85 },
 		{ u"bubble_other_themes"_q, false },
@@ -197,11 +206,34 @@ constexpr auto kSaveDelay = crl::time(1000);
 	return result;
 }
 
+void MigrateAppearance(QJsonObject &values) {
+	if (values.contains(u"bubble_dim"_q)) {
+		const auto dim = values.take(u"bubble_dim"_q);
+		for (const auto &key : { u"bubble_in_dim"_q, u"bubble_out_dim"_q }) {
+			if (!values.contains(key)) {
+				values.insert(key, dim);
+			}
+		}
+	}
+	// The old button setting also removed the menu shell. Keep existing
+	// bare menus bare once, then let the two switches work independently.
+	if (!values.contains(u"md3_menu_backing"_q)
+			&& values.value(u"md3_menus"_q).toBool()
+			&& values.value(u"md3_no_backing"_q).toBool()) {
+		values.insert(u"md3_menu_backing"_q, false);
+	}
+}
+
 void RepaintAll() {
 	for (const auto top : QApplication::topLevelWidgets()) {
+		if (!top->isVisible()) {
+			continue;
+		}
 		top->update();
 		for (const auto child : top->findChildren<QWidget*>()) {
-			child->update();
+			if (child->isVisible()) {
+				child->update();
+			}
 		}
 	}
 }
@@ -214,7 +246,8 @@ Config &Config::Instance() {
 }
 
 Config::Config()
-: _saveTimer([=] { saveNow(); }) {
+: _saveTimer([=] { saveNow(); })
+, _appearanceTimer([] { RepaintAll(); }) {
 }
 
 void Config::setWorkingDir(const QString &path) {
@@ -224,12 +257,37 @@ void Config::setWorkingDir(const QString &path) {
 	load();
 	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
 	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
+	refreshAppearance();
 	AyuUiSettings::setNoButtonBacking(boolValue(u"md3_no_backing"_q));
 	AyuUiSettings::setMaterialMenus(boolValue(u"md3_menus"_q));
 	AyuUiSettings::setMaterialDialogs(boolValue(u"md3_dialogs"_q));
 	AyuUiSettings::setMaterialSettings(boolValue(u"md3_settings"_q));
 	AyuUiSettings::setTypingAnimation(
 		boolValue(u"typing_animation"_q) && !boolValue(u"weak_device_mode"_q));
+}
+
+void Config::refreshAppearance() {
+	// Resolve strings and clamp imported values once, not for each bubble
+	// on every scroll frame. Alpha is controlled by its own slider.
+	const auto read = [&](bool out) {
+		const auto hex = stringValue(out ? u"bubble_out_color"_q : u"bubble_in_color"_q);
+		return BubbleAppearance{
+			.color = (hex.size() == 7 && hex.startsWith(u'#')) ? QColor(hex) : QColor(),
+			.opacity = std::clamp(intValue(out
+				? u"bubble_out_opacity"_q : u"bubble_in_opacity"_q), 20, 100),
+			.dim = std::clamp(intValue(out
+				? u"bubble_out_dim"_q : u"bubble_in_dim"_q), 0, 100),
+		};
+	};
+	_incoming = read(false);
+	_outgoing = read(true);
+	_bubbleOtherThemes = boolValue(u"bubble_other_themes"_q);
+	_wallpaperDim = std::clamp(intValue(u"wallpaper_dim"_q), 0, 100);
+	_wallpaperTint = std::clamp(intValue(u"wallpaper_tint"_q), 0, 40);
+	AyuUiSettings::setMenuBacking(boolValue(u"md3_menu_backing"_q));
+	AyuUiSettings::setMenuStagger(boolValue(u"md3_menu_stagger"_q)
+		&& !boolValue(u"weak_device_mode"_q)
+		&& !boolValue(u"am_reduce_motion"_q));
 }
 
 QString Config::path() const {
@@ -251,14 +309,7 @@ void Config::load() {
 	const auto document = QJsonDocument::fromJson(file.readAll());
 	if (document.isObject()) {
 		_values = document.object();
-		if (_values.contains(u"bubble_dim"_q)) {
-			const auto dim = _values.take(u"bubble_dim"_q);
-			for (const auto &key : { u"bubble_in_dim"_q, u"bubble_out_dim"_q }) {
-				if (!_values.contains(key)) {
-					_values.insert(key, dim);
-				}
-			}
-		}
+		MigrateAppearance(_values);
 	}
 }
 
@@ -300,8 +351,14 @@ void Config::set(const QString &key, QJsonValue value) {
 		AyuUiSettings::setTypingAnimation(
 			boolValue(u"typing_animation"_q) && !boolValue(u"weak_device_mode"_q));
 	}
-	if (key.startsWith(u"md3_"_q) || key.startsWith(u"bubble_"_q)
-			|| key == u"weak_device_mode"_q) {
+	if (key.startsWith(u"bubble_"_q) || key.startsWith(u"wallpaper_"_q)
+			|| key.startsWith(u"md3_menu_"_q) || key == u"weak_device_mode"_q
+			|| key == u"am_reduce_motion"_q) {
+		refreshAppearance();
+		if (!_appearanceTimer.isActive()) {
+			_appearanceTimer.callOnce(16);
+		}
+	} else if (key.startsWith(u"md3_"_q)) {
 		RepaintAll();
 	}
 	_changes.fire_copy(key);
@@ -371,6 +428,16 @@ rpl::producer<QString> Config::changes() const {
 QByteArray Config::exportJson() const {
 	const_cast<Config*>(this)->load();
 	auto portable = _values;
+	// Carry defaults too: importing "automatic" over a customised colour
+	// must clear that colour, rather than keep the old device's override.
+	const auto &defaults = Defaults();
+	for (auto i = defaults.constBegin(); i != defaults.constEnd(); ++i) {
+		const auto key = i.key();
+		if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
+				|| key.startsWith(u"wallpaper_"_q) || key.startsWith(u"md3_menu"_q)) {
+			portable.insert(key, value(key));
+		}
+	}
 	portable.remove(u"ai_chat_key"_q);
 	portable.remove(u"wsproxy_secret"_q);
 	portable.remove(u"wsproxy_registered_port"_q);
@@ -383,7 +450,8 @@ bool Config::importJson(const QByteArray &data) {
 		return false;
 	}
 	load();
-	const auto imported = document.object();
+	auto imported = document.object();
+	MigrateAppearance(imported);
 	for (auto i = imported.begin(); i != imported.end(); ++i) {
 		if (Defaults().contains(i.key()) && i.key() != u"wsproxy_secret"_q
 				&& i.key() != u"wsproxy_registered_port"_q && i.key() != u"ai_chat_key"_q) {
@@ -391,6 +459,12 @@ bool Config::importJson(const QByteArray &data) {
 		}
 	}
 	return true;
+}
+
+void Config::resetKey(const QString &key) {
+	if (Defaults().contains(key)) {
+		set(key, Defaults().value(key));
+	}
 }
 
 void Config::reset() {
@@ -410,7 +484,12 @@ void Config::saveNow() {
 	if (!file.open(QIODevice::WriteOnly)) {
 		return;
 	}
-	file.write(QJsonDocument(_values).toJson(QJsonDocument::Indented));
+	auto saved = _values;
+	if (saved.value(u"md3_menus"_q).toBool() && saved.value(u"md3_no_backing"_q).toBool()) {
+		// An explicit default distinguishes this profile from a legacy one.
+		saved.insert(u"md3_menu_backing"_q, boolValue(u"md3_menu_backing"_q));
+	}
+	file.write(QJsonDocument(saved).toJson(QJsonDocument::Indented));
 	file.commit();
 }
 
@@ -511,6 +590,8 @@ const QHash<QString, QString> &Md3Rows() {
 	static const auto rows = QHash<QString, QString>{
 		{ u"md3All"_q, u"extera/material_design"_q },
 		{ u"md3_menus"_q, u"extera/option/md3_menus"_q },
+		{ u"md3_menu_backing"_q, u"extera/option/md3_menu_backing"_q },
+		{ u"md3_menu_stagger"_q, u"extera/option/md3_menu_stagger"_q },
 		{ u"md3_menu_no_backing"_q, u"extera/option/md3_no_backing"_q },
 		{ u"md3Slider"_q, u"extera/option/md3_sliders"_q },
 		{ u"md3Switch"_q, u"ayu/materialSwitches"_q },

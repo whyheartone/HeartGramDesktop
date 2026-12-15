@@ -17,6 +17,8 @@ void BuildExteraCategories(Builder::SectionBuilder &builder);
 void BuildExteraGeneral(Builder::SectionBuilder &builder);
 void BuildExteraAppearance(Builder::SectionBuilder &builder);
 void AddExteraMaterialGroup(Builder::SectionBuilder &builder);
+void AddHeartGramThemeEditor(Builder::SectionBuilder &builder);
+void AddHeartGramWallpaperPicker(Builder::SectionBuilder &builder);
 void BuildExteraChats(Builder::SectionBuilder &builder);
 void BuildExteraOther(Builder::SectionBuilder &builder);
 

@@ -2047,8 +2047,10 @@ void Message::draw(QPainter &p, PaintContext context) const {
 		if (from && (_fromNameVersion < from->nameVersion())) {
 			fromNameUpdated(g.width());
 		}
-		const auto customize = Window::Theme::IsHeartGramMonet()
-			|| Extera::Bool(u"bubble_other_themes"_q);
+		const auto &settings = Extera::Config::Instance();
+		const auto customize = settings.bubbleOtherThemes()
+			|| Window::Theme::IsHeartGramMonet();
+		const auto &appearance = settings.bubble(context.outbg);
 		const auto simple = Ui::SimpleBubble{
 			.st = context.st,
 			.geometry = g,
@@ -2058,10 +2060,9 @@ void Message::draw(QPainter &p, PaintContext context) const {
 			.selected = context.selected(),
 			.outbg = context.outbg,
 			.rounding = countBubbleRounding(messageRounding),
-			.opacityPercent = customize ? std::clamp(Extera::Int(context.outbg
-				? u"bubble_out_opacity"_q : u"bubble_in_opacity"_q), 20, 100) : 100,
-			.dimPercent = customize ? std::clamp(Extera::Int(context.outbg
-				? u"bubble_out_dim"_q : u"bubble_in_dim"_q), 0, 100) : 0,
+			.opacityPercent = customize ? appearance.opacity : 100,
+			.dimPercent = customize ? appearance.dim : 0,
+			.colorOverride = customize ? appearance.color : QColor(),
 		};
 		const auto rich = const_cast<Message*>(this)->richpage();
 		auto richPageGaps = std::vector<Ui::BubbleSelectionInterval>();

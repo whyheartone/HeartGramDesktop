@@ -60,7 +60,16 @@ inline constexpr auto kDefaultOutline2Opacity = 0.3;
 inline constexpr auto kDefaultOutline3Opacity = 0.6;
 inline constexpr auto kDefaultOutlineOpacitySecond = 0.5;
 
+struct BubbleFillCache {
+	QColor requested;
+	QColor result;
+	int dim = -1;
+	CornersPixmaps small;
+	CornersPixmaps large;
+};
+
 struct MessageStyle {
+	mutable BubbleFillCache bubbleFill;
 	CornersPixmaps msgBgCornersSmall;
 	CornersPixmaps msgBgCornersLarge;
 	style::color msgBg;

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/section_widget.h"
 #include "extera/extera_config.h"
+#include "extera/extera_theme_colors.h"
 
 #include "boxes/premium_preview_box.h"
 #include "core/application.h"
@@ -398,6 +399,20 @@ void SectionWidget::PaintBackground(
 		QSize fill,
 		QRect clip,
 		bool paused) {
+	// Composite once after the cache/gradient/tile path, before any text.
+	// Use the dirty rectangle and never filter the source on the paint path.
+	const auto finish = gsl::finally([&] {
+		const auto &config = Extera::Config::Instance();
+		if (config.wallpaperDim() || config.wallpaperTint()) {
+			const auto accent = st::windowBgActive->c;
+			const auto overlay = Extera::ThemeColors::Wallpaper(
+				{ accent.red(), accent.green(), accent.blue() },
+				config.wallpaperDim(),
+				config.wallpaperTint());
+			const auto &c = overlay.color;
+			p.fillRect(clip, QColor(c.r, c.g, c.b, overlay.alpha));
+		}
+	});
 	const auto &background = theme->background();
 	if (background.colorForFill) {
 		p.fillRect(clip, *background.colorForFill);
@@ -472,13 +487,14 @@ void SectionWidget::PaintBackground(
 	const auto useCache = goodNow || !gradient.isNull();
 	if (useCache) {
 		const auto fade = (state.shown < 1. && !gradient.isNull());
+		const auto initialOpacity = p.opacity();
 		if (fade) {
 			paintCache(state.was);
-			p.setOpacity(state.shown);
+			p.setOpacity(initialOpacity * state.shown);
 		}
 		paintCache(state.now);
 		if (fade) {
-			p.setOpacity(1.);
+			p.setOpacity(initialOpacity);
 		}
 		return;
 	}

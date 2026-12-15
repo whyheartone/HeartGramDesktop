@@ -19,6 +19,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "data/data_document_resolver.h"
 #include "data/data_session.h"
+#include "extera/extera_config.h"
+#include "extera/extera_theme_colors.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h" // Account::local.
 #include "main/main_domain.h" // Domain::activeSessionValue.
@@ -40,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/themes/window_themes_embedded.h"
 #include "window/window_controller.h"
 
+#include <QtCore/QByteArrayList>
 #include <QtCore/QBuffer>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -450,6 +453,37 @@ bool InitializeFromCache(
 		: std::nullopt;
 }
 
+[[nodiscard]] bool IsMonetPalette(const Object &object) {
+	return !object.cloud.id
+		&& object.pathAbsolute.endsWith(u"/HeartGram-Monet.tdesktop-palette"_q);
+}
+
+void UpgradeMonetCaption(Object &object) {
+	// Older generated AMOLED palettes set windowBg to black, but not the
+	// slightly lighter caption. Don't infer the applied mode from the editor's
+	// current draft; never recolour an imported or in-progress theme here.
+	auto &content = object.content;
+	if (!IsMonetPalette(object) || !content.contains("windowBg: #000000;")
+			|| (content.contains("titleBg: #000000;")
+				&& content.contains("titleBgActive: #000000;"))) {
+		return;
+	}
+	auto lines = content.split('\n');
+	for (auto &line : lines) {
+		const auto end = line.indexOf(':');
+		if (end <= 0) {
+			continue;
+		}
+		const auto key = std::string_view(line.constData(), size_t(end));
+		if (const auto rgb = Extera::ThemeColors::Caption(key)) {
+			line = line.left(end) + ": "
+				+ QColor(rgb->r, rgb->g, rgb->b).name().toLatin1() + ";";
+		}
+	}
+	// The existing content checksum will invalidate the old palette cache.
+	content = lines.join('\n');
+}
+
 bool InitializeFromSaved(Saved &&saved) {
 	if (saved.object.content.size() < 4) {
 		LOG(("Theme Error: Could not load theme from '%1' (%2)").arg(
@@ -459,6 +493,9 @@ bool InitializeFromSaved(Saved &&saved) {
 	}
 
 	const auto editing = ReadEditingPalette();
+	if (!editing) {
+		UpgradeMonetCaption(saved.object);
+	}
 	GlobalBackground.createIfNull();
 	if (!editing && InitializeFromCache(saved.object.content, saved.cache)) {
 		return true;
@@ -575,6 +612,19 @@ void ChatBackground::start() {
 	}, _lifetime);
 
 	initialRead();
+
+	Extera::Config::Instance().changes(
+	) | rpl::filter([](const QString &key) {
+		return key == u"wallpaper_blur"_q;
+	}) | rpl::on_next([=] {
+		if (_paper.isPattern() || _paper.isBlurred() || _original.isNull()) {
+			return;
+		}
+		// Re-prepare from the unchanged local source, not the last blurred
+		// image. This is a display preference, not a wallpaper upload.
+		setPrepared(_original, _original, _gradient);
+		_updates.fire({ BackgroundUpdate::Type::Changed, tile() });
+	}, _lifetime);
 
 	Core::App().domain().activeSessionValue(
 	) | rpl::filter([=](Main::Session *session) {
@@ -837,7 +887,8 @@ void ChatBackground::setPrepared(
 	Expects(prepared.isNull() || GoodImageFormatAndSize(prepared));
 	Expects(gradient.isNull() || GoodImageFormatAndSize(gradient));
 
-	if (!prepared.isNull() && !_paper.isPattern() && _paper.isBlurred()) {
+	if (!prepared.isNull() && !_paper.isPattern()
+			&& (_paper.isBlurred() || Extera::Bool(u"wallpaper_blur"_q))) {
 		prepared = Ui::PrepareBlurredBackground(std::move(prepared));
 	}
 	if (adjustPaletteRequired()) {
@@ -1114,14 +1165,16 @@ void ChatBackground::setTestingTheme(Instance &&theme) {
 			&& !nightMode()
 			&& _themeObject.pathAbsolute.isEmpty());
 	if (AreTestingTheme() && _editingTheme.has_value()) {
-		// Grab current background image if it is not already custom
-		// Use prepared pixmap, not original image, because we're
-		// for sure switching to a non-pattern wall-paper (testing editor).
+		// Flatten patterns as before. For a photo blurred only by the local
+		// display setting, never bake that blur into an editor save/export.
 		if (!Data::IsCustomWallPaper(_paper)) {
+			const auto localBlur = !_paper.isPattern()
+				&& !_paper.isBlurred()
+				&& !_original.isNull()
+				&& Extera::Bool(u"wallpaper_blur"_q);
+			auto image = localBlur ? _original : base::take(_prepared);
 			saveForRevert();
-			set(
-				Data::details::TestingEditorWallPaper(),
-				base::take(_prepared));
+			set(Data::details::TestingEditorWallPaper(), std::move(image));
 		}
 	} else if (switchToThemeBackground) {
 		saveForRevert();
@@ -1483,8 +1536,7 @@ bool IsHeartGramMonet() {
 	const auto &object = AreTestingTheme()
 		? GlobalApplying.data.object
 		: Background()->themeObject();
-	return !object.cloud.id
-		&& object.pathAbsolute.endsWith(u"/HeartGram-Monet.tdesktop-palette"_q);
+	return IsMonetPalette(object);
 }
 
 bool IsNonDefaultBackground() {

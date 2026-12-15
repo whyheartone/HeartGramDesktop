@@ -3,14 +3,28 @@
 #include "base/timer.h"
 
 #include <QtCore/QJsonObject>
+#include <QtGui/QColor>
 
 namespace Extera {
+
+struct BubbleAppearance {
+	QColor color; // Invalid = follow the active chat palette / pattern.
+	int opacity = 100;
+	int dim = 0;
+};
 
 class Config final {
 public:
 	[[nodiscard]] static Config &Instance();
 
 	void setWorkingDir(const QString &path);
+
+	[[nodiscard]] const BubbleAppearance &bubble(bool outgoing) const {
+		return outgoing ? _outgoing : _incoming;
+	}
+	[[nodiscard]] bool bubbleOtherThemes() const { return _bubbleOtherThemes; }
+	[[nodiscard]] int wallpaperDim() const { return _wallpaperDim; }
+	[[nodiscard]] int wallpaperTint() const { return _wallpaperTint; }
 
 	[[nodiscard]] bool boolValue(const QString &key) const;
 	[[nodiscard]] int intValue(const QString &key) const;
@@ -29,6 +43,7 @@ public:
 	[[nodiscard]] QByteArray exportJson() const;
 	bool importJson(const QByteArray &data);
 	void reset();
+	void resetKey(const QString &key);
 	void saveNow();
 
 private:
@@ -37,12 +52,19 @@ private:
 	[[nodiscard]] QJsonValue value(const QString &key) const;
 	void set(const QString &key, QJsonValue value);
 	void load();
+	void refreshAppearance();
 	[[nodiscard]] QString path() const;
 
 	QString _path;
 	QJsonObject _values;
 	rpl::event_stream<QString> _changes;
 	base::Timer _saveTimer;
+	base::Timer _appearanceTimer;
+	BubbleAppearance _incoming;
+	BubbleAppearance _outgoing;
+	bool _bubbleOtherThemes = false;
+	int _wallpaperDim = 0;
+	int _wallpaperTint = 0;
 	bool _loaded = false;
 
 };

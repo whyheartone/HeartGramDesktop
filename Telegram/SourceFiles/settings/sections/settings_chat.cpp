@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "mainwidget.h"
 #include "settings/sections/settings_advanced.h"
+#include "settings/sections/settings_extera.h"
 #include "settings/sections/settings_main.h"
 #include "settings/sections/settings_privacy_security.h"
 #include "settings/sections/settings_shortcuts.h"
@@ -1135,6 +1136,7 @@ void BuildSupportSection(SectionBuilder &builder) {
 
 void BuildChatSectionContent(SectionBuilder &builder) {
 	BuildThemeOptionsSection(builder);
+	AddHeartGramThemeEditor(builder);
 	BuildThemeSettingsSection(builder);
 	BuildCloudThemesSection(builder);
 	BuildChatBackgroundSection(builder);
@@ -1205,6 +1207,24 @@ void Chat::setupContent() {
 }
 
 } // namespace
+
+void AddHeartGramWallpaperPicker(Builder::SectionBuilder &builder) {
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"extera/wallpaper_choose"_q,
+		.title = tr::lng_settings_bg_from_gallery(),
+		.icon = { &st::menuIconPhoto },
+		.onClick = [=] { controller->show(Box<BackgroundBox>(controller)); },
+	});
+	const auto button = builder.addButton({
+		.id = u"extera/wallpaper_file"_q,
+		.title = tr::lng_settings_bg_from_file(),
+		.icon = { &st::menuIconFile },
+	});
+	if (button) {
+		button->addClickHandler([=] { ChooseFromFile(controller, button); });
+	}
+}
 
 void PaintRoundColorButton(
 		QPainter &p,
