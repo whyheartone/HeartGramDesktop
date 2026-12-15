@@ -4,12 +4,12 @@
 // but be respectful and credit the original author.
 //
 // Copyright @Radolyn, 2026
-#include "extera/extera_config.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 
 #include "lang_auto.h"
 #include "base/event_filter.h"
 #include "core/application.h"
+#include "core/deep_links/heartgram_settings_links.h"
 #include "lang/lang_text_entity.h"
 #include "settings/settings_common.h"
 #include "styles/style_ayu_styles.h"
@@ -95,12 +95,10 @@ void SetupCopyLinkMenus(
 	const auto menu = lifetime.make_state<base::unique_qptr<Ui::PopupMenu>>();
 	for (const auto &[id, entry] : highlights) {
 		const auto widget = entry.widget.data();
-		if (!widget || !(id.startsWith(u"ayu/"_q)
-				|| id.startsWith(u"heartgram/"_q)
-				|| id.startsWith(u"extera/"_q))) {
+		if (!widget || !Core::DeepLinks::HeartGramSettings::IsControl(id)) {
 			continue;
 		}
-		const auto link = Extera::SettingLink(id);
+		const auto link = Core::DeepLinks::HeartGramSettings::Link(id);
 		base::install_event_filter(widget, [=](not_null<QEvent*> e) {
 			if (e->type() != QEvent::ContextMenu) {
 				return base::EventFilterResult::Continue;

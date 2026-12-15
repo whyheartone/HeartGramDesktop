@@ -5,8 +5,9 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "core/deep_links/deep_links_settings.h"
+
 #include "api/api_cloud_password.h"
-#include "extera/extera_config.h"
 #include "apiwrap.h"
 #include "base/binary_guard.h"
 #include "boxes/peers/edit_peer_color_box.h"
@@ -20,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/calls_box_controller.h"
 #include "chat_helpers/emoji_sets_manager.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/deep_links/heartgram_settings_links.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/core_cloud_password.h"
@@ -222,27 +224,13 @@ Result OpenInternalUrl(const Context &ctx, const QString &url) {
 	return Result::Handled;
 }
 
-// A link to one setting: tg://settings/heartgram?s=extera/am_enabled opens the
-// page that holds it and highlights it.
 Result ShowHeartGramControl(const Context &ctx) {
 	if (!ctx.controller) {
 		return Result::NeedsAuth;
 	}
-	const auto id = ctx.params.value(u"s"_q);
-	if (id.isEmpty()) {
-		return Result::NotFound;
-	}
-	const auto entries = ::Settings::Builder::SearchRegistry::Instance()
-		.collectAll(&ctx.controller->session());
-	for (const auto &entry : entries) {
-		if (entry.id == id || entry.altIds.contains(id)) {
-			ctx.controller->setHighlightControlId(
-				id.startsWith(u"extera/option/"_q) ? id : entry.id);
-			ctx.controller->showSettings(entry.section);
-			return Result::Handled;
-		}
-	}
-	return Result::NotFound;
+	return OpenHeartGramSetting(ctx.controller, ctx.params.value(u"s"_q))
+		? Result::Handled
+		: Result::NotFound;
 }
 
 Result ShowMyProfile(const Context &ctx) {
@@ -410,6 +398,30 @@ Result ShowVersion(const Context &ctx) {
 }
 
 } // namespace
+
+bool OpenHeartGramSetting(
+		not_null<Window::SessionController*> controller,
+		const QString &row) {
+	const auto ids = HeartGramSettings::Ids(row);
+	if (ids.isEmpty()) {
+		return false;
+	}
+	const auto entries = ::Settings::Builder::SearchRegistry::Instance()
+		.collectAll(&controller->session());
+	for (const auto &id : ids) {
+		for (const auto &entry : entries) {
+			if (!entry.section
+				|| (entry.id != id && !entry.altIds.contains(id))) {
+				continue;
+			}
+			controller->setHighlightControlId(
+				id.startsWith(u"extera/option/"_q) ? id : entry.id);
+			controller->showSettings(entry.section);
+			return true;
+		}
+	}
+	return false;
+}
 
 void RegisterSettingsHandlers(Router &router) {
 	router.add(
@@ -582,42 +594,26 @@ void RegisterSettingsHandlers(Router &router) {
 		.path = u"heartgram"_q,
 		.action = CodeBlock{ ShowHeartGramControl },
 	});
-	router.add(u"settings"_q, {
-		.path = u"extera"_q,
-		.action = SettingsSection{ ::Settings::ExteraId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/general"_q,
-		.action = SettingsSection{ ::Settings::ExteraGeneralId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/appearance"_q,
-		.action = SettingsSection{ ::Settings::ExteraAppearanceId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/chats"_q,
-		.action = SettingsSection{ ::Settings::ExteraChatsId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/plugins"_q,
-		.action = SettingsSection{ ::Settings::ExteraPluginsId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/plugins/engine"_q,
-		.action = SettingsSection{ ::Settings::ExteraPluginsEngineId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/navigation"_q,
-		.action = SettingsSection{ ::Settings::ExteraNavigationId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/aichat"_q,
-		.action = SettingsSection{ ::Settings::ExteraAiChatId() },
-	});
-	router.add(u"settings"_q, {
-		.path = u"extera/other"_q,
-		.action = SettingsSection{ ::Settings::ExteraOtherId() },
-	});
+	const auto addHeartGramSection = [&](const QString &name, ::Settings::Type id) {
+		const auto path = u"heartgram/"_q + name;
+		router.add(u"settings"_q, {
+			.path = path,
+			.action = SettingsSection{ id },
+		});
+		router.add(u"settings"_q, {
+			.path = (name == u"main"_q) ? u"extera"_q : u"extera/"_q + name,
+			.action = AliasTo{ u"settings"_q, path },
+		});
+	};
+	addHeartGramSection(u"main"_q, ::Settings::ExteraId());
+	addHeartGramSection(u"general"_q, ::Settings::ExteraGeneralId());
+	addHeartGramSection(u"appearance"_q, ::Settings::ExteraAppearanceId());
+	addHeartGramSection(u"chats"_q, ::Settings::ExteraChatsId());
+	addHeartGramSection(u"plugins"_q, ::Settings::ExteraPluginsId());
+	addHeartGramSection(u"plugins/engine"_q, ::Settings::ExteraPluginsEngineId());
+	addHeartGramSection(u"navigation"_q, ::Settings::ExteraNavigationId());
+	addHeartGramSection(u"aichat"_q, ::Settings::ExteraAiChatId());
+	addHeartGramSection(u"other"_q, ::Settings::ExteraOtherId());
 
 	router.add(u"settings"_q, {
 		.path = u"notifications"_q,
@@ -2254,10 +2250,8 @@ void RegisterSettingsHandlers(Router &router) {
 QString SettingsDeepLink(
 		::Settings::Type section,
 		const QString &controlId) {
-	if (controlId.startsWith(u"ayu/"_q)
-			|| controlId.startsWith(u"extera/"_q)
-			|| controlId.startsWith(u"heartgram/"_q)) {
-		return Extera::SettingLink(controlId);
+	if (HeartGramSettings::IsControl(controlId)) {
+		return HeartGramSettings::Link(controlId);
 	}
 	const auto &router = Router::Instance();
 	const auto sectionPath = [&] {

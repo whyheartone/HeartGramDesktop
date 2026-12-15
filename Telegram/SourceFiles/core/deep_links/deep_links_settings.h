@@ -9,11 +9,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "settings/settings_type.h"
 
+namespace Window {
+class SessionController;
+} // namespace Window
+
 namespace Core::DeepLinks {
 
 class Router;
 
 void RegisterSettingsHandlers(Router &router);
+
+[[nodiscard]] bool OpenHeartGramSetting(
+	not_null<Window::SessionController*> controller,
+	const QString &row);
 
 [[nodiscard]] QString SettingsDeepLink(
 	::Settings::Type section,

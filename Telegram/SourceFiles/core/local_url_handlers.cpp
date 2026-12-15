@@ -5,8 +5,6 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-#include "extera/extera_config.h"
-#include "settings/settings_builder.h"
 #include "core/local_url_handlers.h"
 #include "extera/extera_ai_chat.h"
 #include "extera/extera_welcome.h"
@@ -15,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "extera/extera_plugins.h"
 
 #include "core/deep_links/deep_links_router.h"
+#include "core/deep_links/deep_links_settings.h"
 #include "api/api_confirm_phone.h"
 #include "api/api_chat_filters.h"
 #include "api/api_chat_invite.h"
@@ -647,27 +646,14 @@ bool ResolveUsernameOrPhone(
 
 	const auto domainName = params.value(u"domain"_q).toLower();
 	const auto setting = (domainName == u"heartgramsettings"_q)
-		? Extera::SettingId(params.value(u"r"_q))
+		? params.value(u"r"_q)
 		: (domainName == u"heartgramclient"_q)
 		? params.value(u"setting"_q)
 		: QString();
-	if (!setting.isEmpty()) {
-		const auto &id = setting;
-		const auto entries = ::Settings::Builder::SearchRegistry::Instance()
-			.collectAll(&controller->session());
-		for (const auto &entry : entries) {
-			const auto wanted = u"extera/"_q + id;
-			if (entry.id == wanted
-				|| entry.id == id
-				|| entry.altIds.contains(wanted)
-				|| entry.altIds.contains(id)) {
-				controller->window().setHighlightControlId(
-					id.startsWith(u"extera/option/"_q) ? id : entry.id);
-				controller->showSettings(entry.section);
-				controller->window().activate();
-				return true;
-			}
-		}
+	if (!setting.isEmpty()
+		&& DeepLinks::OpenHeartGramSetting(controller, setting)) {
+		controller->window().activate();
+		return true;
 	}
 
 	// A dApp link must not choose the account, so this precedes "acc".

@@ -905,7 +905,7 @@ void MainMenu::setupMenu() {
 			tr::lng_extera_plugins(),
 			{ &st::exteraIconPlugins }
 		)->setClickedCallback([=] {
-			UrlClickHandler::Open(u"tg://settings/extera/plugins"_q);
+			UrlClickHandler::Open(u"tg://settings/heartgram/plugins"_q);
 		});
 		tag("plugins");
 

@@ -115,7 +115,7 @@ void ShowAutoSafeModeBox() {
 			.text = tr::lng_extera_safe_mode_auto(),
 			.confirmed = [=](Fn<void()> close) {
 				close();
-				UrlClickHandler::Open(u"tg://settings/extera/plugins"_q);
+				UrlClickHandler::Open(u"tg://settings/heartgram/plugins"_q);
 			},
 			.confirmText = tr::lng_extera_safe_mode_open(),
 			.title = tr::lng_extera_safe_mode_title(),
