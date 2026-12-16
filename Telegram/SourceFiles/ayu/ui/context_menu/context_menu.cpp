@@ -91,22 +91,26 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 		}
 	}
 
-	auto collected = std::make_shared<std::vector<MsgId>>();
+	struct Operation {
+		std::vector<MsgId> collected;
+		Fn<void(std::shared_ptr<Operation>, int)> removeNext;
+		Fn<void(std::shared_ptr<Operation>, MsgId)> requestNext;
+	};
+	const auto operation = std::make_shared<Operation>();
 
-	const auto removeNext = std::make_shared<Fn<void(int)>>();
-	const auto requestNext = std::make_shared<Fn<void(MsgId)>>();
-
-	*removeNext = [=](int index)
+	operation->removeNext = [peer, session](
+			std::shared_ptr<Operation> operation,
+			int index)
 	{
-		if (index >= int(collected->size())) {
-			DEBUG_LOG(("Deleted all %1 my messages in this chat").arg(collected->size()));
+		if (index >= int(operation->collected.size())) {
+			DEBUG_LOG(("Deleted all %1 my messages in this chat").arg(operation->collected.size()));
 			return;
 		}
 
 		QVector<MTPint> ids;
-		ids.reserve(std::min<int>(100, collected->size() - index));
-		for (auto i = 0; i < 100 && (index + i) < int(collected->size()); ++i) {
-			ids.push_back(MTP_int((*collected)[index + i].bare));
+		ids.reserve(std::min<int>(100, operation->collected.size() - index));
+		for (auto i = 0; i < 100 && (index + i) < int(operation->collected.size()); ++i) {
+			ids.push_back(MTP_int(operation->collected[index + i].bare));
 		}
 
 		const auto batch = index / 100 + 1;
@@ -119,9 +123,9 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 				session->data().processNonChannelMessagesDeleted(ids);
 			}
 			const auto deleted = index + ids.size();
-			DEBUG_LOG(("Deleted batch %1, total deleted %2/%3").arg(batch).arg(deleted).arg(collected->size()));
+			DEBUG_LOG(("Deleted batch %1, total deleted %2/%3").arg(batch).arg(deleted).arg(operation->collected.size()));
 			const auto delay = crl::time(500 + base::RandomValue<int>() % 500);
-			base::call_delayed(delay, [=] { (*removeNext)(deleted); });
+			base::call_delayed(delay, session, [=] { operation->removeNext(operation, deleted); });
 		};
 		const auto fail = [=](const MTP::Error &error)
 		{
@@ -135,7 +139,7 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 					? type.mid(underscore + 1).toInt()
 					: 0;
 				const auto delay = crl::time(std::max(seconds, 1) * 1000);
-				base::call_delayed(delay, [=] { (*removeNext)(index); });
+				base::call_delayed(delay, session, [=] { operation->removeNext(operation, index); });
 				return;
 			}
 
@@ -144,7 +148,7 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 				|| type == u"MESSAGE_ID_INVALID"_q) {
 				DEBUG_LOG(("Skipping batch %1 (%2 ids)").arg(batch).arg(ids.size()));
 				const auto delay = crl::time(500 + base::RandomValue<int>() % 500);
-				base::call_delayed(delay, [=] { (*removeNext)(index + ids.size()); });
+				base::call_delayed(delay, session, [=] { operation->removeNext(operation, index + ids.size()); });
 				return;
 			}
 
@@ -169,7 +173,9 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 		}
 	};
 
-	*requestNext = [=](MsgId from)
+	operation->requestNext = [peer, session](
+			std::shared_ptr<Operation> operation,
+			MsgId from)
 	{
 		using Flag = MTPmessages_Search::Flag;
 		auto request = MTPmessages_Search(
@@ -205,22 +211,22 @@ void DeleteMyMessagesAfterConfirm(not_null<PeerData*> peer) {
 				int batchCount = 0;
 				for (const auto &id : parsed.messageIds) {
 					if (!minId || id < minId) minId = id;
-					collected->push_back(id);
+					operation->collected.push_back(id);
 					++batchCount;
 				}
-				DEBUG_LOG(("Batch found %1 my messages, total %2").arg(batchCount).arg(collected->size()));
+				DEBUG_LOG(("Batch found %1 my messages, total %2").arg(batchCount).arg(operation->collected.size()));
 				if (parsed.messageIds.size() == 100 && minId) {
-					(*requestNext)(minId - MsgId(1));
+					operation->requestNext(operation, minId - MsgId(1));
 				} else {
-					DEBUG_LOG(("Found %1 my messages in this chat (SEARCH)").arg(collected->size()));
-					(*removeNext)(0);
+					DEBUG_LOG(("Found %1 my messages in this chat (SEARCH)").arg(operation->collected.size()));
+					operation->removeNext(operation, 0);
 				}
 			})
 			.fail([=](const MTP::Error &error) { DEBUG_LOG(("History fetch failed: %1").arg(error.type())); })
 			.send();
 	};
 
-	(*requestNext)(MsgId(0));
+	operation->requestNext(operation, MsgId(0));
 }
 
 Fn<void()> DeleteMyMessagesHandler(not_null<Window::SessionController*> controller, not_null<PeerData*> peer) {
