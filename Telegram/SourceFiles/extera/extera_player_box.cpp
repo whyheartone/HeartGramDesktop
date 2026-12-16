@@ -347,6 +347,8 @@ void ShowPlayerSettings(not_null<Window::SessionController*> controller) {
 		add(
 			u"player_line_progress"_q,
 			Tr("Прогресс строки", "Line progress"));
+		add(u"player_lyrics_soft_glow"_q, Tr("Мягкое свечение текста песни", "Soft lyric glow"));
+		add(u"player_lyrics_google_sans"_q, Tr("Google Sans в тексте песни", "Google Sans for lyrics"));
 		add(u"player_change_pitch"_q, Tr("Менять тон", "Change pitch"));
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 	}));

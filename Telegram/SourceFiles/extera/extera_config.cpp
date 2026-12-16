@@ -179,6 +179,8 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"player_lyrics"_q, true },
 		{ u"player_cover_color"_q, true },
 		{ u"player_line_progress"_q, true },
+		{ u"player_lyrics_soft_glow"_q, false },
+		{ u"player_lyrics_google_sans"_q, false },
 		{ u"am_enabled"_q, true },
 		{ u"am_on_open"_q, true },
 		{ u"am_on_scroll"_q, true },

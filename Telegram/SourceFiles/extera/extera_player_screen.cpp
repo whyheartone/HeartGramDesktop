@@ -67,6 +67,9 @@
 #include <QtWidgets/QApplication>
 #include <QtGui/QPainterPath>
 #include <QtGui/QRadialGradient>
+#include "ui/image/image_prepare.h"
+
+#include <QtGui/QFontDatabase>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QTextLayout>
 
@@ -1169,6 +1172,10 @@ private:
 	std::vector<float64> _layoutTop;
 	std::vector<float64> _layoutHeight;
 	int _layoutWidth = 0;
+	QImage _glow;
+	int _glowIndex = -1;
+	bool _glowLight = false;
+	bool _layoutGoogleSans = false;
 	bool _raster = false;
 	bool _backgroundDirty = true;
 	QImage _background;
@@ -1342,6 +1349,20 @@ Screen::Screen(
 
 	setFocusPolicy(Qt::StrongFocus);
 	setMouseTracking(true);
+
+	Extera::Config::Instance().boolChanges(u"player_lyrics_soft_glow"_q)
+	| rpl::on_next([=](bool enabled) {
+		if (!enabled) {
+			_glow = QImage();
+			_glowIndex = -1;
+		}
+		update();
+	}, lifetime());
+
+	Extera::Config::Instance().boolChanges(u"player_lyrics_google_sans"_q)
+	| rpl::on_next([=](bool) {
+		update();
+	}, lifetime());
 
 	_frames.init([=](crl::time now) {
 		return frame(now) && !requestDisplayFrame();
@@ -3730,6 +3751,7 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 	const auto scroll = _lyricScroll.value;
 
 	const auto progressMode = Extera::Bool(u"player_line_progress"_q);
+	const auto softGlow = !plain && Extera::Bool(u"player_lyrics_soft_glow"_q);
 	auto progress = 0.;
 	if (_lyricIndex >= 0 && _lyricIndex + 1 < int(_lyrics.size())) {
 		const auto from = _lyrics[_lyricIndex].at;
@@ -3770,6 +3792,50 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		p.translate(origin);
 		p.scale(scale, scale);
 		p.translate(-origin);
+		if (active && softGlow) {
+			const auto light = PlayerLightTheme();
+			const auto envelope = (progressMode && i + 1 < int(_lyrics.size())
+				&& _lyrics[i + 1].at > _lyrics[i].at)
+				? std::min({ progress / 0.15, 1., (1. - progress) / 0.35 })
+				: 1.;
+			constexpr auto kScale = 0.5;
+			const auto radius = std::clamp(int(std::ceil(D(5.) * kScale)), 1, 16);
+			const auto pad = 2 * radius + 1;
+			const auto bounds = layout.boundingRect().toAlignedRect();
+			const auto pixels = QSize(
+				int(std::ceil(bounds.width() * kScale)) + 2 * pad,
+				int(std::ceil(bounds.height() * kScale)) + 2 * pad);
+			if (envelope > 0.01 && !bounds.isEmpty()
+				&& int64(pixels.width()) * pixels.height() <= 256 * 1024) {
+				if (_glowIndex != i || _glowLight != light) {
+					_glowIndex = i;
+					_glowLight = light;
+					_glow = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+					if (!_glow.isNull()) {
+						_glow.fill(Qt::transparent);
+						{
+							auto mask = QPainter(&_glow);
+							mask.setRenderHint(QPainter::TextAntialiasing);
+							mask.setPen(light ? Qt::black : Qt::white);
+							mask.translate(pad, pad);
+							mask.scale(kScale, kScale);
+							layout.draw(&mask, -QPointF(bounds.topLeft()));
+						}
+						_glow = Images::BlurLargeImage(std::move(_glow), radius);
+					}
+				}
+				if (!_glow.isNull()) {
+					p.save();
+					p.setRenderHint(QPainter::SmoothPixmapTransform);
+					p.setOpacity(p.opacity() * edgeAlpha * envelope * 0.34);
+					const auto offset = QPointF(pad, pad) / kScale;
+					p.drawImage(QRectF(
+						origin + QPointF(bounds.topLeft()) - offset,
+						QSizeF(pixels) / kScale), _glow);
+					p.restore();
+				}
+			}
+		}
 		if (active && progressMode) {
 			p.setPen(Alpha(c.text, 0.45 * edgeAlpha));
 			auto total = 0.;
@@ -3804,14 +3870,46 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 }
 
 void Screen::layoutLyrics(int width) {
-	if (_layoutWidth == width && _layouts.size() == _lyrics.size()) {
+	const auto googleSans = Extera::Bool(u"player_lyrics_google_sans"_q);
+	if (_layoutWidth == width && _layouts.size() == _lyrics.size()
+		&& _layoutGoogleSans == googleSans) {
 		return;
 	}
+	const auto preserveAnchor = (_layoutGoogleSans != googleSans)
+		&& !_layoutTop.empty() && _layouts.size() == _lyrics.size();
+	const auto plainPadding = (!_lyrics.empty() && _lyrics.front().at == kPlainLine)
+		? D(48.)
+		: 0.;
+	const auto oldOffset = _lyricScroll.value - plainPadding;
+	const auto anchor = preserveAnchor
+		? std::max(0, int(std::upper_bound(
+			_layoutTop.begin(), _layoutTop.end(), oldOffset) - _layoutTop.begin()) - 1)
+		: -1;
+	const auto oldTop = (anchor >= 0) ? _layoutTop[anchor] : 0.;
+	_layoutGoogleSans = googleSans;
 	_layoutWidth = width;
+	_glow = QImage();
+	_glowIndex = -1;
 	_layouts.clear();
 	_layoutTop.clear();
 	_layoutHeight.clear();
-	const auto font = Font(22, true)->f;
+	auto font = Font(22, true)->f;
+	if (googleSans) {
+		static const auto kGoogleFamilies = [] {
+			const auto id = QFontDatabase::addApplicationFont(
+				u":/gui/fonts/heartgram/GoogleSans-Lyrics.ttf"_q);
+			return (id >= 0)
+				? QFontDatabase::applicationFontFamilies(id)
+				: QStringList();
+		}();
+		if (!kGoogleFamilies.empty()) {
+			auto families = font.families();
+			if (families.empty() && !font.family().isEmpty()) {
+				families.push_back(font.family());
+			}
+			font.setFamilies(kGoogleFamilies + families);
+		}
+	}
 	const auto padding = D(7.);
 	auto y = 0.;
 	for (const auto &line : _lyrics) {
@@ -3840,6 +3938,11 @@ void Screen::layoutLyrics(int width) {
 		_layouts.push_back(std::move(layout));
 	}
 	_layoutTotal = y;
+	if (anchor >= 0 && anchor < int(_layoutTop.size())) {
+		const auto shift = _layoutTop[anchor] - oldTop;
+		_lyricScroll.value = std::max(0., _lyricScroll.value + shift);
+		_lyricScroll.target = std::max(0., _lyricScroll.target + shift);
+	}
 }
 
 Image *Screen::thumbnailFor(not_null<DocumentData*> document, FullMsgId id) {

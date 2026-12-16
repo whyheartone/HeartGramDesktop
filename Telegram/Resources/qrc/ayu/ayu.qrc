@@ -63,5 +63,8 @@
         <file alias="art/extera/player/player_new_shuffle_off.svg">../../art/extera/player/player_new_shuffle_off.svg</file>
         <file alias="art/extera/player/player_prev.json">../../art/extera/player/player_prev.json</file>
         <file alias="art/extera/preview_sticker.png">../../art/extera/preview_sticker.png</file>
+        <file alias="fonts/heartgram/GoogleSans-Lyrics.ttf">../../heartgram/lyrics/GoogleSans-Lyrics.ttf</file>
+        <file alias="fonts/heartgram/GoogleSans-OFL.txt">../../heartgram/lyrics/OFL.txt</file>
+        <file alias="fonts/heartgram/GoogleSans-TRADEMARKS.md">../../heartgram/lyrics/TRADEMARKS.md</file>
     </qresource>
 </RCC>
