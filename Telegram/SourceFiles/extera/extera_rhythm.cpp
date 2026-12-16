@@ -826,9 +826,11 @@ void Analyzer::analyze(int64 timeUs) {
 		}
 		_frameSamples[i] = value * _window[i];
 	}
-	_fft.forward(_frameSamples.data());
 	const auto rms = float(std::sqrt(sumSquares / 512.));
 	const auto silent = (rms < 1e-4f);
+	if (!silent) {
+		_fft.forward(_frameSamples.data());
+	}
 	auto &past = _pastLevels[_frame % 2];
 	const auto index = int(_frame & 1023);
 	auto weighted = 0.f, weights = 0.f;
@@ -838,7 +840,7 @@ void Analyzer::analyze(int64 timeUs) {
 	auto counts = std::array<int, 3>{};
 	for (auto i = 0; i != kBands; ++i) {
 		auto band = 0.f;
-		for (auto k = _bandFrom[i]; k < _bandTo[i]; ++k) {
+		for (auto k = _bandFrom[i]; !silent && k < _bandTo[i]; ++k) {
 			band += _fft.band(k);
 		}
 		const auto level = silent

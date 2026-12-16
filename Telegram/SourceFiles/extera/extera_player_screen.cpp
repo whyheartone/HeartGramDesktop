@@ -1037,7 +1037,11 @@ private:
 	void paintTransport(QPainter &p, const PlayerPalette &c);
 	void paintToolbar(QPainter &p, const PlayerPalette &c);
 	void paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha);
-	void paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha);
+	void paintQueue(
+		QPainter &p,
+		const PlayerPalette &c,
+		float64 alpha,
+		const QRegion &dirty);
 	void paintButtonShape(
 		QPainter &p,
 		Id id,
@@ -2769,7 +2773,7 @@ void Screen::paintEvent(QPaintEvent *e) {
 			paintLyrics(p, c, Clamp01(_lyricsAlpha.value) * mode);
 		}
 		if (_queueAlpha.value > 0.01) {
-			paintQueue(p, c, Clamp01(_queueAlpha.value) * mode);
+			paintQueue(p, c, Clamp01(_queueAlpha.value) * mode, e->region());
 		}
 	}
 	if (_pause.running || _drag.value != 0. || dirty(coverRect())) {
@@ -3646,7 +3650,11 @@ Image *Screen::thumbnailFor(not_null<DocumentData*> document, FullMsgId id) {
 	return media->thumbnail();
 }
 
-void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
+void Screen::paintQueue(
+		QPainter &p,
+		const PlayerPalette &c,
+		float64 alpha,
+		const QRegion &dirty) {
 	const auto stage = stageRect();
 	p.save();
 	p.setOpacity(p.opacity() * alpha);
@@ -3680,6 +3688,7 @@ void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		_reversed ? c.accent : c.textSecondary);
 
 	const auto area = queueRectOf(Id::QueueRow);
+	const auto cullRows = p.worldTransform().isIdentity();
 	p.setClipRect(area);
 	const auto &rows = filteredQueue();
 	const auto owner = _id.audio() ? &_id.audio()->owner() : nullptr;
@@ -3703,12 +3712,20 @@ void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		}
 		const auto index = rows[k];
 		const auto current = (index == _queue.index);
+		const auto cover = QRectF(side, top + (rowHeight - S(44)) / 2., S(44), S(44));
+		if (current && _playing) {
+			_equalizerRect = cover.toAlignedRect();
+		}
+		// Keep animation geometry current even when only part of the list is repainted.
+		if (cullRows && !dirty.intersects(QRectF(
+				area.left(), top - 2., area.width(), rowHeight + 4.).toAlignedRect())) {
+			continue;
+		}
 		if (current) {
 			p.setPen(Qt::NoPen);
 			p.setBrush(c.surface);
 			p.drawRoundedRect(QRectF(side - S(8), top + S(2), area.width() - S(12) * 2, rowHeight - S(4)), D(16.), D(16.));
 		}
-		const auto cover = QRectF(side, top + (rowHeight - S(44)) / 2., S(44), S(44));
 		const auto radius = current ? D(12.) : cover.width() / 2.;
 		Image *thumb = nullptr;
 		if (owner) {
@@ -3737,7 +3754,6 @@ void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		p.setBrush(thumb ? QColor(Qt::white) : (current ? c.onAccent : c.onTonal));
 		const auto center = cover.center();
 		if (current && _playing) {
-			_equalizerRect = cover.toAlignedRect();
 			const auto now = crl::now();
 			for (auto b = 0; b != 3; ++b) {
 				const auto phase = (now % 900) / 900. * 2 * M_PI + b * 1.7;
