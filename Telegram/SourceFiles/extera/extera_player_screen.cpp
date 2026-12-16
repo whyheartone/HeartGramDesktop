@@ -41,6 +41,10 @@
 #include "ui/text/format_values.h"
 #include "ui/ui_frame_requester.h"
 #include "ui/ui_utility.h"
+#ifdef Q_OS_WIN
+#include "ui/platform/win/ui_window_title_win.h"
+#include "ui/style/style_core_palette.h"
+#endif
 #include "lottie/lottie_icon.h"
 #include "data/data_document_media.h"
 #include "ui/image/image.h"
@@ -680,6 +684,55 @@ static_assert(sizeof(BackdropState) == 16 * 4 * sizeof(float));
 	return QColor::fromRgbF(color.x(), color.y(), color.z());
 }
 
+constexpr auto kGradientStep = 8;
+
+#ifdef Q_OS_WIN
+// TitleControls stores a pointer to this style, so it lives on the title
+// widget rather than on the player overlay.
+class PlayerCaptionStyle final : public QObject {
+public:
+	PlayerCaptionStyle(
+			Ui::Platform::TitleWidget *title,
+			const style::WindowTitle *original)
+	: QObject(title)
+	, original(original)
+	, value(*original) {
+		value.bg = value.bgActive = background.color();
+		value.fg = value.fgActive = foreground.color();
+	}
+
+	void setInk(QColor ink) {
+		foreground.update(ink);
+		palette = *style::main_palette::get();
+		for (const auto key : { "titleButtonBg", "titleButtonBgActive",
+				"titleButtonCloseBg", "titleButtonCloseBgActive" }) {
+			palette.setColor(QLatin1String(key), Qt::transparent);
+		}
+		for (const auto key : { "titleButtonFg", "titleButtonFgActive",
+				"titleButtonCloseFg", "titleButtonCloseFgActive" }) {
+			palette.setColor(QLatin1String(key), ink);
+		}
+		value.minimize.icon = original->minimize.icon.withPalette(palette);
+		value.minimizeIconActive = original->minimizeIconActive.withPalette(palette);
+		value.maximize.icon = original->maximize.icon.withPalette(palette);
+		value.maximizeIconActive = original->maximizeIconActive.withPalette(palette);
+		value.restoreIcon = original->restoreIcon.withPalette(palette);
+		value.restoreIconActive = original->restoreIconActive.withPalette(palette);
+		value.close.icon = original->close.icon.withPalette(palette);
+		value.closeIconActive = original->closeIconActive.withPalette(palette);
+	}
+
+	const style::WindowTitle *original;
+	style::owned_color background{ Qt::transparent };
+	style::owned_color foreground{ Qt::transparent };
+	style::palette palette;
+	style::WindowTitle value;
+};
+
+void PaintBackdropBase(QImage &samples, const BackdropState &s);
+void PaintBackdropMotion(QImage &samples, const BackdropState &s);
+#endif
+
 class BackdropRenderer final
 	: public Ui::GL::Renderer
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
@@ -939,6 +992,7 @@ public:
 	Screen(
 		not_null<Ui::RpWidget*> parent,
 		not_null<Window::SessionController*> controller);
+	~Screen() override;
 
 	void close();
 
@@ -985,6 +1039,11 @@ private:
 	void refreshQueue();
 	void createVeil();
 	void createTitleTint();
+#ifdef Q_OS_WIN
+	void updateCaptionStyle();
+	void restoreCaptionStyle();
+	void captureCaptionEdge(const BackdropState &state);
+#endif
 	void setMode(int mode);
 	void updateLyricIndex(bool animated);
 	void updateControlTargets();
@@ -1064,6 +1123,10 @@ private:
 	Ui::Animations::Simple _showAnimation;
 	base::unique_qptr<Ui::RpWidget> _veil;
 	base::unique_qptr<Ui::RpWidget> _titleTint;
+#ifdef Q_OS_WIN
+	QPointer<PlayerCaptionStyle> _captionStyle;
+	QImage _captionEdge;
+#endif
 	QPixmap _veilImage;
 	Ui::Animations::Basic _frames;
 	bool _shown = false;
@@ -1402,6 +1465,13 @@ Screen::Screen(
 	setFocus();
 }
 
+Screen::~Screen() {
+#ifdef Q_OS_WIN
+	_titleTint.reset();
+	restoreCaptionStyle();
+#endif
+}
+
 void Screen::createVeil() {
 	if (_veilImage.isNull()) {
 		return;
@@ -1436,14 +1506,109 @@ void Screen::createTitleTint() {
 	) | rpl::on_next([=] {
 		auto p = QPainter(tint);
 		p.setOpacity(Clamp01(_showAnimation.value(1.)));
+#ifdef Q_OS_WIN
+		if (!_captionEdge.isNull()) {
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(tint->rect(), _captionEdge);
+			return;
+		}
+#endif
 		p.fillRect(tint->rect(), pal().background);
 	}, tint->lifetime());
 	tint->lower();
 	tint->show();
+#ifdef Q_OS_WIN
+	title->shownValue() | rpl::on_next([=](bool shown) {
+		if (shown) {
+			updateCaptionStyle();
+			updateBackdrop();
+		} else {
+			restoreCaptionStyle();
+		}
+	}, tint->lifetime());
+#endif
 }
+
+#ifdef Q_OS_WIN
+void Screen::updateCaptionStyle() {
+	if (!_shown || !_titleTint || !_titleTint->isVisible()) {
+		return;
+	}
+	const auto window = _controller->widget();
+	const auto title = static_cast<Ui::Platform::TitleWidget*>(window->titleWidget());
+	if (!title) {
+		return;
+	}
+	const auto colors = pal();
+	const auto bg = _captionEdge.isNull()
+		? colors.background
+		: _captionEdge.pixelColor(_captionEdge.width() * 19 / 20, 0);
+	// At the controls, use the ink with the larger luminance contrast.
+	const auto luminance = [](QColor color) {
+		const auto linear = [](float64 channel) {
+			return (channel <= 0.04045)
+				? channel / 12.92
+				: std::pow((channel + 0.055) / 1.055, 2.4);
+		};
+		return 0.2126 * linear(color.redF())
+			+ 0.7152 * linear(color.greenF())
+			+ 0.0722 * linear(color.blueF());
+	};
+	const auto ink = QColor(luminance(bg) < 0.179 ? Qt::white : Qt::black);
+	const auto previous = _captionStyle.data();
+	const auto applied = previous && title->st().get() == &previous->value;
+	if (!applied || previous->foreground.color()->c != ink) {
+		const auto style = new PlayerCaptionStyle(
+			title,
+			applied ? previous->original : title->st().get());
+		style->background.update(bg);
+		style->setInk(ink);
+		window->setTitleStyle(style->value);
+		_captionStyle = style;
+		delete previous;
+	} else if (previous->background.color()->c != bg) {
+		previous->background.update(bg);
+		window->setTitleStyle(previous->value);
+	}
+}
+
+void Screen::restoreCaptionStyle() {
+	if (const auto style = _captionStyle.data()) {
+		// The controller can already be gone during QWidget teardown. The
+		// style's parent is the title, and the window may be in base destruction.
+		const auto title = dynamic_cast<Ui::Platform::TitleWidget*>(style->parent());
+		const auto window = title
+			? dynamic_cast<Ui::RpWindow*>(title->window())
+			: nullptr;
+		if (window && title->st().get() == &style->value) {
+			window->setTitleStyle(*style->original);
+		}
+		delete style;
+	}
+	_captionEdge = QImage();
+}
+
+void Screen::captureCaptionEdge(const BackdropState &state) {
+	if (!_shown || !_titleTint || !_titleTint->isVisible()) {
+		return;
+	}
+	const auto w = (int(state.viewport.x()) + kGradientStep - 1) / kGradientStep + 1;
+	if (_captionEdge.width() != w) {
+		_captionEdge = QImage(w, 1, QImage::Format_RGBX64);
+	}
+	if (!_captionEdge.isNull()) {
+		PaintBackdropBase(_captionEdge, state);
+		PaintBackdropMotion(_captionEdge, state);
+		_titleTint->update();
+	}
+}
+#endif
 
 void Screen::close() {
 	stopRewind();
+#ifdef Q_OS_WIN
+	restoreCaptionStyle();
+#endif
 	_veil.reset();
 	_titleTint.reset();
 	// Without this the focus chain hands the focus to the chats search
@@ -1463,6 +1628,9 @@ void Screen::close() {
 
 void Screen::showEvent(QShowEvent *e) {
 	_shown = true;
+#ifdef Q_OS_WIN
+	updateCaptionStyle();
+#endif
 	_lastFrame = _rhythmLast = crl::now();
 	updateBackdrop();
 	ensureFrames();
@@ -1470,6 +1638,9 @@ void Screen::showEvent(QShowEvent *e) {
 
 void Screen::hideEvent(QHideEvent *e) {
 	_shown = _displayPending = false;
+#ifdef Q_OS_WIN
+	restoreCaptionStyle();
+#endif
 	_frames.stop();
 }
 
@@ -1583,6 +1754,9 @@ BackdropState Screen::backdropState(QSize pixelSize) {
 				float(1. / (kRy[i] * breathe)));
 		}
 	}
+#ifdef Q_OS_WIN
+	captureCaptionEdge(result);
+#endif
 	return result;
 }
 
@@ -1783,7 +1957,14 @@ void Screen::setCover(const PlayerCover &cover) {
 			_titleTint->update();
 		}
 	};
+#ifdef Q_OS_WIN
+	_colorAnimation.start([=] {
+		repaint();
+		updateCaptionStyle();
+	}, 0., 1., kColorDuration);
+#else
 	_colorAnimation.start(repaint, 0., 1., kColorDuration);
+#endif
 	repaint();
 }
 
@@ -1966,13 +2147,22 @@ bool Screen::frame(crl::time now) {
 	}
 	const auto dt = std::clamp((now - _lastFrame) / 1000., 0., 0.05);
 	_lastFrame = now;
-	auto running = false;
-	const auto step = [&](Spring &spring) {
-		running |= spring.running;
+	const auto stepOne = [&](Spring &spring) {
+		const auto running = spring.running;
 		spring.step(dt);
+		return running;
 	};
-	for (auto &spring : _press) {
-		step(spring);
+	auto running = false;
+	auto transport = false;
+	const auto step = [&](Spring &spring) {
+		running |= stepOne(spring);
+	};
+	for (auto i = 0; i != kIds; ++i) {
+		if (i == int(Id::Previous) || i == int(Id::Play) || i == int(Id::Next)) {
+			transport |= stepOne(_press[i]);
+		} else {
+			step(_press[i]);
+		}
 	}
 	for (auto &spring : _selectShape) {
 		step(spring);
@@ -1981,20 +2171,22 @@ bool Screen::frame(crl::time now) {
 		step(spring);
 	}
 	for (auto &spring : _widths) {
-		step(spring);
+		transport |= stepOne(spring);
 	}
 	for (auto &spring : _radii) {
-		step(spring);
+		transport |= stepOne(spring);
 	}
 	step(_mode);
 	step(_lyricsAlpha);
 	step(_queueAlpha);
-	step(_pause);
-	step(_amplitude);
-	step(_handle);
-	step(_bubble);
+	const auto oldPause = _pause.value;
+	const auto cover = stepOne(_pause);
+	const auto oldProgress = progressRect();
+	auto progress = stepOne(_amplitude);
+	progress |= stepOne(_handle);
+	progress |= stepOne(_bubble);
 	step(_drag);
-	step(_playIcon);
+	transport |= stepOne(_playIcon);
 	step(_queueScroll);
 	if (_modeValue == 1 || _lyricsAlpha.value > 0.) {
 		step(_lyricScroll);
@@ -2043,14 +2235,23 @@ bool Screen::frame(crl::time now) {
 	if (rhythm) {
 		updateBackdrop(false);
 	}
-	if (running || spinner) {
+	if (running || spinner || ((transport || cover || progress)
+		&& (_drag.value != 0. || _showAnimation.value(1.) < 1.))) {
 		update();
 	} else {
-		if (loading) {
+		if (transport) {
+			update(QRectF(0, _g.transportTop - S(2), width(), S(72) + S(4)).toAlignedRect());
+		} else if (loading) {
 			update(controlRect(1).toAlignedRect());
 		}
-		if (waving || _seeking || _rewindDirection) {
-			update(progressRect());
+		if (cover) {
+			auto bounds = coverRect();
+			const auto scale = std::max({ 1., oldPause, _pause.value });
+			const auto margin = (scale - 1.) * bounds.width() / 2. + S(2);
+			update(bounds.adjusted(-margin, -margin, margin, margin).toAlignedRect());
+		}
+		if (progress || waving || _seeking || _rewindDirection) {
+			update(oldProgress.united(progressRect()));
 		}
 		if (lines || (_lyricsAlpha.value > 0.01 && _playing
 			&& (_manualScrollUntil > 0
@@ -2061,7 +2262,8 @@ bool Screen::frame(crl::time now) {
 			update(_equalizerRect);
 		}
 	}
-	return running || waving || lines || spinner || loading
+	return running || transport || cover || progress
+		|| waving || lines || spinner || loading
 		|| rhythm || _seeking || _rewindDirection;
 }
 
@@ -2313,7 +2515,11 @@ void Screen::mouseMoveEvent(QMouseEvent *e) {
 	const auto point = e->pos();
 	if (_down == Id::Seek && _seeking) {
 		_seekValue = seekProgressAt(point.x());
-		update();
+		if (_showAnimation.value(1.) < 1.) {
+			update();
+		} else {
+			update(progressRect());
+		}
 		return;
 	} else if (_down == Id::Cover) {
 		const auto delta = point.x() - _dragStartX;
@@ -2792,8 +2998,6 @@ void Screen::paintEvent(QPaintEvent *e) {
 		paintToolbar(p, c);
 	}
 }
-
-constexpr auto kGradientStep = 8;
 
 void PaintBackdropBase(QImage &samples, const BackdropState &s) {
 	const auto w = s.viewport.x() / kGradientStep;

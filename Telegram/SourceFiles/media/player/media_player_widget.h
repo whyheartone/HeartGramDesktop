@@ -128,8 +128,10 @@ private:
 	[[nodiscard]] bool ringProgress() const;
 	[[nodiscard]] QRect ringRect() const;
 	void paintRing(QPainter &p);
-	[[nodiscard]] QColor tintColor() const;
-	void setTint(QColor color);
+	void refreshMiniCover();
+	void updateMiniPalette();
+	[[nodiscard]] QColor miniBackground() const;
+	[[nodiscard]] QColor miniAccent() const;
 	[[nodiscard]] int miniCoverSize() const;
 	[[nodiscard]] int sliderHeight() const;
 	void markOver(bool over);
@@ -166,6 +168,8 @@ private:
 
 	object_ptr<Ui::FlatLabel> _nameLabel;
 	object_ptr<Ui::FadeWrap<Ui::RpWidget>> _rightControls;
+	struct MiniStyleOverrides;
+	std::unique_ptr<MiniStyleOverrides> _miniStyleOverrides;
 	object_ptr<Ui::LabelSimple> _timeLabel;
 	object_ptr<Ui::IconButton> _previousTrack = { nullptr };
 	object_ptr<PlayButton> _playPause;
@@ -186,7 +190,10 @@ private:
 	std::vector<Extera::LyricLine> _lyrics;
 	TextWithEntities _titleText;
 	int _lyricIndex = -2;
-	QColor _tint;
+	QRgb _miniSeed = qRgb(128, 128, 128);
+	QColor _miniBackground;
+	QColor _miniAccent;
+	quint64 _miniCoverRequest = 0;
 	float64 _ringValue = 0.;
 	float64 _wavePhase = 0.;
 	crl::time _waveLast = 0;
@@ -194,8 +201,6 @@ private:
 	bool _lastMiniStyle = false;
 	Ui::Animations::Simple _waveFactor;
 	Ui::Animations::Basic _ringAnimation;
-	QColor _tintFrom;
-	Ui::Animations::Simple _tintAnimation;
 	bool _lyricsPaused = false;
 	QPixmap _miniCover;
 	crl::time _lastPosition = 0;

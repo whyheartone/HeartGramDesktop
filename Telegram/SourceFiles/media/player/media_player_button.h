@@ -61,6 +61,7 @@ public:
 
 	void setState(State state);
 	void finishTransform();
+	void setMiniColor(std::optional<QColor> color);
 
 private:
 	void paintEvent(QPaintEvent *e) override;
@@ -70,6 +71,7 @@ private:
 
 	const style::MediaPlayerPlayButton &_st;
 	PlayButtonLayout _layout;
+	std::optional<QColor> _miniColor;
 
 };
 
@@ -81,7 +83,8 @@ public:
 		float64 speed);
 
 	void setSpeed(float64 speed);
-	void paint(QPainter &p, bool over, bool active);
+	void paint(QPainter &p, bool over, bool active,
+		std::optional<QColor> color = std::nullopt);
 
 private:
 	const style::MediaSpeedButton &_st;
@@ -108,6 +111,7 @@ public:
 	}
 
 	void setSpeed(float64 speed);
+	void setMiniColor(std::optional<QColor> color);
 
 private:
 	void paintEvent(QPaintEvent *e) override;
@@ -118,6 +122,7 @@ private:
 	const style::MediaSpeedButton &_st;
 	SpeedButtonLayout _layout;
 	bool _isDefault = false;
+	std::optional<QColor> _miniColor;
 
 };
 

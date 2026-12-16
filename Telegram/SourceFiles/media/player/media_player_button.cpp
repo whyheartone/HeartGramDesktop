@@ -256,12 +256,17 @@ void PlayButton::finishTransform() {
 	_layout.finishTransform();
 }
 
+void PlayButton::setMiniColor(std::optional<QColor> color) {
+	_miniColor = color;
+	update();
+}
+
 void PlayButton::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 
 	paintRipple(p, _st.rippleAreaPosition);
 	p.translate(_st.iconPosition);
-	_layout.paint(p, _st.color);
+	_layout.paint(p, _miniColor ? QBrush(*_miniColor) : QBrush(_st.color->c));
 }
 
 QPoint PlayButton::prepareRippleStartPosition() const {
@@ -303,10 +308,15 @@ void SpeedButtonLayout::setSpeed(float64 speed) {
 	}
 }
 
-void SpeedButtonLayout::paint(QPainter &p, bool over, bool active) {
-	const auto &color = active ? _st.activeFg : over ? _st.overFg : _st.fg;
+void SpeedButtonLayout::paint(
+		QPainter &p,
+		bool over,
+		bool active,
+		std::optional<QColor> override) {
+	const auto color = override.value_or(
+		(active ? _st.activeFg : over ? _st.overFg : _st.fg)->c);
 	const auto inner = QRect(QPoint(), _st.size).marginsRemoved(_st.padding);
-	_st.icon.paintInCenter(p, inner, color->c);
+	_st.icon.paintInCenter(p, inner, color);
 
 	p.setPen(color);
 	p.setFont(_st.font);
@@ -332,6 +342,11 @@ void SpeedButton::setSpeed(float64 speed) {
 	update();
 }
 
+void SpeedButton::setMiniColor(std::optional<QColor> color) {
+	_miniColor = color;
+	update();
+}
+
 void SpeedButton::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 
@@ -339,7 +354,7 @@ void SpeedButton::paintEvent(QPaintEvent *e) {
 		p,
 		QPoint(_st.padding.left(), _st.padding.top()),
 		_isDefault ? nullptr : &_st.rippleActiveColor->c);
-	_layout.paint(p, isOver(), !_isDefault);
+	_layout.paint(p, isOver(), !_isDefault, _miniColor);
 }
 
 QPoint SpeedButton::prepareRippleStartPosition() const {

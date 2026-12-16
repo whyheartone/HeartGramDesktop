@@ -67,6 +67,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Media {
 namespace Player {
 
+struct Widget::MiniStyleOverrides {
+	style::LabelSimple time = st::mediaPlayerTime;
+	style::FilledSlider slider = st::mediaPlayerPlayback;
+	style::owned_color timeColor{ QColor(Qt::transparent) };
+	style::owned_color activeColor{ QColor(Qt::transparent) };
+	style::owned_color trackColor{ QColor(Qt::transparent) };
+};
+
 Widget::Widget(
 	QWidget *parent,
 	not_null<Ui::RpWidget*> dropdownsParent,
@@ -76,7 +84,8 @@ Widget::Widget(
 , _orderMenuParent(dropdownsParent)
 , _nameLabel(this, st::mediaPlayerName)
 , _rightControls(this, object_ptr<Ui::RpWidget>(this))
-, _timeLabel(rightControls(), st::mediaPlayerTime)
+, _miniStyleOverrides(std::make_unique<MiniStyleOverrides>())
+, _timeLabel(rightControls(), _miniStyleOverrides->time)
 , _playPause(this, st::mediaPlayerPlayButton)
 , _volumeToggle(rightControls(), st::mediaPlayerVolumeToggle)
 , _repeatToggle(rightControls(), st::mediaPlayerRepeatButton)
@@ -84,7 +93,7 @@ Widget::Widget(
 , _speedToggle(rightControls(), st::mediaPlayerSpeedButton)
 , _close(this, st::mediaPlayerClose)
 , _shadow(this)
-, _playbackSlider(this, st::mediaPlayerPlayback)
+, _playbackSlider(this, _miniStyleOverrides->slider)
 , _volume(std::in_place, dropdownsParent.get())
 , _playbackProgress(std::make_unique<View::PlaybackProgress>())
 , _orderController(
@@ -140,8 +149,11 @@ Widget::Widget(
 	) | rpl::on_next([=](bool) {
 		updateControlsGeometry();
 		updateLabelsGeometry();
-		update();
+		updateMiniPalette();
 	}, lifetime());
+	Extera::Config::Instance().boolChanges(
+		u"player_cover_color"_q
+	) | rpl::on_next([=](bool) { refreshMiniCover(); }, lifetime());
 
 	_volumeToggle->setAccessibleName(tr::lng_ringtones_box_volume(tr::now));
 	_repeatToggle->setAccessibleName(tr::lng_schedule_repeat_label(tr::now));
@@ -350,15 +362,8 @@ void Widget::setupRightControls() {
 		const auto fade = QRect(0, 0, icon.width(), raw->height());
 		const auto fill = clip.intersected(
 			{ icon.width(), 0, raw->width() - icon.width(), raw->height() });
-		if (const auto tint = tintColor(); tint.alpha() > 0) {
-			// The tinted bar is opaque here, so the fade ends in the same
-			// colour as the bar instead of the plain player background.
-			const auto base = st::mediaPlayerBg->c;
-			const auto k = tint.alphaF();
-			const auto opaque = QColor::fromRgbF(
-				base.redF() + (tint.redF() - base.redF()) * k,
-				base.greenF() + (tint.greenF() - base.greenF()) * k,
-				base.blueF() + (tint.blueF() - base.blueF()) * k);
+		if (miniStyle()) {
+			const auto opaque = miniBackground();
 			auto transparent = opaque;
 			transparent.setAlpha(0);
 			auto gradient = QLinearGradient(0, 0, icon.width(), 0);
@@ -462,7 +467,11 @@ void Widget::raiseDropdowns() {
 	_volume->raise();
 }
 
-Widget::~Widget() = default;
+Widget::~Widget() {
+	// These children retain references to the widget-owned styles.
+	_playbackSlider.destroy();
+	_timeLabel.destroy();
+}
 
 not_null<Ui::RpWidget*> Widget::rightControls() {
 	return _rightControls->entity();
@@ -542,10 +551,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 	auto fill = e->rect().intersected(
 		QRect(0, 0, width(), st::mediaPlayerHeight + st::lineWidth));
 	if (!fill.isEmpty()) {
-		p.fillRect(fill, st::mediaPlayerBg);
-		if (const auto tint = tintColor(); tint.alpha() > 0) {
-			p.fillRect(fill, tint);
-		}
+		p.fillRect(fill, miniStyle() ? miniBackground() : st::mediaPlayerBg->c);
 		if (ringProgress() && e->region().intersects(ringRect())) {
 			paintRing(p);
 		}
@@ -719,7 +725,7 @@ void Widget::paintRing(QPainter &p) {
 	const auto progress = std::clamp(_ringValue, 0., 1.);
 	const auto circle = radius * 2. * M_PI;
 	const auto rect = QRectF(x - radius, y - radius, radius * 2., radius * 2.);
-	auto accent = _tint.isValid() ? _tint : st::mediaPlayerActiveFg->c;
+	auto accent = miniAccent();
 	accent.setAlpha(255);
 	auto track = accent;
 	track.setAlpha(76);
@@ -785,40 +791,94 @@ int Widget::sliderHeight() const {
 	return st::mediaPlayerPlayback.fullWidth;
 }
 
-QColor Widget::tintColor() const {
-	if (!miniStyle()) {
-		return QColor(0, 0, 0, 0);
-	}
-	const auto k = _tintAnimation.value(1.);
-	const auto from = _tintFrom.isValid() ? _tintFrom : QColor(0, 0, 0, 0);
-	const auto to = _tint.isValid() ? _tint : QColor(0, 0, 0, 0);
-	const auto strength = Extera::PlayerLightTheme() ? 0.08 : 0.12;
-	const auto mix = [&](float64 a, float64 b) { return a + (b - a) * k; };
-	const auto fromAlpha = from.alphaF() * strength;
-	const auto toAlpha = to.alphaF() * strength;
-	const auto base = (from.alpha() > 0) ? from : to;
-	const auto target = (to.alpha() > 0) ? to : from;
-	return QColor::fromRgbF(
-		mix(base.redF(), target.redF()),
-		mix(base.greenF(), target.greenF()),
-		mix(base.blueF(), target.blueF()),
-		mix(fromAlpha, toAlpha));
+QColor Widget::miniBackground() const {
+	return _miniBackground;
 }
 
-void Widget::setTint(QColor color) {
-	_tintFrom = _tintAnimation.animating()
-		? [&] {
-			auto result = tintColor();
-			const auto strength = Extera::PlayerLightTheme() ? 0.08 : 0.12;
-			result.setAlphaF(std::min(1., result.alphaF() / strength));
-			return result;
-		}()
-		: _tint;
-	_tint = color;
-	_tintAnimation.start([=] {
-		update();
-		rightControls()->update();
-	}, 0., 1., crl::time(350));
+QColor Widget::miniAccent() const {
+	return _miniAccent;
+}
+
+void Widget::updateMiniPalette() {
+	const auto mini = miniStyle();
+	const auto palette = Extera::MakePalette(_miniSeed, false);
+	_miniBackground = palette.surface;
+	_miniAccent = palette.accent;
+	const auto fg = [&](const QColor &color) -> std::optional<QColor> {
+		return mini ? std::optional(color) : std::nullopt;
+	};
+	const auto accent = fg(palette.accent);
+	const auto secondary = fg(palette.textSecondary);
+	_nameLabel->setTextColorOverride(fg(palette.text));
+	if (secondary) {
+		_miniStyleOverrides->timeColor.update(*secondary);
+		_miniStyleOverrides->time.textFg = _miniStyleOverrides->timeColor.color();
+	} else {
+		_miniStyleOverrides->time.textFg = st::mediaPlayerTime.textFg;
+	}
+	_timeLabel->update();
+	_playPause->setMiniColor(accent);
+	_speedToggle->setMiniColor(accent);
+	_volumeToggle->setIconColorOverride(secondary);
+	_close->setIconColorOverride(secondary);
+	_repeatToggle->setIconColorOverride(
+		Core::App().settings().playerRepeatMode() == RepeatMode::None
+			? secondary
+			: accent);
+	_orderToggle->setIconColorOverride(secondary);
+	if (_previousTrack) {
+		_previousTrack->setIconColorOverride(
+			instance()->previousAvailable(_type) ? accent : secondary);
+		_nextTrack->setIconColorOverride(
+			instance()->nextAvailable(_type) ? accent : secondary);
+	}
+	if (mini) {
+		_miniStyleOverrides->activeColor.update(palette.accent);
+		_miniStyleOverrides->trackColor.update(palette.track);
+		_miniStyleOverrides->slider.activeFg = _miniStyleOverrides->activeColor.color();
+		_miniStyleOverrides->slider.inactiveFg = _miniStyleOverrides->trackColor.color();
+		_miniStyleOverrides->slider.disabledFg = _miniStyleOverrides->trackColor.color();
+	} else {
+		_miniStyleOverrides->slider = st::mediaPlayerPlayback;
+	}
+	_playbackSlider->update();
+	update();
+	rightControls()->update();
+}
+
+void Widget::refreshMiniCover() {
+	const auto request = ++_miniCoverRequest;
+	_miniCover = QPixmap();
+	_miniSeed = qRgb(128, 128, 128);
+	updateMiniPalette();
+	updateLabelsGeometry();
+	const auto current = instance()->current(_type);
+	const auto document = current.audio();
+	if (_type != AudioMsgId::Type::Song
+		|| !document
+		|| !Extera::Bool(u"player_cover_color"_q)) {
+		return;
+	}
+	Extera::LoadPlayerCover(
+		document,
+		current.contextId(),
+		st::mediaPlayerHeight * 2,
+		crl::guard(this, [=](const Extera::PlayerCover &cover) {
+			if ((request != _miniCoverRequest)
+				|| !cover.has
+				|| cover.image.isNull()) {
+				return;
+			}
+			const auto size = (st::mediaPlayerHeight - style::ConvertScale(8))
+				* style::DevicePixelRatio();
+			_miniCover = QPixmap::fromImage(cover.image.scaled(
+				size, size, Qt::KeepAspectRatioByExpanding,
+				Qt::SmoothTransformation));
+			_miniCover.setDevicePixelRatio(style::DevicePixelRatio());
+			_miniSeed = cover.seed;
+			updateMiniPalette();
+			updateLabelsGeometry();
+		}));
 }
 
 int Widget::getNameLeft() const {
@@ -885,6 +945,7 @@ void Widget::updateRepeatToggleIcon() {
 		_repeatToggle->setRippleColorOverride(nullptr);
 		break;
 	}
+	updateMiniPalette();
 }
 
 void Widget::checkForTypeChange() {
@@ -941,8 +1002,7 @@ void Widget::handleSongUpdate(const TrackState &state) {
 	if (const auto mini = miniStyle(); mini != _lastMiniStyle) {
 		_lastMiniStyle = mini;
 		updateLabelsGeometry();
-		update();
-		rightControls()->update();
+		updateMiniPalette();
 	}
 	if (state.id.type() != _type || !state.id.audio()) {
 		return;
@@ -1050,10 +1110,13 @@ void Widget::handleSongChange() {
 	_lastSongFromAnotherSession = document
 		&& (document->session().uniqueId()
 			!= _controller->session().uniqueId());
-	if (!current
-		|| !document
-		|| ((_lastSongId.audio() == document)
-			&& (_lastSongId.contextId() == current.contextId()))) {
+	if (!current || !document) {
+		_lastSongId = AudioMsgId();
+		refreshMiniCover();
+		return;
+	}
+	if ((_lastSongId.audio() == document)
+		&& (_lastSongId.contextId() == current.contextId())) {
 		return;
 	}
 	_lastSongId = current;
@@ -1072,46 +1135,9 @@ void Widget::handleSongChange() {
 	_titleText = textWithEntities;
 	_lyrics.clear();
 	_lyricIndex = -2;
-	if (_type != AudioMsgId::Type::Song
-		|| !Extera::Bool(u"player_cover_color"_q)) {
-		_tint = _tintFrom = QColor();
-		_miniCover = QPixmap();
-	}
+	refreshMiniCover();
 	if (_type == AudioMsgId::Type::Song) {
 		requestLyrics(document);
-		if (Extera::Bool(u"player_cover_color"_q)) {
-			Extera::LoadPlayerCover(
-				document,
-				current.contextId(),
-				st::mediaPlayerHeight * 2,
-				crl::guard(this, [=](const Extera::PlayerCover &cover) {
-					if (_lastSongId.audio() == document) {
-						setTint(cover.has
-							? Extera::MakePalette(
-								cover.seed,
-								Extera::PlayerLightTheme()).accent
-							: QColor());
-						if (!cover.has) {
-							_miniCover = QPixmap();
-						}
-						if (cover.has && !cover.image.isNull()) {
-							const auto size = (st::mediaPlayerHeight
-								- style::ConvertScale(8))
-								* style::DevicePixelRatio();
-							_miniCover = QPixmap::fromImage(
-								cover.image.scaled(
-									size,
-									size,
-									Qt::KeepAspectRatioByExpanding,
-									Qt::SmoothTransformation));
-							_miniCover.setDevicePixelRatio(
-								style::DevicePixelRatio());
-						}
-						updateLabelsGeometry();
-						update();
-					}
-				}));
-		}
 	}
 	handlePlaylistUpdate();
 	updateLabelsGeometry();
@@ -1188,6 +1214,7 @@ void Widget::handlePlaylistUpdate() {
 		_nextTrack->setIconOverride(nextEnabled ? nullptr : &st::mediaPlayerNextDisabledIcon);
 		_nextTrack->setRippleColorOverride(nextEnabled ? nullptr : &st::mediaPlayerBg);
 		_nextTrack->setPointerCursor(nextEnabled);
+		updateMiniPalette();
 	}
 }
 

@@ -233,6 +233,20 @@ void Loaders::loadData(AudioMsgId audio, crl::time positionMs) {
 		}
 	}
 
+	crl::time rhythmStart = 0;
+	auto rhythmFormat = 0;
+	auto rhythmRate = 0;
+	// Analyze the local PCM only after releasing the mixer lock.
+	const auto feedRhythm = gsl::finally([&] {
+		if (rhythmRate > 0) {
+			Extera::Rhythm::Feed(
+				rhythmStart,
+				accumulated.constData(),
+				accumulated.size(),
+				rhythmFormat,
+				rhythmRate);
+		}
+	});
 	QMutexLocker lock(internal::audioPlayerMutex());
 	auto track = checkLoader(type);
 	if (!track) {
@@ -291,19 +305,6 @@ void Loaders::loadData(AudioMsgId audio, crl::time positionMs) {
 		track->withSpeed.buffered[bufferIndex] = accumulated;
 		track->withSpeed.samples[bufferIndex] = accumulatedCount;
 		track->withSpeed.bufferedLength += accumulatedCount;
-		if (type == AudioMsgId::Type::Song && track->state.frequency > 0) {
-			const auto start = Mixer::Track::SpeedIndependentPosition(
-				track->withSpeed.bufferedPosition
-					+ track->withSpeed.bufferedLength
-					- accumulatedCount,
-				track->speed);
-			Extera::Rhythm::Feed(
-				start * 1000 / track->state.frequency,
-				accumulated.constData(),
-				accumulated.size(),
-				track->format,
-				int(track->state.frequency / track->speed));
-		}
 		alBufferData(
 			track->stream.buffers[bufferIndex],
 			track->format,
@@ -320,6 +321,16 @@ void Loaders::loadData(AudioMsgId audio, crl::time positionMs) {
 			setStoppedState(track, State::StoppedAtError);
 			emitError(type);
 			return;
+		}
+		if (type == AudioMsgId::Type::Song && track->state.frequency > 0) {
+			const auto start = Mixer::Track::SpeedIndependentPosition(
+				track->withSpeed.bufferedPosition
+					+ track->withSpeed.bufferedLength
+					- accumulatedCount,
+				track->speed);
+			rhythmStart = start * 1000 / track->state.frequency;
+			rhythmFormat = track->format;
+			rhythmRate = int(track->state.frequency / track->speed);
 		}
 	} else {
 		if (waiting) {
