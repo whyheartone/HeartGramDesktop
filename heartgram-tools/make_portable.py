@@ -19,8 +19,14 @@ def main():
     lite = "--lite" in sys.argv
     exe, out = args[0], args[1]
     release = os.path.dirname(os.path.abspath(exe))
+    if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(out)):
+        raise ValueError("Portable output must differ from the input executable")
+    required = ("python/python311.dll", "python/python311.zip", "python/extera/extera_host.py")
+    for name in required:
+        if not os.path.isfile(os.path.join(release, name)):
+            raise FileNotFoundError(name)
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=False) as archive:
         for folder in ("python", "modules"):
             root = os.path.join(release, folder)
             for base, _dirs, files in os.walk(root):
@@ -29,7 +35,9 @@ def main():
                     arcname = os.path.relpath(path, release).replace(os.sep, "/")
                     if arcname == "python/.runtime_sig":
                         continue
-                    archive.write(path, arcname)
+                    # The runtime inflater needs a non-empty output buffer.
+                    method = zipfile.ZIP_DEFLATED if os.path.getsize(path) else zipfile.ZIP_STORED
+                    archive.write(path, arcname, compress_type=method)
         if lite:
             archive.comment = LITE_MARKER
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -40,6 +48,12 @@ def main():
                 break
             target.write(chunk)
         target.write(buffer.getvalue())
+    with zipfile.ZipFile(out) as packaged:
+        for name in required:
+            packaged.getinfo(name)
+        bad = packaged.testzip()
+        if bad:
+            raise ValueError(f"Corrupt portable entry: {bad}")
     print(out, os.path.getsize(out) // (1024 * 1024), "MB", "lite" if lite else "full")
 
 
