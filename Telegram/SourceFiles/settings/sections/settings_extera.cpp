@@ -7,7 +7,7 @@
 #include "ui/chat/chat_theme.h"
 #include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_theme_colors.h"
-#include "ayu/ui/settings/settings_appearance.h"
+#include "settings/sections/settings_chat.h"
 #include <QtGui/QPainterPath>
 #include "settings/sections/settings_extera.h"
 
@@ -3017,7 +3017,7 @@ const auto kAiChatMeta = BuildHelper({
 
 const auto kThemeEditorMeta = BuildHelper({
 	.id = HeartGramThemeEditor::Id(),
-	.parentId = AyuAppearanceId(),
+	.parentId = ChatId(),
 	.title = u"Monet"_q,
 	.icon = &st::menuIconPalette,
 }, BuildThemeEditor);
