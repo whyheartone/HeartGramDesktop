@@ -95,6 +95,91 @@ void TestBubbles() {
 	assert(Equal(Bubble({ 12, 72, 32 }, { 255, 255, 255 }, 0), { 12, 72, 32 }));
 }
 
+void TestChatHighlight() {
+	const auto white = Rgb{ 255, 255, 255 };
+	const auto black = Rgb{};
+	const auto neutral = Rgb{ 22, 22, 22 };
+	const auto quiet = Rgb{ 8, 8, 8 };
+	const auto hover = Rgb{ 16, 16, 16 };
+	const auto green = Rgb{ 23, 150, 73 };
+	const auto text = std::array{ ChatHighlightText{ white }, ChatHighlightText{
+		{ 200, 220, 205 }, 255, 4.5,
+	} };
+	const auto oled = [&](std::optional<Rgb> tint, int level, int strength) {
+		return ChatHighlight(neutral, 255, quiet, hover, text, tint, level, strength);
+	};
+	assert(Equal(oled(std::nullopt, 0, 60), neutral));
+	assert(Equal(oled(green, 0, 0), neutral));
+	const auto soft = oled(green, 0, 60);
+	const auto bright = oled(green, 60, 60);
+	assert(soft.g > soft.r && soft.g > soft.b);
+	const auto darkerForeground = std::array{
+		ChatHighlightText{ white }, ChatHighlightText{ { 230, 230, 230 } },
+		ChatHighlightText{ { 200, 220, 205 } },
+	};
+	const auto userTint = ChatHighlight(neutral, 255, quiet, hover,
+		darkerForeground, Rgb{ 56, 171, 102 }, 0, 60);
+	assert(userTint.g > userTint.r && userTint.g > userTint.b);
+	assert(bright.g > bright.r && bright.g > bright.b);
+	assert(Luminance(bright) > Luminance(soft));
+	assert(Luminance(oled(green, -100, 60)) > Luminance(hover));
+
+	struct Palette {
+		Rgb active;
+		Rgb idle;
+		Rgb hover;
+		std::array<ChatHighlightText, 2> fg;
+	};
+	const auto palettes = std::array{
+		Palette{ neutral, quiet, hover, text },
+		Palette{ { 43, 82, 120 }, { 23, 33, 43 }, { 32, 43, 54 },
+			{ ChatHighlightText{ white }, ChatHighlightText{ { 169, 202, 240 } } } },
+		Palette{ { 65, 159, 217 }, white, { 241, 241, 241 },
+			{ ChatHighlightText{ white }, ChatHighlightText{ { 198, 225, 247 } } } },
+		Palette{ { 213, 233, 223 }, white, { 246, 246, 246 },
+			{ ChatHighlightText{ black }, ChatHighlightText{ { 25, 50, 37 }, 210, 4.5 } } },
+	};
+	auto cases = 0;
+	for (const auto &p : palettes) {
+		for (const auto alpha : { 0, 64, 128, 192, 255 }) {
+			const auto base = Mix(p.idle, p.active, alpha);
+			for (const auto tint : { white, black, green, Rgb{ 255, 0, 255 },
+					Rgb{ 255, 70, 0 }, Rgb{ 112, 137, 180 } }) {
+				for (const auto strength : { 0, 25, 60, 100 }) {
+					auto previous = -1.;
+					for (auto brightness = -100; brightness <= 100; brightness += 5) {
+						const auto result = ChatHighlight(
+							p.active, alpha, p.idle, p.hover, p.fg,
+							tint, brightness, strength);
+						assert(Valid(result));
+						const auto visible = Mix(p.idle, result, alpha);
+						const auto luma = Luminance(visible);
+						assert(luma + 1.e-9 >= previous);
+						previous = luma;
+						for (const auto &fg : p.fg) {
+							const auto baseline = Contrast(
+								base, Mix(base, fg.color, fg.opacity));
+							const auto actual = Contrast(
+								visible, Mix(visible, fg.color, fg.opacity));
+							assert(actual + 1.e-9 >= std::min(baseline, fg.contrast));
+						}
+						for (const auto neighbor : { p.idle, p.hover }) {
+							const auto delta = Luminance(base) - Luminance(neighbor);
+							if (std::abs(delta) >= 0.001) {
+								const auto now = luma - Luminance(neighbor);
+								assert((delta > 0) == (now > 0));
+								assert(std::abs(now) + 1.e-9 >= std::min(std::abs(delta) * 0.82, 0.012));
+							}
+						}
+						++cases;
+					}
+				}
+			}
+		}
+	}
+	std::printf("Chat highlight: %d contrast and slider cases passed.\n", cases);
+}
+
 void TestWallpaper() {
 	const auto accent = Rgb{ 15, 175, 140 };
 	assert(Wallpaper(accent, 0, 0).alpha == 0);
@@ -123,6 +208,7 @@ int main() {
 	TestCaptions();
 	TestTints();
 	TestBubbles();
+	TestChatHighlight();
 	TestWallpaper();
 	std::puts("Theme colours: captions, Monet, bubbles and wallpaper passed.");
 }

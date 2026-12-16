@@ -653,7 +653,7 @@ void Row::PaintCornerBadgeFrame(
 				peer,
 				view,
 				size,
-				(context.active ? st::dialogsBgActive : st::dialogsBg)->c);
+				(context.active ? Ui::ActiveRowBackground() : st::dialogsBg)->c);
 		}
 		q.setOpacity(p);
 		const auto point = CornerBadgeTTLRect(size).topLeft();
@@ -817,8 +817,12 @@ void Row::paintUserpic(
 	const auto paletteVersion = (paletteVersionReal & ((1 << 17) - 1));
 	const auto active = context.active ? 1 : 0;
 	const auto activeChanged = (_cornerBadgeUserpic->active != active);
+	const auto activeTTLBackground = (active && peer && peer->messagesTTL())
+		? Ui::ActiveRowBackground()->c.rgba()
+		: QRgb(0);
 	const auto keyChanged = (_cornerBadgeUserpic->key != key)
-		|| (_cornerBadgeUserpic->paletteVersion != paletteVersion);
+		|| (_cornerBadgeUserpic->paletteVersion != paletteVersion)
+		|| (_cornerBadgeUserpic->activeTTLBackground != activeTTLBackground);
 	if (keyChanged || activeChanged) {
 		_cornerBadgeUserpic->cacheTTL = QImage();
 		_cornerBadgeUserpic->cacheHidden = QImage();
@@ -848,6 +852,7 @@ void Row::paintUserpic(
 		|| videoUserpic) {
 		_cornerBadgeUserpic->key = key;
 		_cornerBadgeUserpic->paletteVersion = paletteVersion;
+		_cornerBadgeUserpic->activeTTLBackground = activeTTLBackground;
 		_cornerBadgeUserpic->active = active;
 		_cornerBadgeUserpic->hidden = hidden ? 1 : 0;
 		_cornerBadgeUserpic->storiesCount = storiesCount;
@@ -882,7 +887,7 @@ void Row::paintUserpic(
 	}
 	const auto actionPainter = history->sendActionPainter();
 	const auto bg = context.active
-		? st::dialogsBgActive
+		? Ui::ActiveRowBackground()
 		: st::dialogsBg;
 	const auto size = st::dialogsCallBadgeSize;
 	const auto stroke = st::dialogsOnlineBadgeStroke;

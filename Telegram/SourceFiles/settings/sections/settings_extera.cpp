@@ -5,6 +5,7 @@
 #include "window/themes/window_theme.h"
 #include "window/section_widget.h"
 #include "ui/chat/chat_theme.h"
+#include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_theme_colors.h"
 #include "ayu/ui/settings/settings_appearance.h"
 #include <QtGui/QPainterPath>
@@ -655,7 +656,8 @@ void AddSlider(
 				});
 
 			if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
-					|| key.startsWith(u"wallpaper_"_q)) {
+					|| key.startsWith(u"wallpaper_"_q)
+					|| key.startsWith(u"chat_highlight_"_q)) {
 				// Reset and import should update both thumb and label in place.
 				Config().intChanges(key) | rpl::skip(1) | rpl::on_next([=](int value) {
 					const auto i = closest(value);
@@ -1646,13 +1648,59 @@ enum class SampleKind {
 	Monet,
 	Bubbles,
 	Wallpaper,
+	ChatHighlight,
 };
 
 [[nodiscard]] int SampleHeight(SampleKind kind) {
 	const auto line = st::normalFont->height + style::ConvertScale(12);
 	return (kind == SampleKind::Wallpaper)
 		? style::ConvertScale(132)
-		: (kind == SampleKind::Monet ? 3 : 2) * line + style::ConvertScale(24);
+		: ((kind == SampleKind::Monet || kind == SampleKind::ChatHighlight)
+			? 3 : 2) * line + style::ConvertScale(24);
+}
+
+void PaintChatHighlightSample(QPainter &p, QRect frame, QColor draft) {
+	struct Row {
+		QColor bg;
+		QColor fg;
+		QString label;
+	};
+	const auto tiles = Extera::Bool(u"md3_chat_list"_q);
+	const auto raisedTiles = tiles && Extera::Bool(u"md3_tile_background"_q);
+	const auto idle = st::dialogsBg->c;
+	const auto rows = std::array{
+		Row{ raisedTiles ? anim::color(idle, st::windowFg->c, 0.03) : idle,
+			st::dialogsNameFg->c,
+			Extera::Text(u"Обычный чат"_q, u"Chat"_q) },
+		Row{ st::dialogsBgOver->c, st::dialogsNameFgOver->c,
+			Extera::Text(u"Под курсором"_q, u"Hovered chat"_q) },
+		Row{ draft.isValid()
+				? Dialogs::Ui::PreviewActiveRowBackground(draft)
+				: Dialogs::Ui::ActiveRowBackground()->c,
+			st::dialogsNameFgActive->c,
+			Extera::Text(u"Открытый чат"_q, u"Open chat"_q) },
+	};
+	p.fillRect(frame, idle);
+	const auto pad = style::ConvertScale(8);
+	const auto gap = style::ConvertScale(tiles ? 3 : 1);
+	const auto height = (frame.height() - 2 * pad - 2 * gap) / 3;
+	const auto radius = tiles ? style::ConvertScale(5) : 0;
+	p.setFont(st::normalFont);
+	for (const auto &row : rows) {
+		const auto rect = QRect(frame.x() + pad, frame.y() + pad,
+			frame.width() - 2 * pad, height);
+		frame.translate(0, height + gap);
+		if (rect.width() <= 2 * pad || rect.isEmpty()) {
+			continue;
+		}
+		p.setPen(Qt::NoPen);
+		p.setBrush(row.bg);
+		p.drawRoundedRect(rect, radius, radius);
+		p.setPen(row.fg);
+		const auto caption = rect.adjusted(pad, 0, -pad, 0);
+		p.drawText(caption, Qt::AlignVCenter | Qt::AlignLeading,
+			st::normalFont->elided(row.label, caption.width()));
+	}
 }
 
 void BindThemeSample(
@@ -1669,17 +1717,25 @@ void BindThemeSample(
 		}, raw->lifetime());
 	}
 	const auto monet = (kind == SampleKind::Monet);
+	const auto chatHighlight = (kind == SampleKind::ChatHighlight);
 	// Never resize the active chat's wallpaper cache for a small preview.
-	const auto theme = monet ? std::shared_ptr<Ui::ChatTheme>()
+	const auto theme = (monet || chatHighlight) ? std::shared_ptr<Ui::ChatTheme>()
 		: std::shared_ptr<Ui::ChatTheme>(Window::Theme::DefaultChatThemeOn(raw->lifetime()));
 	if (theme) {
 		theme->repaintBackgroundRequests() | rpl::on_next([=] {
 			raw->update();
 		}, raw->lifetime());
 	}
+	if (chatHighlight) {
+		style::PaletteChanged() | rpl::on_next([=] {
+			raw->update();
+		}, raw->lifetime());
+	}
 	Config().changes() | rpl::on_next([=](const QString &changed) {
 		if (changed.startsWith(u"monet_"_q) || changed.startsWith(u"bubble_"_q)
-				|| changed.startsWith(u"wallpaper_"_q)) {
+				|| changed.startsWith(u"wallpaper_"_q)
+				|| changed.startsWith(u"chat_highlight_"_q)
+				|| (chatHighlight && changed.startsWith(u"md3_"_q))) {
 			raw->update();
 		}
 	}, raw->lifetime());
@@ -1688,16 +1744,20 @@ void BindThemeSample(
 		if (frame.isEmpty()) {
 			return;
 		}
-		const auto palette = CurrentMonet(monet ? *draft : QColor());
-		const auto tone = [&](const char *name, const style::color &fallback) {
-			return monet ? SampleColor(palette, QByteArray(name), fallback->c) : fallback->c;
-		};
 		auto p = QPainter(raw);
 		auto hq = PainterHighQualityEnabler(p);
 		auto clip = QPainterPath();
 		const auto radius = st::exteraCardRadius;
 		clip.addRoundedRect(QRectF(frame), radius, radius);
 		p.setClipPath(clip);
+		if (chatHighlight) {
+			PaintChatHighlightSample(p, frame, *draft);
+			return;
+		}
+		const auto palette = CurrentMonet(monet ? *draft : QColor());
+		const auto tone = [&](const char *name, const style::color &fallback) {
+			return monet ? SampleColor(palette, QByteArray(name), fallback->c) : fallback->c;
+		};
 		p.fillRect(frame, tone("windowBg", st::windowBg));
 		if (theme) {
 			Window::SectionWidget::PaintBackground(p, theme.get(), frame.size(), frame, true);
@@ -1765,6 +1825,7 @@ void AddThemeSample(SectionBuilder &builder, SampleKind kind) {
 void AddColorEditor(SectionBuilder &builder, const QString &key, const QString &title) {
 	const auto controller = builder.controller();
 	const auto seed = (key == u"monet_seed"_q);
+	const auto highlight = (key == u"chat_highlight_tint"_q);
 	builder.addButton({
 		.id = u"extera/"_q + key,
 		.title = rpl::single(title),
@@ -1777,12 +1838,20 @@ void AddColorEditor(SectionBuilder &builder, const QString &key, const QString &
 		.onClick = [=] {
 			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 				const auto out = (key == u"bubble_out_color"_q);
-				const auto fallback = (out ? st::msgOutBg : st::msgInBg)->c;
-				const auto chosen = seed ? MonetSeed() : Config().bubble(out).color;
+				const auto fallback = highlight
+					? st::dialogsBgActive->c
+					: (out ? st::msgOutBg : st::msgInBg)->c;
+				const auto chosen = seed
+					? MonetSeed()
+					: highlight
+					? Config().chatHighlight().tint
+					: Config().bubble(out).color;
 				const auto initial = chosen.isValid() ? chosen : fallback;
 				const auto editor = box->addRow(object_ptr<ColorEditor>(
 					box, ColorEditor::Mode::HSL, initial));
-				const auto kind = seed ? SampleKind::Monet : SampleKind::Bubbles;
+				const auto kind = seed
+					? SampleKind::Monet
+					: highlight ? SampleKind::ChatHighlight : SampleKind::Bubbles;
 				const auto sample = box->addRow(object_ptr<Ui::FixedHeightWidget>(
 					box, SampleHeight(kind)), st::exteraPreviewPadding);
 				BindThemeSample(sample, kind, key, editor);
@@ -1864,8 +1933,45 @@ void BuildMonet(SectionBuilder &builder) {
 	});
 }
 
+void BuildChatHighlight(SectionBuilder &builder) {
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"extera/chat_highlight"_q,
+		.title = rpl::single(Extera::Text(
+			u"Подсветка открытого чата"_q, u"Open chat highlight"_q)),
+		.keywords = { u"выделение"_q, u"список чатов"_q, u"selected chat"_q, u"active row"_q },
+		.icon = { &st::menuIconPalette },
+	});
+	builder.card([&] {
+		AddThemeSample(builder, SampleKind::ChatHighlight);
+		AddColorEditor(builder, u"chat_highlight_tint"_q,
+			Extera::Text(u"Оттенок выделения"_q, u"Highlight tint"_q));
+		AddSlider(builder, u"chat_highlight_brightness"_q, [] {
+			return rpl::single(Extera::Text(u"Яркость выделения"_q, u"Highlight brightness"_q));
+		}, { -100, -90, -80, -70, -60, -50, -40, -30, -20, -10, 0,
+			  10, 20, 30, 40, 50, 60, 70, 80, 90, 100 }, {}, [](int v) {
+			return !v
+				? Extera::Text(u"По теме"_q, u"By theme"_q)
+				: (v > 0 ? u"+"_q : u"−"_q) + QString::number(std::abs(v)) + u"%"_q;
+		});
+		AddSlider(builder, u"chat_highlight_strength"_q, [] {
+			return rpl::single(Extera::Text(u"Сила оттенка"_q, u"Tint strength"_q));
+		}, { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 }, {}, [](int v) {
+			return QString::number(v) + u"%"_q;
+		});
+		AddThemeReset(builder, u"chat_highlight_reset"_q,
+			Extera::Text(u"Сбросить подсветку чата"_q, u"Reset chat highlight"_q),
+			{ u"chat_highlight_tint"_q, u"chat_highlight_brightness"_q,
+			  u"chat_highlight_strength"_q });
+	});
+	AddAbout(builder, rpl::single(Extera::Text(
+		u"Только фон открытого чата в списке. Диапазон яркости зависит от темы, чтобы текст оставался читаемым."_q,
+		u"Only the open chat's row is changed. Brightness stays within the theme's readable range."_q)));
+}
+
 void BuildThemeEditor(SectionBuilder &builder) {
 	BuildMonet(builder);
+	BuildChatHighlight(builder);
 	builder.addSkip();
 	builder.addSubsectionTitle(rpl::single(Extera::Text(
 		u"Фон сообщений"_q, u"Message backgrounds"_q)));

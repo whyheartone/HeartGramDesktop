@@ -55,6 +55,9 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"wallpaper_dim"_q, 0 },
 		{ u"wallpaper_tint"_q, 0 },
 		{ u"wallpaper_blur"_q, false },
+		{ u"chat_highlight_tint"_q, QString() },
+		{ u"chat_highlight_brightness"_q, 0 },
+		{ u"chat_highlight_strength"_q, 60 },
 		{ u"streamer_name"_q, true },
 		{ u"streamer_avatar"_q, true },
 		{ u"streamer_profile"_q, true },
@@ -257,6 +260,7 @@ void Config::setWorkingDir(const QString &path) {
 	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
 	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
 	refreshAppearance();
+	refreshChatHighlight();
 	AyuUiSettings::setNoButtonBacking(boolValue(u"md3_no_backing"_q));
 	AyuUiSettings::setMaterialMenus(boolValue(u"md3_menus"_q));
 	AyuUiSettings::setMaterialDialogs(boolValue(u"md3_dialogs"_q));
@@ -287,6 +291,15 @@ void Config::refreshAppearance() {
 	AyuUiSettings::setMenuStagger(boolValue(u"md3_menu_stagger"_q)
 		&& !boolValue(u"weak_device_mode"_q)
 		&& !boolValue(u"am_reduce_motion"_q));
+}
+
+void Config::refreshChatHighlight() {
+	const auto hex = stringValue(u"chat_highlight_tint"_q);
+	_chatHighlight = {
+		.tint = (hex.size() == 7 && hex.startsWith(u'#')) ? QColor(hex) : QColor(),
+		.brightness = std::clamp(intValue(u"chat_highlight_brightness"_q), -100, 100),
+		.strength = std::clamp(intValue(u"chat_highlight_strength"_q), 0, 100),
+	};
 }
 
 QString Config::path() const {
@@ -357,6 +370,10 @@ void Config::set(const QString &key, QJsonValue value) {
 		if (!_appearanceTimer.isActive()) {
 			_appearanceTimer.callOnce(16);
 		}
+	} else if (key.startsWith(u"chat_highlight_"_q)) {
+		// Chat lists repaint their visible region from the change stream.
+		// Don't invalidate the whole window and its chat background.
+		refreshChatHighlight();
 	} else if (key.startsWith(u"md3_"_q)) {
 		RepaintAll();
 	}
@@ -433,7 +450,8 @@ QByteArray Config::exportJson() const {
 	for (auto i = defaults.constBegin(); i != defaults.constEnd(); ++i) {
 		const auto key = i.key();
 		if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
-				|| key.startsWith(u"wallpaper_"_q) || key.startsWith(u"md3_menu"_q)) {
+				|| key.startsWith(u"wallpaper_"_q) || key.startsWith(u"md3_menu"_q)
+				|| key.startsWith(u"chat_highlight_"_q)) {
 			portable.insert(key, value(key));
 		}
 	}

@@ -61,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_search_tags.h"
 #include "dialogs/dialogs_three_state_icon.h"
 #include "dialogs/dialogs_widget.h"
+#include "extera/extera_config.h"
 #include "history/view/media/history_view_save_document_action.h"
 #include "history/view/history_view_context_menu.h"
 #include "history/view/history_view_subsection_tabs.h"
@@ -343,6 +344,16 @@ InnerWidget::InnerWidget(
 	setAccessibleName(tr::lng_recent_chats(tr::now));
 
 	_communityViewable.setRepaint([=] { update(); });
+
+	Extera::Config::Instance().changes(
+	) | rpl::filter([](const QString &key) {
+		return key.startsWith(u"chat_highlight_"_q);
+	}) | rpl::on_next([=] {
+		// Native update coalesces rapid slider changes and clips large lists.
+		if (isVisible() && _visibleBottom > _visibleTop) {
+			update(0, _visibleTop, width(), _visibleBottom - _visibleTop);
+		}
+	}, lifetime());
 
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -2169,7 +2180,7 @@ void InnerWidget::paintPeerSearchResult(
 	p.fillRect(
 		fullRect,
 		(context.active
-			? st::dialogsBgActive
+			? Ui::ActiveRowBackground()
 			: context.selected
 			? st::dialogsBgOver
 			: currentBg()));

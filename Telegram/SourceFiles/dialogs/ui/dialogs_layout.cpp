@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_config.h"
 #include "extera/extera_streamer.h"
+#include "extera/extera_theme_colors.h"
 
 #include "base/options.h"
 #include "core/ui_integration.h"
@@ -63,6 +64,46 @@ namespace Dialogs::Ui {
 const char kOptionDialogsMuteIcon[] = "dialogs-mute-icon";
 
 namespace {
+
+[[nodiscard]] QColor HighlightColor(
+		const Extera::ChatHighlightAppearance &settings) {
+	const auto base = st::dialogsBgActive->c;
+	if (!settings.isCustomized()) {
+		return base;
+	}
+	using namespace Extera::ThemeColors;
+	const auto rgb = [](QColor c) -> Rgb {
+		return { c.red(), c.green(), c.blue() };
+	};
+	const auto text = [&](const style::color &color, double ratio) {
+		return ChatHighlightText{ rgb(color->c), color->c.alpha(), ratio };
+	};
+	const auto fg = std::array{
+		text(st::dialogsNameFgActive, 4.5),
+		text(st::dialogsTextFgActive, 4.5),
+		text(st::dialogsTextFgServiceActive, 4.5),
+		text(st::dialogsDateFgActive, 4.5),
+		text(st::dialogsDraftFgActive, 4.5),
+	};
+	const auto color = ChatHighlight(
+		rgb(base),
+		base.alpha(),
+		rgb(st::dialogsBg->c),
+		rgb(st::dialogsBgOver->c),
+		fg,
+		settings.tint.isValid() ? std::optional(rgb(settings.tint)) : std::nullopt,
+		settings.brightness,
+		settings.strength);
+	return QColor(color.r, color.g, color.b, base.alpha());
+}
+
+[[nodiscard]] QBrush RowBackground(const PaintContext &context) {
+	return context.active
+		? ActiveRowBackground()->b
+		: context.selected
+		? st::dialogsBgOver->b
+		: *context.currentBg;
+}
 
 base::options::toggle DialogsMuteIcon({
 	.id = kOptionDialogsMuteIcon,
@@ -461,11 +502,7 @@ void PaintStreamerOverlay(
 		const PaintContext &context,
 		bool avatar,
 		bool name) {
-	const auto bg = context.active
-		? st::dialogsBgActive
-		: context.selected
-		? st::dialogsBgOver
-		: context.currentBg;
+	const auto bg = RowBackground(context);
 	const auto st = context.st;
 	auto hq = PainterHighQualityEnabler(p);
 	if (avatar) {
@@ -505,13 +542,9 @@ void PaintStreamerRow(
 		QPainter &p,
 		int height,
 		const PaintContext &context) {
-	p.fillRect(
-		QRect(0, 0, context.width, height),
-		context.active
-			? st::dialogsBgActive
-			: context.selected
-			? st::dialogsBgOver
-			: context.currentBg);
+	if (!context.tilePath) {
+		p.fillRect(QRect(0, 0, context.width, height), RowBackground(context));
+	}
 	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
@@ -602,7 +635,7 @@ public:
 		_shift = style::ConvertScale(kTileContentShift);
 		const auto geometry = QRect(0, 0, outer.width, height);
 		const auto bg = outer.active
-			? st::dialogsBgActive->c
+			? ActiveRowBackground()->c
 			: outer.selected
 			? st::dialogsBgOver->c
 			: TileColor(outer);
@@ -669,11 +702,6 @@ void PaintRow(
 		&& itemIsEmpty
 		&& itemIsFiltered;
 
-	auto bg = context.active
-		? st::dialogsBgActive
-		: context.selected
-		? st::dialogsBgOver
-		: context.currentBg;
 	auto swipeTranslation = 0.;
 	auto swipeMirrored = false;
 	if (history
@@ -689,7 +717,7 @@ void PaintRow(
 		p.translate(swipeMirrored ? swipeTranslation : -swipeTranslation, 0);
 	}
 	if (!context.tilePath) {
-		p.fillRect(geometry, bg);
+		p.fillRect(geometry, RowBackground(context));
 	}
 	if (!(flags & Flag::TopicJumpRipple)) {
 		auto ripple = context.active
@@ -1325,6 +1353,39 @@ void PaintRow(
 }
 
 } // namespace
+
+const style::color &ActiveRowBackground() {
+	const auto &settings = Extera::Config::Instance().chatHighlight();
+	if (!settings.isCustomized()) {
+		return st::dialogsBgActive;
+	}
+	// Only the active paint path reaches this memoized computation. Scrolling
+	// thousands of plain/hovered rows doesn't load settings or recolour them.
+	struct Cache {
+		std::optional<style::owned_color> fill;
+		Extera::ChatHighlightAppearance settings;
+		decltype(style::PaletteVersion()) paletteVersion = 0;
+	};
+	static auto cache = Cache();
+	const auto version = style::PaletteVersion();
+	if (!cache.fill || cache.settings != settings || cache.paletteVersion != version) {
+		const auto fill = HighlightColor(settings);
+		if (cache.fill) {
+			cache.fill->update(fill);
+		} else {
+			cache.fill.emplace(fill);
+		}
+		cache.settings = settings;
+		cache.paletteVersion = version;
+	}
+	return cache.fill->color();
+}
+
+QColor PreviewActiveRowBackground(QColor tint) {
+	auto settings = Extera::Config::Instance().chatHighlight();
+	settings.tint = tint;
+	return HighlightColor(settings);
+}
 
 const style::icon *ChatTypeIcon(not_null<PeerData*> peer) {
 	return ChatTypeIcon(peer, {

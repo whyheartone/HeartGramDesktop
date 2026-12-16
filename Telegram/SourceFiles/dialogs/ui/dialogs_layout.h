@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/ui/dialogs_quick_action_context.h"
 #include "ui/cached_round_corners.h"
 
+class QColor;
 class QPainter;
 
 namespace style {
@@ -88,6 +89,9 @@ struct PaintContext {
 };
 
 extern const char kOptionDialogsMuteIcon[];
+
+[[nodiscard]] const style::color &ActiveRowBackground();
+[[nodiscard]] QColor PreviewActiveRowBackground(QColor tint);
 
 [[nodiscard]] const style::icon *ChatTypeIcon(
 	not_null<PeerData*> peer,

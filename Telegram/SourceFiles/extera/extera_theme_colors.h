@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cmath>
 #include <optional>
 #include <string_view>
@@ -165,6 +167,127 @@ struct Monet {
 		(color.g * factor + 50) / 100,
 		(color.b * factor + 50) / 100,
 	}, foreground);
+}
+
+// Blend RGB bytes using the same rounding as the sample and the chat list.
+[[nodiscard]] inline Rgb Mix(Rgb from, Rgb to, int amount) {
+	const auto c = [&](int a, int b) {
+		return (a * (255 - amount) + b * amount + 127) / 255;
+	};
+	return { c(from.r, to.r), c(from.g, to.g), c(from.b, to.b) };
+}
+
+template <typename Predicate>
+[[nodiscard]] inline Rgb LimitMix(Rgb from, Rgb to, Predicate accepts) {
+	if (accepts(to)) {
+		return to;
+	}
+	auto lo = 0;
+	auto hi = 255;
+	while (hi - lo > 1) {
+		const auto at = (lo + hi) / 2;
+		if (accepts(Mix(from, to, at))) {
+			lo = at;
+		} else {
+			hi = at;
+		}
+	}
+	return Mix(from, to, lo);
+}
+
+[[nodiscard]] inline Rgb MatchLuminance(Rgb color, double target) {
+	const auto light = Luminance(color) <= target;
+	return LimitMix(color, light ? Rgb{ 255, 255, 255 } : Rgb{}, [&](Rgb c) {
+		const auto value = Luminance(c);
+		return light ? value <= target : value >= target;
+	});
+}
+
+struct ChatHighlightText {
+	Rgb color;
+	int opacity = 255;
+	double contrast = 4.5;
+};
+
+// Tint bends the hue without moving the base luminance. Brightness controls
+// the range up to the nearest safe endpoints, rather than clipping half of
+// the slider. The theme keeps its own alpha, text and distinction from hover.
+template <std::size_t Size>
+[[nodiscard]] inline Rgb ChatHighlight(
+		Rgb theme,
+		int opacity,
+		Rgb idle,
+		Rgb hover,
+		const std::array<ChatHighlightText, Size> &text,
+		std::optional<Rgb> tint,
+		int brightness,
+		int strength) {
+	brightness = std::clamp(brightness, -100, 100);
+	strength = std::clamp(strength, 0, 100);
+	if (!brightness && (!strength || !tint)) {
+		return theme;
+	}
+	const auto display = [&](Rgb value) {
+		return Mix(idle, value, opacity);
+	};
+	const auto base = display(theme);
+	const auto baseLuma = Luminance(base);
+	const auto idleLuma = Luminance(idle);
+	const auto hoverLuma = Luminance(hover);
+	const auto textLuma = [](Rgb fill, const ChatHighlightText &entry) {
+		return Luminance(Mix(fill, entry.color, entry.opacity));
+	};
+	const auto contrast = [](double a, double b) {
+		return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+	};
+	auto textContrast = std::array<double, Size>();
+	auto lighter = std::array<bool, Size>();
+	for (auto i = std::size_t(0); i != Size; ++i) {
+		const auto luma = textLuma(base, text[i]);
+		lighter[i] = luma >= baseLuma;
+		textContrast[i] = std::min(text[i].contrast, contrast(luma, baseLuma));
+	}
+	const auto distinct = [baseLuma](double value, double neighbor) {
+		const auto distinct = baseLuma - neighbor;
+		if (std::abs(distinct) < 0.001) {
+			return true;
+		}
+		// Keep most of a deliberately subtle theme's existing separation,
+		// but leave room for sRGB rounding when tinting near-black greys.
+		const auto distance = std::min(std::abs(distinct) * 0.82, 0.012);
+		return ((distinct > 0) ? (value - neighbor) : (neighbor - value))
+			+ 1.e-9 >= distance;
+	};
+	const auto accepts = [&](Rgb value) {
+		const auto fill = display(value);
+		const auto luma = Luminance(fill);
+		if (!distinct(luma, idleLuma) || !distinct(luma, hoverLuma)) {
+			return false;
+		}
+		for (auto i = std::size_t(0); i != Size; ++i) {
+			const auto fg = textLuma(fill, text[i]);
+			if ((fg >= luma) != lighter[i]
+				|| contrast(fg, luma) + 1.e-9 < textContrast[i]) {
+				return false;
+			}
+		}
+		return true;
+	};
+	const auto toned = (!tint || !strength)
+		? theme
+		: LimitMix(theme, Mix(theme,
+			MatchLuminance(*tint, Luminance(theme)),
+			(255 * strength + 50) / 100), accepts);
+	if (!brightness) {
+		return toned;
+	}
+	const auto endpoint = LimitMix(
+		toned,
+		(brightness > 0) ? Rgb{ 255, 255, 255 } : Rgb{},
+		accepts);
+	const auto tuned = Mix(toned, endpoint, (255 * std::abs(brightness) + 50) / 100);
+	// Channel rounding on a custom semi-transparent theme can cross a limit.
+	return LimitMix(toned, tuned, accepts);
 }
 
 struct Overlay {

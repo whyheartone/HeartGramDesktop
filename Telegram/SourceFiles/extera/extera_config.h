@@ -13,6 +13,17 @@ struct BubbleAppearance {
 	int dim = 0;
 };
 
+struct ChatHighlightAppearance {
+	QColor tint; // Invalid = the theme's own hue.
+	int brightness = 0;
+	int strength = 60;
+
+	[[nodiscard]] bool isCustomized() const {
+		return brightness || (strength && tint.isValid());
+	}
+	bool operator==(const ChatHighlightAppearance &) const = default;
+};
+
 class Config final {
 public:
 	[[nodiscard]] static Config &Instance();
@@ -25,6 +36,9 @@ public:
 	[[nodiscard]] bool bubbleOtherThemes() const { return _bubbleOtherThemes; }
 	[[nodiscard]] int wallpaperDim() const { return _wallpaperDim; }
 	[[nodiscard]] int wallpaperTint() const { return _wallpaperTint; }
+	[[nodiscard]] const ChatHighlightAppearance &chatHighlight() const {
+		return _chatHighlight;
+	}
 
 	[[nodiscard]] bool boolValue(const QString &key) const;
 	[[nodiscard]] int intValue(const QString &key) const;
@@ -53,6 +67,7 @@ private:
 	void set(const QString &key, QJsonValue value);
 	void load();
 	void refreshAppearance();
+	void refreshChatHighlight();
 	[[nodiscard]] QString path() const;
 
 	QString _path;
@@ -62,6 +77,7 @@ private:
 	base::Timer _appearanceTimer;
 	BubbleAppearance _incoming;
 	BubbleAppearance _outgoing;
+	ChatHighlightAppearance _chatHighlight;
 	bool _bubbleOtherThemes = false;
 	int _wallpaperDim = 0;
 	int _wallpaperTint = 0;
