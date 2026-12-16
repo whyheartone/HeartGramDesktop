@@ -31,7 +31,28 @@ concurrency:
 
 jobs:
 
+  check-tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tagged: ${{ steps.check.outputs.tagged }}
+    steps:
+      - name: Check for a release tag on this commit
+        id: check
+        shell: bash
+        run: |
+          # Include peeled annotated tags as well as lightweight tags.
+          tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v*')
+          if awk -v sha="$GITHUB_SHA" '$1 == sha { found=1 } END { exit !found }' <<< "$tags"; then
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping the main build because a release tag points to $GITHUB_SHA."
+          fi
+
   windows:
+    needs: check-tag
+    if: >-
+      !cancelled() && (needs.check-tag.result == 'skipped' ||
+      (needs.check-tag.result == 'success' && needs.check-tag.outputs.tagged != 'true'))
     name: Windows x64
     runs-on: windows-latest
 
@@ -436,7 +457,8 @@ jobs:
 
   release:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && needs.windows.result == 'success' && startsWith(github.ref, 'refs/tags/v')
     needs: [windows]
     runs-on: ubuntu-latest
     permissions:
