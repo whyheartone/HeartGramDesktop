@@ -39,7 +39,7 @@
 #include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
-#include "window/main_window.h"
+#include "mainwindow.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
