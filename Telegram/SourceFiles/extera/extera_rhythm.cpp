@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <complex>
 #include <deque>
+#include <mutex>
 #include <vector>
 
 namespace Extera::Rhythm {
@@ -83,6 +84,19 @@ public:
 			}
 			_reverse[i] = r;
 		}
+		for (auto size = 1; size < kWindow; size *= 2) {
+			const auto angle = -M_PI / size;
+			const auto wr = float(std::cos(angle));
+			const auto wi = float(std::sin(angle));
+			auto cr = 1.f;
+			auto ci = 0.f;
+			for (auto k = 0; k != size; ++k) {
+				_twiddles[size + k] = { cr, ci };
+				const auto nr = cr * wr - ci * wi;
+				ci = ci * wr + cr * wi;
+				cr = nr;
+			}
+		}
 	}
 
 	void forward(const float *samples) {
@@ -91,12 +105,8 @@ public:
 			_imag[i] = 0.f;
 		}
 		for (auto size = 1; size < kWindow; size *= 2) {
-			const auto angle = -M_PI / size;
-			const auto wr = float(std::cos(angle));
-			const auto wi = float(std::sin(angle));
-			auto cr = 1.f;
-			auto ci = 0.f;
 			for (auto k = 0; k != size; ++k) {
+				const auto [cr, ci] = _twiddles[size + k];
 				for (auto i = k; i < kWindow; i += size * 2) {
 					const auto j = i + size;
 					const auto tr = cr * _real[j] - ci * _imag[j];
@@ -106,9 +116,6 @@ public:
 					_real[i] += tr;
 					_imag[i] += ti;
 				}
-				const auto nr = cr * wr - ci * wi;
-				ci = ci * wr + cr * wi;
-				cr = nr;
 			}
 		}
 		for (auto i = 0; i != int(_spectrum.size()); ++i) {
@@ -121,6 +128,7 @@ public:
 	}
 
 private:
+	std::array<std::array<float, 2>, kWindow> _twiddles = {};
 	std::vector<int> _reverse;
 	std::vector<float> _real;
 	std::vector<float> _imag;
@@ -1028,7 +1036,11 @@ void Feed(
 
 bool Read(crl::time positionMs, State &state) {
 	auto &shared = Instance();
-	QMutexLocker lock(&shared.mutex);
+	// The audio loader can be analysing a full second of PCM. Read its queued beats next frame.
+	auto lock = std::unique_lock(shared.mutex, std::try_to_lock);
+	if (!lock.owns_lock()) {
+		return false;
+	}
 	const auto target = positionMs * 1000LL + 40000;
 	auto any = false;
 	while (!shared.frames.empty() && shared.frames.front().timeUs <= target) {

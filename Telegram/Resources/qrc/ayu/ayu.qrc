@@ -46,6 +46,7 @@
         <file alias="art/extera/analysis/shield.svg">../../art/extera/analysis/shield.svg</file>
         <file alias="art/extera/analysis/timer.svg">../../art/extera/analysis/timer.svg</file>
         <file alias="art/extera/analysis/warning.svg">../../art/extera/analysis/warning.svg</file>
+        <file alias="art/extera/player/backdrop.frag">../../../shaders/player_backdrop.frag</file>
         <file alias="art/extera/player/arrow_more.png">../../art/extera/player/arrow_more.png</file>
         <file alias="art/extera/player/formatting_quote.svg">../../art/extera/player/formatting_quote.svg</file>
         <file alias="art/extera/player/ic_ab_other.png">../../art/extera/player/ic_ab_other.png</file>

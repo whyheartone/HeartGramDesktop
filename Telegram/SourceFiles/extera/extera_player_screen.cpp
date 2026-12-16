@@ -34,9 +34,12 @@
 #include "logs.h"
 #include "ui/gl/gl_shader.h"
 #include "ui/gl/gl_surface.h"
+#include "ui/rhi/rhi_renderer.h"
+#include "ui/rhi/rhi_shader.h"
 #include "ui/effects/animation_value.h"
 #include "ui/rp_widget.h"
 #include "ui/text/format_values.h"
+#include "ui/ui_frame_requester.h"
 #include "ui/ui_utility.h"
 #include "lottie/lottie_icon.h"
 #include "data/data_document_media.h"
@@ -47,10 +50,12 @@
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QFile>
 #include <QtCore/QPointer>
 #include <QtGui/QOpenGLFunctions>
-#include <QtGui/QVector2D>
-#include <QtGui/QVector3D>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtGui/QVector4D>
 #include <QOpenGLBuffer>
 #include <QOpenGLShaderProgram>
@@ -61,8 +66,19 @@
 #include <QtGui/QLinearGradient>
 #include <QtGui/QTextLayout>
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
+#include <rhi/qrhi.h>
+#endif
+
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
+
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstring>
+#include <utility>
 
 namespace Extera {
 namespace {
@@ -161,14 +177,24 @@ void AddSmoothStops(QGradient &gradient, QColor color, float64 alpha) {
 	}
 }
 
-// White masks of the exteraGram icons, tinted when drawn.
-[[nodiscard]] const QImage &IconMask(const QString &name, int size) {
-	static auto cache = QHash<QString, QImage>();
-	const auto key = name + '/' + QString::number(size);
-	if (const auto i = cache.constFind(key); i != cache.constEnd()) {
+// Keep only the most recent tint per source, not a variant for every
+// animation frame. Render the mask and its tint in physical pixels.
+struct PlayerIcon {
+	QImage mask;
+	QImage tinted;
+	QColor color;
+};
+
+[[nodiscard]] PlayerIcon &IconMask(const QString &name, int size) {
+	static auto cache = QHash<QString, PlayerIcon>();
+	const auto ratio = style::DevicePixelRatio();
+	const auto key = name + '/' + QString::number(size * ratio);
+	if (const auto i = cache.find(key); i != cache.end()) {
 		return *i;
 	}
-	const auto ratio = style::DevicePixelRatio();
+	if (cache.size() >= 64) {
+		cache.clear();
+	}
 	auto image = QImage(
 		QSize(size, size) * ratio,
 		QImage::Format_ARGB32_Premultiplied);
@@ -185,8 +211,7 @@ void AddSmoothStops(QGradient &gradient, QColor color, float64 alpha) {
 			p.drawImage(QRect(QPoint(), image.size()), QImage(path));
 		}
 	}
-	image.setDevicePixelRatio(ratio);
-	return *cache.insert(key, std::move(image));
+	return *cache.insert(key, PlayerIcon{ .mask = std::move(image) });
 }
 
 void DrawIcon(
@@ -195,46 +220,21 @@ void DrawIcon(
 		QPointF center,
 		int size,
 		QColor color) {
-	const auto &mask = IconMask(name, size);
-	auto tinted = QImage(mask.size(), QImage::Format_ARGB32_Premultiplied);
-	tinted.fill(Qt::transparent);
-	{
-		auto q = QPainter(&tinted);
-		q.drawImage(0, 0, mask);
+	auto &icon = IconMask(name, size);
+	if (icon.color != color || icon.tinted.isNull()) {
+		icon.color = color;
+		if (icon.tinted.isNull()) {
+			icon.tinted = QImage(icon.mask.size(), icon.mask.format());
+		}
+		auto q = QPainter(&icon.tinted);
+		q.setCompositionMode(QPainter::CompositionMode_Source);
+		q.drawImage(0, 0, icon.mask);
 		q.setCompositionMode(QPainter::CompositionMode_SourceIn);
-		q.fillRect(tinted.rect(), color);
+		q.fillRect(icon.tinted.rect(), color);
 	}
-	tinted.setDevicePixelRatio(mask.devicePixelRatio());
 	p.drawImage(
 		QRectF(center.x() - size / 2., center.y() - size / 2., size, size),
-		tinted);
-}
-
-// Grain: on its lowest level it only dithers the dark gradients, which
-// otherwise show bands on 8-bit screens.
-[[nodiscard]] const QPixmap &NoiseTile(int level) {
-	static auto tiles = std::array<QPixmap, 4>();
-	level = std::clamp(level, 0, 3);
-	auto &result = tiles[level];
-	if (result.isNull() && level > 0) {
-		constexpr auto kSide = 128;
-		constexpr auto kStrength = std::array<int, 4>{ 0, 1, 3, 5 };
-		auto image = QImage(kSide, kSide, QImage::Format_ARGB32_Premultiplied);
-		auto seed = quint32(0x9E3779B9U);
-		for (auto y = 0; y != kSide; ++y) {
-			auto line = reinterpret_cast<QRgb*>(image.scanLine(y));
-			for (auto x = 0; x != kSide; ++x) {
-				seed = seed * 1664525U + 1013904223U;
-				const auto value = int(seed >> 24);
-				const auto alpha = (4 + (value % 5)) * kStrength[level];
-				line[x] = (value & 1)
-					? qPremultiply(qRgba(255, 255, 255, alpha))
-					: qPremultiply(qRgba(0, 0, 0, alpha));
-			}
-		}
-		result = QPixmap::fromImage(image);
-	}
-	return result;
+		icon.tinted);
 }
 
 [[nodiscard]] QString Tr(const char *ru, const char *en) {
@@ -663,159 +663,52 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 }
 
 
-// WHY: the backdrop is a sibling under the player: when OpenGL works every
-// pixel of the blobs, the live gradient and the grain is computed by the
-// GPU, and the player widget itself is repainted only when its content changes.
+// The OpenGL and QRhi variants use the same 16 vec4s and the same fragment shader.
 struct BackdropState {
-	QColor background;
-	QColor accent;
-	QColor mixed;
-	QColor tonal;
-	std::array<QColor, 4> glow;
-	QPointF cover;
-	std::array<float, 4> blobAlpha = {};
-	std::array<float, 4> blobScale = {};
-	float presence = 0.f;
-	float pulse = 0.f;
-	float shift = 0.f;
-	float bloom = 0.f;
-	float angle = 0.f;
-	float time = 0.f;
-	float grain = 0.f;
-	QPointF grainOffset;
-	float light = 0.f;
-	bool hasCover = false;
-	bool live = false;
+	QVector4D viewport;
+	QVector4D background;
+	QVector4D accent;
+	QVector4D tonal;
+	QVector4D cover;
+	std::array<QVector4D, 4> glow;
+	std::array<QVector4D, 4> orbit;
+	std::array<QVector4D, 3> live;
 };
+static_assert(sizeof(BackdropState) == 16 * 4 * sizeof(float));
 
-[[nodiscard]] Ui::GL::ShaderPart BackdropFragment() {
-	return {
-		.header = R"glsl(
-uniform vec2 u_size;
-uniform vec3 u_bg;
-uniform vec3 u_accent;
-uniform vec3 u_mixed;
-uniform vec3 u_tonal;
-uniform vec3 u_g0;
-uniform vec3 u_g1;
-uniform vec3 u_g2;
-uniform vec3 u_g3;
-uniform vec2 u_cover;
-uniform vec4 u_blobAlpha;
-uniform vec4 u_blobScale;
-uniform float u_presence;
-uniform float u_pulse;
-uniform float u_shift;
-uniform float u_bloom;
-uniform float u_angle;
-uniform float u_time;
-uniform float u_grain;
-uniform vec2 u_grainOffset;
-uniform float u_light;
-uniform float u_hasCover;
-uniform float u_live;
-
-float fall(float t) {
-	float x = clamp(t, 0., 1.);
-	return 1. - x * x * (3. - 2. * x);
-}
-float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-vec3 glow(vec3 c, vec2 frag, vec2 center, float radius, vec3 color, float alpha) {
-	float d = clamp(length(frag - center) / radius, 0., 1.);
-	return mix(c, color, alpha * (1. - d));
-}
-vec3 blob(vec3 c, vec2 frag, vec2 center, float radius, vec3 color, float alpha) {
-	float d = length(frag - center) / max(radius, 1.);
-	return mix(c, color, alpha * fall(d));
-}
-vec3 spot(vec3 c, vec2 uv, float i, vec2 base, vec2 r, vec3 color, float alpha) {
-	vec2 center = base + vec2(
-		sin(u_time * 0.13 + i * 2.1) * 0.07,
-		cos(u_time * 0.11 + i * 1.3) * 0.06);
-	float breathe = 1. + 0.08 * sin(u_time * 0.21 + i * 1.7);
-	float d = length((uv - center) / (r * breathe));
-	float k = (d < 0.35)
-		? mix(1., 0.55, d / 0.35)
-		: ((d < 0.7) ? mix(0.55, 0., (d - 0.35) / 0.35) : 0.);
-	return mix(c, color, alpha * k);
-}
-vec3 pick(float k) {
-	k = mod(k, 4.);
-	if (k < 0.5) return u_g0;
-	if (k < 1.5) return u_g1;
-	if (k < 2.5) return u_g2;
-	return u_g3;
-}
-vec3 orbit(vec3 c, vec2 frag, float angle, vec2 o, float rad, float scale, float index, float alpha) {
-	vec2 center = vec2(0.5 + cos(angle) * o.x, 0.42 + sin(angle) * o.y) * u_size;
-	float base = floor(u_shift);
-	float part = u_shift - base;
-	float r = rad * u_size.x * scale;
-	c = blob(c, frag, center, r, pick(index + base), alpha * (1. - part));
-	if (part > 0.003) {
-		c = blob(c, frag, center, r, pick(index + base + 1.), alpha * part);
-	}
-	return c;
-}
-)glsl",
-		.body = R"glsl(
-	vec2 frag = vec2(gl_FragCoord.x, u_size.y - gl_FragCoord.y);
-	vec2 uv = frag / u_size;
-	vec3 c = u_bg;
-	if (u_hasCover > 0.5) {
-		float big = max(u_size.x, u_size.y) * 0.55;
-		c = glow(c, frag, u_cover, big, u_accent, 0.12);
-		c = glow(c, frag, u_size * vec2(0.9, 0.15), big, u_mixed, 0.07);
-		c = glow(c, frag, u_size * vec2(0.15, 0.95), big, u_tonal, 0.12);
-	}
-	if (u_live > 0.5) {
-		float k = (u_light > 0.5) ? 0.6 : 1.;
-		c = spot(c, uv, 0., vec2(0.1, 0.08), vec2(0.7, 0.86), u_g0, 0.5 * k);
-		c = spot(c, uv, 1., vec2(0.92, 0.2), vec2(0.7, 0.86), u_g1, 0.45 * k);
-		c = spot(c, uv, 2., vec2(0.5, 1.05), vec2(1., 0.69), u_g2, 0.38 * k);
-	}
-	if (u_presence > 0.003) {
-		c = orbit(c, frag, u_angle * 1. + 0., vec2(0.3, 0.26), 1.02, u_blobScale.x, 0., u_blobAlpha.x);
-		c = orbit(c, frag, u_angle * 0.75 + 1.5707963, vec2(0.34, 0.3), 0.94, u_blobScale.y, 1., u_blobAlpha.y);
-		c = orbit(c, frag, u_angle * -1.25 + 3.1415927, vec2(0.26, 0.22), 0.96, u_blobScale.z, 2., u_blobAlpha.z);
-		c = orbit(c, frag, u_angle * 0.6 + 4.712389, vec2(0.38, 0.34), 0.86, u_blobScale.w, 3., u_blobAlpha.w);
-		if (u_pulse > 0.003) {
-			float d = length(frag - u_cover) / (0.7 * u_size.x * (1. + u_pulse * 0.12));
-			c = mix(c, pick(floor(u_shift)), u_pulse * 0.14 * u_presence * fall(d));
-		}
-		if (u_bloom > 0.003) {
-			float d = length(frag - vec2(0.5, 0.42) * u_size) / (u_size.x * ((1. - u_bloom) * 0.9 + 0.6));
-			c = mix(c, mix(u_g0, vec3(1.), 0.45), u_bloom * 0.5 * u_presence * fall(d));
-		}
-		float s = clamp((uv.y - 0.52) / 0.48, 0., 1.);
-		c = mix(c, u_bg, 0.718 * u_presence * s);
-	}
-	vec2 g = floor(frag + u_grainOffset);
-	float ga = (4. + floor(hash(g + vec2(37.2, 11.9)) * 5.)) / 255. * u_grain;
-	c = mix(c, vec3(step(0.5, hash(g))), ga);
-	c += (hash(g + vec2(5.3, 91.7)) - 0.5) / 255.;
-	result = vec4(clamp(c, 0., 1.), 1.);
-)glsl",
-	};
+[[nodiscard]] QColor BackdropColor(const QVector4D &color) {
+	return QColor::fromRgbF(color.x(), color.y(), color.z());
 }
 
-class BackdropRenderer final : public Ui::GL::Renderer {
+class BackdropRenderer final
+	: public Ui::GL::Renderer
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
+	, public Ui::Rhi::Renderer
+#endif
+{
 public:
 	BackdropRenderer(
-		Fn<BackdropState()> state,
-		Fn<void(QPainter&)> paintCpu)
+		Fn<BackdropState(QSize)> state,
+		Fn<void(QPainter&)> paintCpu,
+		Fn<void()> fallback)
 	: _state(std::move(state))
-	, _paintCpu(std::move(paintCpu)) {
+	, _paintCpu(std::move(paintCpu))
+	, _fallback(std::move(fallback)) {
 	}
 
 	void init(QOpenGLFunctions &f) override {
-		LOG(("Player: backdrop OpenGL init."));
+		auto file = QFile(u":/gui/art/extera/player/backdrop.frag"_q);
+		if (!file.open(QIODevice::ReadOnly)
+			|| !file.readLine().startsWith("#version")) {
+			_fallback();
+			return;
+		}
 		_buffer.emplace();
 		_buffer->setUsagePattern(QOpenGLBuffer::StaticDraw);
-		_buffer->create();
-		_buffer->bind();
+		if (!_buffer->create() || !_buffer->bind()) {
+			_fallback();
+			return;
+		}
 		constexpr auto vertices = std::array<GLfloat, 8>{
 			-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f,
 		};
@@ -824,79 +717,49 @@ public:
 		Ui::GL::LinkProgram(
 			&*_program,
 			Ui::GL::VertexShader({}),
-			Ui::GL::FragmentShader({ BackdropFragment() }));
+			Ui::GL::FragmentShader({ Ui::GL::ShaderPart{
+				.header = QString::fromUtf8(file.readAll()),
+				.body = u"result = backdrop(vec2(gl_FragCoord.x, field[0].y - gl_FragCoord.y) / field[0].xy);"_q,
+			} }));
+		if (!_program->isLinked()
+			|| (_position = _program->attributeLocation("position")) < 0
+			|| (_fields = _program->uniformLocation("field[0]")) < 0) {
+			_fallback();
+		}
 	}
 
 	void deinit(QOpenGLFunctions *f) override {
 		_program = std::nullopt;
 		_buffer = std::nullopt;
+		_position = _fields = -1;
 	}
 
 	void paint(
 			not_null<QOpenGLWidget*> widget,
 			QOpenGLFunctions &f) override {
-		const auto s = _state();
-		const auto ratio = widget->devicePixelRatio();
-		const auto w = float(widget->width() * ratio);
-		const auto h = float(widget->height() * ratio);
-		if (!_program || !_program->isLinked() || !_buffer) {
-			f.glClearColor(
-				s.background.redF(),
-				s.background.greenF(),
-				s.background.blueF(),
-				1.f);
+		const auto size = widget->size() * widget->devicePixelRatioF();
+		const auto state = _state(size);
+		if (_position < 0 || _fields < 0) {
+			const auto &c = state.background;
+			f.glClearColor(c.x(), c.y(), c.z(), 1.f);
 			f.glClear(GL_COLOR_BUFFER_BIT);
 			return;
 		}
-		f.glViewport(0, 0, int(w), int(h));
+		f.glViewport(0, 0, size.width(), size.height());
 		_program->bind();
-		const auto rgb = [](const QColor &c) {
-			return QVector3D(c.redF(), c.greenF(), c.blueF());
-		};
-		_program->setUniformValue("u_size", QVector2D(w, h));
-		_program->setUniformValue("u_bg", rgb(s.background));
-		_program->setUniformValue("u_accent", rgb(s.accent));
-		_program->setUniformValue("u_mixed", rgb(s.mixed));
-		_program->setUniformValue("u_tonal", rgb(s.tonal));
-		_program->setUniformValue("u_g0", rgb(s.glow[0]));
-		_program->setUniformValue("u_g1", rgb(s.glow[1]));
-		_program->setUniformValue("u_g2", rgb(s.glow[2]));
-		_program->setUniformValue("u_g3", rgb(s.glow[3]));
-		_program->setUniformValue(
-			"u_cover",
-			QVector2D(float(s.cover.x() * ratio), float(s.cover.y() * ratio)));
-		_program->setUniformValue(
-			"u_blobAlpha",
-			QVector4D(s.blobAlpha[0], s.blobAlpha[1], s.blobAlpha[2], s.blobAlpha[3]));
-		_program->setUniformValue(
-			"u_blobScale",
-			QVector4D(s.blobScale[0], s.blobScale[1], s.blobScale[2], s.blobScale[3]));
-		_program->setUniformValue("u_presence", s.presence);
-		_program->setUniformValue("u_pulse", s.pulse);
-		_program->setUniformValue("u_shift", s.shift);
-		_program->setUniformValue("u_bloom", s.bloom);
-		_program->setUniformValue("u_angle", s.angle);
-		_program->setUniformValue("u_time", s.time);
-		_program->setUniformValue("u_grain", s.grain);
-		_program->setUniformValue(
-			"u_grainOffset",
-			QVector2D(float(s.grainOffset.x()), float(s.grainOffset.y())));
-		_program->setUniformValue("u_light", s.light);
-		_program->setUniformValue("u_hasCover", s.hasCover ? 1.f : 0.f);
-		_program->setUniformValue("u_live", s.live ? 1.f : 0.f);
-
+		const auto fields = std::bit_cast<std::array<QVector4D, 16>>(state);
+		_program->setUniformValueArray(_fields, fields.data(), int(fields.size()));
 		_buffer->bind();
-		const auto position = _program->attributeLocation("position");
 		f.glVertexAttribPointer(
-			position,
+			_position,
 			2,
 			GL_FLOAT,
 			GL_FALSE,
 			2 * sizeof(GLfloat),
 			nullptr);
-		f.glEnableVertexAttribArray(position);
+		f.glEnableVertexAttribArray(_position);
 		f.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-		f.glDisableVertexAttribArray(position);
+		f.glDisableVertexAttribArray(_position);
 	}
 
 	void paintFallback(
@@ -906,14 +769,139 @@ public:
 		_paintCpu(p);
 	}
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
+	void initialize(
+		QRhi *rhi,
+		QRhiRenderTarget *target,
+		QRhiCommandBuffer *cb) override;
+	void render(
+		QRhi *rhi,
+		QRhiRenderTarget *target,
+		QRhiCommandBuffer *cb) override;
+	void releaseResources() override;
+#endif
+
 private:
-	Fn<BackdropState()> _state;
+	Fn<BackdropState(QSize)> _state;
 	Fn<void(QPainter&)> _paintCpu;
+	Fn<void()> _fallback;
 	std::optional<QOpenGLShaderProgram> _program;
 	std::optional<QOpenGLBuffer> _buffer;
+	int _position = -1;
+	int _fields = -1;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
+	QRhi *_rhi = nullptr;
+	std::unique_ptr<QRhiBuffer> _vertices;
+	std::unique_ptr<QRhiBuffer> _params;
+	std::unique_ptr<QRhiShaderResourceBindings> _bindings;
+	std::unique_ptr<QRhiRenderPassDescriptor> _pass;
+	std::unique_ptr<QRhiGraphicsPipeline> _pipeline;
+#endif
 
 };
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
+void BackdropRenderer::initialize(
+		QRhi *rhi,
+		QRhiRenderTarget *target,
+		QRhiCommandBuffer *cb) {
+	if (_pipeline && _rhi == rhi
+		&& _pipeline->sampleCount() == target->sampleCount()
+		&& _pass->isCompatible(target->renderPassDescriptor())) {
+		return;
+	}
+	releaseResources();
+	const auto vertex = Ui::Rhi::ShaderFromFile(u":/shaders/passthrough.vert.qsb"_q);
+	const auto fragment = Ui::Rhi::ShaderFromFile(u":/shaders/player_backdrop.frag.qsb"_q);
+	const auto top = rhi->isYUpInNDC() ? 1.f : -1.f;
+	const auto quad = std::array<float, 16>{
+		-1.f, top, 0.f, 0.f, 1.f, top, 1.f, 0.f,
+		-1.f, -top, 0.f, 1.f, 1.f, -top, 1.f, 1.f,
+	};
+	_vertices.reset(rhi->newBuffer(
+		QRhiBuffer::Immutable,
+		QRhiBuffer::VertexBuffer,
+		sizeof(quad)));
+	_params.reset(rhi->newBuffer(
+		QRhiBuffer::Dynamic,
+		QRhiBuffer::UniformBuffer,
+		sizeof(BackdropState)));
+	if (!vertex.isValid() || !fragment.isValid()
+		|| !_vertices->create() || !_params->create()) {
+		_fallback();
+		return;
+	}
+	_bindings.reset(rhi->newShaderResourceBindings());
+	_bindings->setBindings({
+		QRhiShaderResourceBinding::uniformBuffer(
+			0,
+			QRhiShaderResourceBinding::FragmentStage,
+			_params.get()),
+	});
+	if (!_bindings->create()) {
+		_fallback();
+		return;
+	}
+	auto layout = QRhiVertexInputLayout();
+	layout.setBindings({ { 4 * sizeof(float) } });
+	layout.setAttributes({
+		{ 0, 0, QRhiVertexInputAttribute::Float2, 0 },
+		{ 0, 1, QRhiVertexInputAttribute::Float2, 2 * sizeof(float) },
+	});
+	_pipeline.reset(rhi->newGraphicsPipeline());
+	_pipeline->setShaderStages({
+		{ QRhiShaderStage::Vertex, vertex },
+		{ QRhiShaderStage::Fragment, fragment },
+	});
+	_pipeline->setVertexInputLayout(layout);
+	_pipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+	_pipeline->setSampleCount(target->sampleCount());
+	_pipeline->setShaderResourceBindings(_bindings.get());
+	_pass.reset(target->renderPassDescriptor()->newCompatibleRenderPassDescriptor());
+	_pipeline->setRenderPassDescriptor(_pass.get());
+	if (!_pipeline->create()) {
+		_pipeline.reset();
+		_fallback();
+		return;
+	}
+	_rhi = rhi;
+	const auto updates = rhi->nextResourceUpdateBatch();
+	updates->uploadStaticBuffer(_vertices.get(), quad.data());
+	cb->resourceUpdate(updates);
+}
+
+void BackdropRenderer::render(
+		QRhi *rhi,
+		QRhiRenderTarget *target,
+		QRhiCommandBuffer *cb) {
+	const auto size = target->pixelSize();
+	const auto state = _state(size);
+	if (!_pipeline) {
+		cb->beginPass(target, BackdropColor(state.background), { 1.f, 0 });
+		cb->endPass();
+		return;
+	}
+	const auto updates = rhi->nextResourceUpdateBatch();
+	updates->updateDynamicBuffer(_params.get(), 0, sizeof(state), &state);
+	cb->beginPass(target, BackdropColor(state.background), { 1.f, 0 }, updates);
+	cb->setGraphicsPipeline(_pipeline.get());
+	cb->setShaderResources(_bindings.get());
+	cb->setViewport({ 0, 0, float(size.width()), float(size.height()) });
+	const auto input = QRhiCommandBuffer::VertexInput(_vertices.get(), 0);
+	cb->setVertexInput(0, 1, &input);
+	cb->draw(4);
+	cb->endPass();
+}
+
+void BackdropRenderer::releaseResources() {
+	_pipeline.reset();
+	_pass.reset();
+	_bindings.reset();
+	_params.reset();
+	_vertices.reset();
+	_rhi = nullptr;
+}
+#endif
 
 enum class Id {
 	None,
@@ -962,6 +950,8 @@ protected:
 	void wheelEvent(QWheelEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void showEvent(QShowEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 
 private:
 	struct Geometry {
@@ -999,6 +989,7 @@ private:
 	void updateLyricIndex(bool animated);
 	void updateControlTargets();
 	void ensureFrames();
+	bool requestDisplayFrame();
 	bool frame(crl::time now);
 	void pressed(Id id, QPoint point);
 	void released(Id id, QPoint point, bool inside);
@@ -1023,21 +1014,20 @@ private:
 	[[nodiscard]] QRectF controlRect(int index) const;
 	[[nodiscard]] QRectF stageRect() const;
 	[[nodiscard]] QRectF seekRect() const;
+	[[nodiscard]] QRect progressRect() const;
 	[[nodiscard]] QRectF coverRect() const;
 	[[nodiscard]] float64 seekProgressAt(float64 x) const;
 	[[nodiscard]] int queueRowAt(QPoint point) const;
-	[[nodiscard]] std::vector<int> filteredQueue() const;
+	[[nodiscard]] const std::vector<int> &filteredQueue() const;
 	[[nodiscard]] int lyricLineAt(QPoint point) const;
 	[[nodiscard]] PlayerPalette pal() const;
 	[[nodiscard]] crl::time shownPosition() const;
 
-	void createBackdrop();
+	void createBackdrop(bool forceRaster = false);
+	void updateBackdrop(bool baseChanged = true);
 	void stepRhythm();
 	void paintBackdropCpu(QPainter &p);
-	[[nodiscard]] BackdropState backdropState();
-	void paintBackground(QPainter &p, const PlayerPalette &c);
-	void paintRhythm(QPainter &p, const PlayerPalette &c);
-	void paintLive(QPainter &p, const PlayerPalette &c);
+	[[nodiscard]] BackdropState backdropState(QSize pixelSize);
 	[[nodiscard]] bool rhythmActive() const;
 	[[nodiscard]] bool liveActive() const;
 	void paintHeader(QPainter &p, const PlayerPalette &c);
@@ -1072,6 +1062,18 @@ private:
 	base::unique_qptr<Ui::RpWidget> _titleTint;
 	QPixmap _veilImage;
 	Ui::Animations::Basic _frames;
+	bool _shown = false;
+	bool _displayPending = false;
+	Ui::FrameRequester _display = Ui::FrameRequester([=] {
+		if (!_displayPending) {
+			return;
+		}
+		const auto again = frame(crl::now());
+		_displayPending = false;
+		if (again && !requestDisplayFrame()) {
+			_frames.start();
+		}
+	});
 	crl::time _lastFrame = 0;
 
 	std::array<Spring, kIds> _press;
@@ -1100,10 +1102,12 @@ private:
 	std::vector<float64> _layoutTop;
 	std::vector<float64> _layoutHeight;
 	int _layoutWidth = 0;
+	bool _raster = false;
+	bool _backgroundDirty = true;
 	QImage _background;
-	QString _backgroundKey;
-	QImage _rhythm;
-	QImage _live;
+	bool _baseDirty = true;
+	QImage _baseSamples;
+	QImage _samples;
 	std::unique_ptr<Ui::RpWidgetWrap> _backdrop;
 	QPixmap _coverScaled;
 	int _coverScaledSize = 0;
@@ -1137,6 +1141,7 @@ private:
 	crl::time _position = 0;
 	crl::time _length = 0;
 	bool _playing = false;
+	float64 _lastSpeed = 1.;
 	bool _loading = false;
 	bool _showRemaining = false;
 	int _modeValue = 0;
@@ -1156,16 +1161,20 @@ private:
 	std::vector<LyricLine> _lyrics;
 	LyricsState _lyricsState = LyricsState::Loading;
 	int _lyricIndex = -1;
-	std::vector<float64> _lineFrom;
+	crl::time _fadeUntil = 0;
+	bool _levelsDirty = true;
 	std::vector<float64> _lineLevel;
-	std::vector<crl::time> _lineChanged;
 	crl::time _manualScrollUntil = 0;
 	float64 _lyricsContentHeight = 0.;
-	std::vector<QRectF> _lineRects;
+	std::vector<std::pair<int, QRectF>> _lineRects;
 
 	Media::Player::Instance::PlaylistView _queue;
 	QString _search;
 	bool _reversed = false;
+	mutable std::vector<int> _queueRows;
+	mutable bool _naturalOrder = false;
+	mutable bool _rowsReversed = false;
+	QRect _equalizerRect;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	QPointer<SpeedPanel> _speedPanel;
@@ -1259,6 +1268,7 @@ Screen::Screen(
 		Extera::Config::Instance().boolChanges(u"player_live_gradient"_q) | rpl::to_empty,
 		Extera::Config::Instance().boolChanges(u"player_rhythm"_q) | rpl::to_empty
 	) | rpl::on_next([=] {
+		updateBackdrop();
 		ensureFrames();
 		update();
 	}, lifetime());
@@ -1266,7 +1276,9 @@ Screen::Screen(
 	setFocusPolicy(Qt::StrongFocus);
 	setMouseTracking(true);
 
-	_frames.init([=](crl::time now) { return frame(now); });
+	_frames.init([=](crl::time now) {
+		return frame(now) && !requestDisplayFrame();
+	});
 
 	_lyricsLoader = std::make_unique<LyricsLoader>([=](
 			std::vector<LyricLine> lines) {
@@ -1276,8 +1288,8 @@ Screen::Screen(
 		_lyricsState = _lyrics.empty()
 			? LyricsState::NotFound
 			: LyricsState::Ready;
-		_lineFrom.assign(_lyrics.size(), 0.);
-		_lineChanged.assign(_lyrics.size(), 0);
+		_fadeUntil = 0;
+		_levelsDirty = true;
 		_lyricIndex = -1;
 		updateLyricIndex(false);
 		ensureFrames();
@@ -1360,12 +1372,15 @@ Screen::Screen(
 			_selectContainer[int(id)].jump(_selectContainer[int(id)].target);
 		}
 	}
-	_veilImage = parent->grab();
+	if (!anim::Disabled()) {
+		_veilImage = parent->grab();
+	}
 	_showAnimation.start([=] {
 		update();
 		if (_veil) {
 			if (_showAnimation.value(1.) >= 1.) {
 				_veil.reset();
+				_veilImage = QPixmap();
 			} else {
 				_veil->update();
 			}
@@ -1442,71 +1457,128 @@ void Screen::close() {
 	deleteLater();
 }
 
+void Screen::showEvent(QShowEvent *e) {
+	_shown = true;
+	_lastFrame = _rhythmLast = crl::now();
+	updateBackdrop();
+	ensureFrames();
+}
+
+void Screen::hideEvent(QHideEvent *e) {
+	_shown = _displayPending = false;
+	_frames.stop();
+}
+
 void Screen::resizeEvent(QResizeEvent *e) {
 	computeGeometry();
+	_backgroundDirty = _baseDirty = true;
 	if (_backdrop) {
 		_backdrop->rpWidget()->setGeometry(geometry());
 	}
 }
 
-void Screen::createBackdrop() {
+void Screen::createBackdrop(bool forceRaster) {
 	auto backend = Ui::GL::Backend::Raster;
-	if (Extera::Bool(u"player_gpu"_q)) {
+	if (!forceRaster && Extera::Bool(u"player_gpu"_q)) {
 		backend = Ui::GL::ChooseBackendDefault(
 			Ui::GL::CheckCapabilities(nullptr));
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0) || defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
 		if (backend == Ui::GL::Backend::QRhi) {
 			backend = Ui::GL::Backend::Raster;
 		}
+#endif
 	}
 	LOG(("Player: backdrop backend %1 (player_gpu %2).").arg(int(backend)).arg(Extera::Bool(u"player_gpu"_q) ? 1 : 0));
 	_backdrop = Ui::GL::CreateSurface(parentWidget(), Ui::GL::ChosenRenderer{
 		.renderer = std::make_unique<BackdropRenderer>(
-			[=] { return backdropState(); },
-			[=](QPainter &p) { paintBackdropCpu(p); }),
+			[=](QSize size) { return backdropState(size); },
+			[=](QPainter &p) { paintBackdropCpu(p); },
+			[=] {
+				QMetaObject::invokeMethod(this, [=] {
+					if (!isHidden() && _backdrop && !_raster) {
+						createBackdrop(true);
+					}
+				}, Qt::QueuedConnection);
+			}),
 		.backend = backend,
 	});
+	_raster = (backend == Ui::GL::Backend::Raster);
 	const auto widget = _backdrop->rpWidget();
 	widget->setAttribute(Qt::WA_TransparentForMouseEvents);
+	widget->setAttribute(Qt::WA_OpaquePaintEvent, _raster);
 	widget->setGeometry(geometry());
-	widget->stackUnder(this);
+	widget->stackUnder(_veil ? _veil.get() : this);
 	widget->show();
 }
 
-BackdropState Screen::backdropState() {
+void Screen::updateBackdrop(bool baseChanged) {
+	_baseDirty |= baseChanged;
+	_backgroundDirty = true;
+	if (_backdrop) {
+		_backdrop->rpWidget()->update();
+	}
+}
+
+BackdropState Screen::backdropState(QSize pixelSize) {
 	stepRhythm();
 	const auto c = pal();
-	auto result = BackdropState();
-	result.background = c.background;
-	result.accent = c.accent;
-	result.mixed = Mix(c.accent, c.tonal, 0.5);
-	result.tonal = c.tonal;
-	result.glow = c.glow;
-	result.cover = QPointF(
-		_g.coverLeft + _g.coverSize / 2.,
-		_g.coverTop + _g.coverSize / 2.);
 	const auto light = PlayerLightTheme();
-	constexpr auto kAlphaDark = std::array<float64, 4>{ 0.31, 0.26, 0.29, 0.23 };
-	constexpr auto kAlphaLight = std::array<float64, 4>{ 0.22, 0.19, 0.2, 0.16 };
-	const auto f7 = _intensity * 0.45 + 0.7;
-	const auto bands = std::array<float64, 4>{ _bass, _mid, _bass, _high };
+	const auto rgb = [](QColor color, float w = 0.f) {
+		return QVector4D(color.redF(), color.greenF(), color.blueF(), w);
+	};
+	auto result = BackdropState();
+	result.viewport = QVector4D(
+		float(pixelSize.width()),
+		float(pixelSize.height()),
+		float(_colorShift),
+		float(_presence));
+	result.background = rgb(c.background, _hasCover ? 1.f : 0.f);
+	result.accent = rgb(c.accent, float(_pulse));
+	result.tonal = rgb(c.tonal, float(_bloom));
+	result.cover = QVector4D(
+		float((_g.coverLeft + _g.coverSize / 2.) / std::max(width(), 1)),
+		float((_g.coverTop + _g.coverSize / 2.) / std::max(height(), 1)),
+		0.f,
+		liveActive() ? (light ? 0.6f : 1.f) : 0.f);
 	for (auto i = 0; i != 4; ++i) {
-		result.blobScale[i] = float(1. + _pulse * 0.05 + bands[i] * 0.1);
-		result.blobAlpha[i] = float(std::min(
-			0.95,
-			((light ? kAlphaLight[i] : kAlphaDark[i])
-				+ _pulse * 0.08
-				+ _energy * 0.12) * f7) * _presence);
+		result.glow[i] = rgb(c.glow[i]);
 	}
-	result.shift = float(_colorShift);
-	result.bloom = float(_bloom);
-	result.presence = float(_presence);
-	result.pulse = float(_pulse);
-	result.angle = float(_rhythmAngle);
-	result.time = float(std::fmod(crl::now() / 1000., 100000.));
-	result.grain = 0.f;
-	result.light = light ? 1.f : 0.f;
-	result.hasCover = _hasCover;
-	result.live = liveActive();
+	if (_presence > 0.003) {
+		constexpr auto kOrbitX = std::array<float64, 4>{ 0.3, 0.34, 0.26, 0.38 };
+		constexpr auto kOrbitY = std::array<float64, 4>{ 0.26, 0.3, 0.22, 0.34 };
+		constexpr auto kSpin = std::array<float64, 4>{ 1., 0.75, -1.25, 0.6 };
+		constexpr auto kRadius = std::array<float64, 4>{ 1.02, 0.94, 0.96, 0.86 };
+		constexpr auto kAlphaDark = std::array<float64, 4>{ 0.31, 0.26, 0.29, 0.23 };
+		constexpr auto kAlphaLight = std::array<float64, 4>{ 0.22, 0.19, 0.2, 0.16 };
+		const auto factor = _intensity * 0.45 + 0.7;
+		const auto bands = std::array<float64, 4>{ _bass, _mid, _bass, _high };
+		for (auto i = 0; i != 4; ++i) {
+			const auto angle = _rhythmAngle * kSpin[i] + i * M_PI / 2.;
+			const auto scale = 1. + _pulse * 0.05 + bands[i] * 0.1;
+			const auto alpha = (light ? kAlphaLight[i] : kAlphaDark[i])
+				+ _pulse * 0.08 + _energy * 0.12;
+			result.orbit[i] = QVector4D(
+				float(0.5 + std::cos(angle) * kOrbitX[i]),
+				float(0.42 + std::sin(angle) * kOrbitY[i]),
+				float(1. / (kRadius[i] * scale)),
+				float(std::min(0.95, alpha * factor) * _presence));
+		}
+	}
+	if (result.cover.w() > 0.f) {
+		constexpr auto kX = std::array<float64, 3>{ 0.1, 0.92, 0.5 };
+		constexpr auto kY = std::array<float64, 3>{ 0.08, 0.2, 1.05 };
+		constexpr auto kRx = std::array<float64, 3>{ 0.7, 0.7, 1. };
+		constexpr auto kRy = std::array<float64, 3>{ 0.86, 0.86, 0.69 };
+		const auto t = crl::now() / 1000.;
+		for (auto i = 0; i != 3; ++i) {
+			const auto breathe = 1. + 0.08 * std::sin(t * 0.21 + i * 1.7);
+			result.live[i] = QVector4D(
+				float(kX[i] + std::sin(t * 0.13 + i * 2.1) * 0.07),
+				float(kY[i] + std::cos(t * 0.11 + i * 1.3) * 0.06),
+				float(1. / (kRx[i] * breathe)),
+				float(1. / (kRy[i] * breathe)));
+		}
+	}
 	return result;
 }
 
@@ -1583,7 +1655,8 @@ void Screen::computeGeometry() {
 }
 
 PlayerPalette Screen::pal() const {
-	return MixPalette(_from, _to, _colorAnimation.value(1.));
+	const auto t = _colorAnimation.value(1.);
+	return (t >= 1.) ? _to : MixPalette(_from, _to, t);
 }
 
 HistoryItem *Screen::currentItem() const {
@@ -1604,6 +1677,8 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 		|| state.id.contextId() != _id.contextId()) {
 		loadTrack(state.id);
 	}
+	const auto wasPlaying = _playing;
+	const auto wasLoading = _loading;
 	const auto frequency = state.frequency ? state.frequency : 1000;
 	_position = (state.position * 1000LL) / frequency;
 	_positionAt = crl::now();
@@ -1628,7 +1703,14 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 	_selectContainer[int(Id::Speed)].to(speedOn ? 1. : 0.);
 	updateLyricIndex(true);
 	ensureFrames();
-	update();
+	const auto speedChanged = (_lastSpeed != speed);
+	_lastSpeed = speed;
+	if (wasPlaying != _playing || wasLoading != _loading || speedChanged) {
+		update();
+	} else {
+		// Track, cover and control changes invalidate their own regions.
+		update(progressRect());
+	}
 }
 
 void Screen::loadTrack(const AudioMsgId &id) {
@@ -1646,8 +1728,7 @@ void Screen::loadTrack(const AudioMsgId &id) {
 	_lyrics.clear();
 	_layouts.clear();
 	_layoutWidth = 0;
-	_lineFrom.clear();
-	_lineChanged.clear();
+	_fadeUntil = 0;
 	_lineLevel.clear();
 	_lyricIndex = -1;
 	_lyricScroll.jump(0.);
@@ -1691,16 +1772,33 @@ void Screen::setCover(const PlayerCover &cover) {
 		: MakePalette(DefaultPlayerSeed(), light);
 	_from = pal();
 	_to = next;
-	_colorAnimation.start([=] { update(); }, 0., 1., kColorDuration);
-	update();
+	const auto repaint = [=] {
+		updateBackdrop();
+		update();
+		if (_titleTint) {
+			_titleTint->update();
+		}
+	};
+	_colorAnimation.start(repaint, 0., 1., kColorDuration);
+	repaint();
 }
 
 void Screen::refreshQueue() {
 	_queue = Media::Player::instance()->playlistView(AudioMsgId::Type::Song);
 }
 
-std::vector<int> Screen::filteredQueue() const {
-	auto result = std::vector<int>();
+const std::vector<int> &Screen::filteredQueue() const {
+	// Unfiltered rows only depend on count and direction. Search results
+	// still pick up newly loaded track metadata.
+	auto &result = _queueRows;
+	if (_naturalOrder && _search.isEmpty()
+		&& _rowsReversed == _reversed && result.size() == _queue.items.size()) {
+		return result;
+	}
+	_naturalOrder = _search.isEmpty();
+	_rowsReversed = _reversed;
+	result.clear();
+	result.reserve(_queue.items.size());
 	const auto owner = _id.audio() ? &_id.audio()->owner() : nullptr;
 	const auto needle = _search.trimmed().toLower();
 	const auto count = int(_queue.items.size());
@@ -1751,7 +1849,7 @@ void Screen::setMode(int mode) {
 		updateLyricIndex(false);
 	} else if (mode == 2) {
 		refreshQueue();
-		const auto rows = filteredQueue();
+		const auto &rows = filteredQueue();
 		auto position = 0;
 		for (auto i = 0; i != int(rows.size()); ++i) {
 			if (rows[i] == _queue.index) {
@@ -1787,14 +1885,8 @@ void Screen::updateLyricIndex(bool animated) {
 	if (index == _lyricIndex) {
 		return;
 	}
-	const auto now = crl::now();
-	const auto mark = [&](int line) {
-		if (line >= 0 && line < int(_lineChanged.size())) {
-			_lineChanged[line] = animated ? now : 0;
-		}
-	};
-	mark(_lyricIndex);
-	mark(index);
+	_levelsDirty = true;
+	_fadeUntil = animated ? crl::now() + kLineFadeDuration : 0;
 	_lyricIndex = index;
 	ensureFrames();
 }
@@ -1838,20 +1930,42 @@ void Screen::updateControlTargets() {
 	ensureFrames();
 }
 
+// Follow Qt's per-window presentation requests on fast displays. Do not
+// change the global animation timer, poll the audio thread or spin when hidden.
+bool Screen::requestDisplayFrame() {
+	if (!_shown || _raster || anim::Disabled()) {
+		return false;
+	}
+	const auto handle = window()->windowHandle();
+	if (!handle || !handle->isExposed() || !handle->screen()
+		|| handle->screen()->refreshRate() <= 120.
+		|| Extera::Bool(u"weak_device_mode"_q)) {
+		return false;
+	}
+	_displayPending = true;
+	_display.request(handle);
+	return true;
+}
+
 void Screen::ensureFrames() {
-	if (!_frames.animating()) {
+	if (_shown && !_frames.animating() && !_displayPending) {
 		_lastFrame = crl::now();
-		_frames.start();
+		if (!requestDisplayFrame()) {
+			_frames.start();
+		}
 	}
 }
 
 bool Screen::frame(crl::time now) {
+	if (!_shown) {
+		return false;
+	}
 	const auto dt = std::clamp((now - _lastFrame) / 1000., 0., 0.05);
 	_lastFrame = now;
 	auto running = false;
 	const auto step = [&](Spring &spring) {
-		spring.step(dt);
 		running |= spring.running;
+		spring.step(dt);
 	};
 	for (auto &spring : _press) {
 		step(spring);
@@ -1885,13 +1999,16 @@ bool Screen::frame(crl::time now) {
 	if (_playing && !_lyrics.empty()) {
 		updateLyricIndex(true);
 	}
-	auto levelsMoving = false;
-	if (!_lyrics.empty() && _lyricsAlpha.value > 0.001) {
+	const auto levelsMoving = _levelsDirty
+		&& !_lyrics.empty() && _lyricsAlpha.value > 0.001;
+	if (levelsMoving) {
+		_levelsDirty = false;
 		if (_lineLevel.size() != _lyrics.size()) {
 			_lineLevel.assign(_lyrics.size(), 0.28);
 		}
+		const auto plain = (_lyrics.front().at == kPlainLine);
+		const auto blend = 1. - std::exp(-dt / 0.16);
 		for (auto i = 0; i != int(_lineLevel.size()); ++i) {
-			const auto plain = (_lyrics.front().at == kPlainLine);
 			const auto target = plain
 				? 0.9
 				: (i == _lyricIndex)
@@ -1900,43 +2017,48 @@ bool Screen::frame(crl::time now) {
 				? 0.62
 				: 0.28;
 			const auto next = _lineLevel[i]
-				+ (target - _lineLevel[i]) * (1. - std::exp(-dt / 0.16));
+				+ (target - _lineLevel[i]) * blend;
 			if (std::abs(target - next) < 0.003) {
 				_lineLevel[i] = target;
 			} else {
 				_lineLevel[i] = next;
-				levelsMoving = true;
+				_levelsDirty = true;
 			}
 		}
 	}
-	const auto waving = _playing && _amplitude.value > 0.01;
+	const auto waving = _playing && _amplitude.value > 0.01 && !anim::Disabled();
 	if (waving) {
 		_wavePhase += dt * 2. * M_PI * 0.9 * std::max(0.1, speed);
 	}
-	auto lines = false;
-	for (const auto changed : _lineChanged) {
-		if (changed && now - changed < kLineFadeDuration) {
-			lines = true;
-			break;
-		}
-	}
-	if (levelsMoving) {
-		lines = true;
-	}
-	const auto spinner = !_hasCover && _coverLoading;
+	const auto lines = _lyricsAlpha.value > 0.01
+		&& (levelsMoving || now < _fadeUntil
+			|| (_lyricsState == LyricsState::Loading && !anim::Disabled()));
+	const auto spinner = !_hasCover && _coverLoading && !anim::Disabled();
+	const auto loading = _loading && !_playing && !anim::Disabled();
 	const auto rhythm = rhythmActive() || (_presence > 0.003) || liveActive();
-	if (rhythm && _backdrop) {
-		_backdrop->rpWidget()->update();
+	if (rhythm) {
+		updateBackdrop(false);
 	}
-	if (running || lines || spinner) {
+	if (running || spinner) {
 		update();
-	} else if (waving || _seeking || _rewindDirection) {
-		update(seekRect().adjusted(-S(8), -S(48), S(8), S(8)).toRect());
-		if (_lyricsAlpha.value > 0.01 && _lyricIndex >= 0) {
-			update(stageRect().toRect());
+	} else {
+		if (loading) {
+			update(controlRect(1).toAlignedRect());
+		}
+		if (waving || _seeking || _rewindDirection) {
+			update(progressRect());
+		}
+		if (lines || (_lyricsAlpha.value > 0.01 && _playing
+			&& (_manualScrollUntil > 0
+				|| (_lyricIndex >= 0 && Extera::Bool(u"player_line_progress"_q))))) {
+			update(stageRect().toAlignedRect());
+		}
+		if (_queueAlpha.value > 0.01 && _playing && !_equalizerRect.isEmpty()) {
+			update(_equalizerRect);
 		}
 	}
-	return running || waving || lines || spinner || rhythm || _seeking || _rewindDirection;
+	return running || waving || lines || spinner || loading
+		|| rhythm || _seeking || _rewindDirection;
 }
 
 crl::time Screen::shownPosition() const {
@@ -1963,6 +2085,12 @@ QRectF Screen::seekRect() const {
 	const auto left = _g.paneLeft + S(20);
 	const auto width = _g.paneWidth - S(40);
 	return QRectF(left, _g.lineCenter - S(52), width, S(68));
+}
+
+QRect Screen::progressRect() const {
+	const auto top = _g.lineCenter - S((_bubble.value > 0.01) ? 58 : 12);
+	const auto bottom = _g.timesTop + S(21);
+	return QRect(_g.paneLeft, top, _g.paneWidth, bottom - top);
 }
 
 float64 Screen::seekProgressAt(float64 x) const {
@@ -2114,7 +2242,7 @@ int Screen::queueRowAt(QPoint point) const {
 	if (!area.contains(point)) {
 		return -1;
 	}
-	const auto rows = filteredQueue();
+	const auto &rows = filteredQueue();
 	const auto index = int((point.y() - area.top() + _queueScroll.value)
 		/ S(56));
 	return (index >= 0 && index < int(rows.size())) ? rows[index] : -1;
@@ -2124,9 +2252,9 @@ int Screen::lyricLineAt(QPoint point) const {
 	if (_lyrics.empty() || _lyrics.front().at == kPlainLine) {
 		return -1;
 	}
-	for (auto i = 0; i != int(_lineRects.size()); ++i) {
-		if (_lineRects[i].contains(point)) {
-			return i;
+	for (const auto &[index, rect] : _lineRects) {
+		if (rect.contains(point)) {
+			return index;
 		}
 	}
 	return -1;
@@ -2628,127 +2756,282 @@ void Screen::paintEvent(QPaintEvent *e) {
 		p.translate(0, (1. - shown) * D(40.));
 	}
 	const auto c = pal();
-	paintHeader(p, c);
-	const auto mode = Smooth(_mode.value);
-	if (_lyricsAlpha.value > 0.01) {
-		paintLyrics(p, c, Clamp01(_lyricsAlpha.value) * mode);
+	const auto dirty = [&](QRectF bounds) {
+		return (shown < 1.) || e->region().intersects(
+			bounds.adjusted(-S(2), -S(2), S(2), S(2)).toAlignedRect());
+	};
+	if (dirty(QRectF(0, 0, width(), _g.headerBottom))) {
+		paintHeader(p, c);
 	}
-	if (_queueAlpha.value > 0.01) {
-		paintQueue(p, c, Clamp01(_queueAlpha.value) * mode);
+	if (dirty(stageRect().adjusted(0, 0, 0, S(16)))) {
+		const auto mode = Smooth(_mode.value);
+		if (_lyricsAlpha.value > 0.01) {
+			paintLyrics(p, c, Clamp01(_lyricsAlpha.value) * mode);
+		}
+		if (_queueAlpha.value > 0.01) {
+			paintQueue(p, c, Clamp01(_queueAlpha.value) * mode);
+		}
 	}
-	paintCover(p, c);
-	paintInfo(p, c);
-	paintSeek(p, c);
-	paintTransport(p, c);
-	paintToolbar(p, c);
-	if (_titleTint) {
-		_titleTint->update();
+	if (_pause.running || _drag.value != 0. || dirty(coverRect())) {
+		paintCover(p, c);
+	}
+	if (dirty(QRectF(0, _g.titleTop, width(), S(56)))) {
+		paintInfo(p, c);
+	}
+	if (dirty(progressRect())) {
+		paintSeek(p, c);
+	}
+	if (dirty(QRectF(0, _g.transportTop, width(), S(72)))) {
+		paintTransport(p, c);
+	}
+	if (dirty(QRectF(0, _g.toolbarTop, width(), S(56)))) {
+		paintToolbar(p, c);
+	}
+}
+
+constexpr auto kGradientStep = 8;
+
+void PaintBackdropBase(QImage &samples, const BackdropState &s) {
+	const auto w = s.viewport.x() / kGradientStep;
+	const auto h = s.viewport.y() / kGradientStep;
+	const auto background = BackdropColor(s.background);
+	samples.fill(background);
+	auto q = QPainter(&samples);
+	q.translate(0.5, 0.5);
+	const auto rect = QRectF(samples.rect()).translated(-0.5, -0.5);
+	const auto cover = QPointF(s.cover.x() * w, s.cover.y() * h);
+	if (s.background.w() > 0.f) {
+		const auto radius = std::max(w, h) * 0.55;
+		const auto glow = [&](QPointF center, QColor color, float64 alpha) {
+			auto gradient = QRadialGradient(center, radius);
+			gradient.setColorAt(0., Alpha(color, alpha));
+			gradient.setColorAt(1., Alpha(color, 0.));
+			q.fillRect(rect, gradient);
+		};
+		const auto accent = BackdropColor(s.accent);
+		const auto tonal = BackdropColor(s.tonal);
+		glow(cover, accent, 0.12);
+		glow(QPointF(w * 0.9, h * 0.15), Mix(accent, tonal, 0.5), 0.07);
+		glow(QPointF(w * 0.15, h * 0.95), tonal, 0.12);
+	}
+}
+
+void PaintBackdropMotion(QImage &samples, const BackdropState &s) {
+	const auto w = s.viewport.x() / kGradientStep;
+	const auto h = s.viewport.y() / kGradientStep;
+	const auto background = BackdropColor(s.background);
+	auto q = QPainter(&samples);
+	q.translate(0.5, 0.5);
+	const auto rect = QRectF(samples.rect()).translated(-0.5, -0.5);
+	const auto cover = QPointF(s.cover.x() * w, s.cover.y() * h);
+	if (s.cover.w() > 0.f) {
+		constexpr auto kAlpha = std::array<float64, 3>{ 0.5, 0.45, 0.38 };
+		for (auto i = 0; i != 3; ++i) {
+			const auto &spot = s.live[i];
+			const auto color = BackdropColor(s.glow[i]);
+			const auto alpha = kAlpha[i] * s.cover.w();
+			auto gradient = QRadialGradient(QPointF(), 1.);
+			gradient.setColorAt(0., Alpha(color, alpha));
+			gradient.setColorAt(0.35, Alpha(color, alpha * 0.55));
+			gradient.setColorAt(0.7, Alpha(color, 0.));
+			auto brush = QBrush(gradient);
+			brush.setTransform(QTransform::fromTranslate(spot.x() * w, spot.y() * h)
+				.scale(w / spot.z(), h / spot.w()));
+			q.fillRect(rect, brush);
+		}
+	}
+	const auto presence = s.viewport.w();
+	if (presence <= 0.003f) {
+		return;
+	}
+	const auto base = int(s.viewport.z());
+	const auto part = s.viewport.z() - base;
+	const auto blob = [&](QPointF center, float64 radius, QColor color, float64 alpha) {
+		auto gradient = QRadialGradient(center, radius);
+		AddSmoothStops(gradient, color, alpha);
+		q.fillRect(rect, gradient);
+	};
+	for (auto i = 0; i != 4; ++i) {
+		const auto &shape = s.orbit[i];
+		const auto center = QPointF(shape.x() * w, shape.y() * h);
+		const auto radius = w / shape.z();
+		const auto color = BackdropColor(s.glow[(i + base) % 4]);
+		blob(center, radius, color, shape.w() * (1. - part));
+		if (part > 0.003f) {
+			const auto next = BackdropColor(s.glow[(i + base + 1) % 4]);
+			blob(center, radius, next, shape.w() * part);
+		}
+	}
+	if (const auto pulse = s.accent.w(); pulse > 0.003f) {
+		blob(
+			cover,
+			0.7 * w * (1. + pulse * 0.12),
+			BackdropColor(s.glow[base % 4]),
+			pulse * 0.14 * presence);
+	}
+	if (const auto bloom = s.tonal.w(); bloom > 0.003f) {
+		blob(
+			QPointF(0.5 * w, 0.42 * h),
+			w * ((1. - bloom) * 0.9 + 0.6),
+			Mix(BackdropColor(s.glow[0]), QColor(Qt::white), 0.45),
+			bloom * 0.5 * presence);
+	}
+	auto scrim = QLinearGradient(0, h * 0.52, 0, h);
+	scrim.setColorAt(0., Alpha(background, 0.));
+	scrim.setColorAt(1., Alpha(background, 0.718 * presence));
+	q.fillRect(rect, scrim);
+}
+
+// Only round to 8 bits after interpolation. A fixed subpixel threshold avoids flicker.
+void ResolveBackdrop(const QImage &samples, QImage &image) {
+	constexpr auto k = kGradientStep;
+	constexpr int kThreshold[k][k] = {
+		{ 0, 48, 12, 60, 3, 51, 15, 63 },
+		{ 32, 16, 44, 28, 35, 19, 47, 31 },
+		{ 8, 56, 4, 52, 11, 59, 7, 55 },
+		{ 40, 24, 36, 20, 43, 27, 39, 23 },
+		{ 2, 50, 14, 62, 1, 49, 13, 61 },
+		{ 34, 18, 46, 30, 33, 17, 45, 29 },
+		{ 10, 58, 6, 54, 9, 57, 5, 53 },
+		{ 42, 26, 38, 22, 41, 25, 37, 21 },
+	};
+	const auto width = image.width();
+	for (auto y = 0; y != image.height(); ++y) {
+		const auto top = reinterpret_cast<const QRgba64*>(samples.constScanLine(y / k));
+		const auto bottom = reinterpret_cast<const QRgba64*>(samples.constScanLine(y / k + 1));
+		const auto row = reinterpret_cast<QRgb*>(image.scanLine(y));
+		const auto &thresholds = kThreshold[y % k];
+#if defined(__SSE2__) || defined(_M_X64)
+		// Blend two RGBX64 samples at once in Q8.7. Interpolating from the
+		// nearest endpoint keeps each signed fractional weight within 16 bits.
+		const auto pair = [](const QRgba64 *p) {
+			const auto rgba = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+			const auto scaled = _mm_mulhi_epu16(rgba, _mm_set1_epi16(32641));
+			const auto low = _mm_shufflelo_epi16(scaled, _MM_SHUFFLE(3, 0, 1, 2));
+			return _mm_shufflehi_epi16(low, _MM_SHUFFLE(3, 0, 1, 2));
+		};
+		const auto both = [](int a, int b) {
+			const auto left = short(a);
+			const auto right = short(b);
+			return _mm_setr_epi16(left, left, left, left, right, right, right, right);
+		};
+		const auto dither = [&](int i) {
+			return both(2 * thresholds[i] + 1, 2 * thresholds[i + 1] + 1);
+		};
+		const auto dy = y % k;
+		const auto wy = _mm_set1_epi16(short((dy < 4 ? dy : dy - 8) * 8192));
+		for (auto x = 0; x < width; x += k) {
+			const auto a = pair(top + x / k);
+			const auto b = pair(bottom + x / k);
+			const auto v = _mm_add_epi16(
+				dy < 4 ? a : b,
+				_mm_mulhi_epi16(_mm_sub_epi16(b, a), wy));
+			const auto left = _mm_unpacklo_epi64(v, v);
+			const auto right = _mm_unpackhi_epi64(v, v);
+			const auto delta = _mm_sub_epi16(right, left);
+			const auto resolve = [&](int i) {
+				const auto first = (i < 4 ? i : i - 8) * 8192;
+				const auto wx = both(first, first + 8192);
+				const auto base = i < 4 ? left : right;
+				const auto rgb = _mm_add_epi16(base, _mm_mulhi_epi16(delta, wx));
+				return _mm_srli_epi16(_mm_add_epi16(rgb, dither(i)), 7);
+			};
+			const auto lo = _mm_packus_epi16(resolve(0), resolve(2));
+			const auto hi = _mm_packus_epi16(resolve(4), resolve(6));
+			auto tail = std::array<QRgb, k>();
+			const auto dest = (x + k <= width) ? row + x : tail.data();
+			_mm_storeu_si128(reinterpret_cast<__m128i*>(dest), lo);
+			_mm_storeu_si128(reinterpret_cast<__m128i*>(dest + 4), hi);
+			if (dest == tail.data()) {
+				std::copy_n(dest, width - x, row + x);
+			}
+		}
+#else
+		const auto vertical = [&](int x) {
+			const auto a = k - y % k;
+			const auto b = y % k;
+			return std::array<int, 3>{
+				top[x].red() * a + bottom[x].red() * b,
+				top[x].green() * a + bottom[x].green() * b,
+				top[x].blue() * a + bottom[x].blue() * b,
+			};
+		};
+		auto left = vertical(0);
+		for (auto x = 0; x < width; x += k) {
+			const auto right = vertical(x / k + 1);
+			for (auto i = 0; i != std::min(k, width - x); ++i) {
+				const auto dither = thresholds[i] * 257 + 128;
+				const auto channel = [&](int c) {
+					const auto sum = left[c] * (k - i) + right[c] * i;
+					return (sum + dither) / (k * k * 257);
+				};
+				row[x + i] = qRgb(channel(0), channel(1), channel(2));
+			}
+			left = right;
+		}
+#endif
 	}
 }
 
 void Screen::paintBackdropCpu(QPainter &p) {
-	auto hq = PainterHighQualityEnabler(p);
-	paintBackground(p, pal());
-}
-
-void Screen::paintBackground(QPainter &p, const PlayerPalette &c) {
-	const auto key = QString::number(width()) + 'x' + QString::number(height())
-		+ '/' + QString::number(c.background.rgba(), 16)
-		+ '/' + QString::number(c.accent.rgba(), 16)
-		+ '/' + QString::number(c.tonal.rgba(), 16)
-		+ (_hasCover ? u"/c"_q : QString());
-	if (_backgroundKey != key) {
-		_backgroundKey = key;
-		const auto ratio = style::DevicePixelRatio();
-		_background = QImage(size() * ratio, QImage::Format_ARGB32_Premultiplied);
-		_background.setDevicePixelRatio(ratio);
-		auto q = QPainter(&_background);
-		q.fillRect(rect(), c.background);
-		if (_hasCover) {
-			const auto w = float64(width());
-			const auto h = float64(height());
-			const auto radius = std::max(w, h) * 0.55;
-			const auto glow = [&](QPointF center, QColor color, float64 alpha) {
-				auto gradient = QRadialGradient(center, radius);
-				gradient.setColorAt(0., Alpha(color, alpha));
-				gradient.setColorAt(1., Alpha(color, 0.));
-				q.fillRect(rect(), gradient);
-			};
-			const auto cover = QPointF(
-				_g.coverLeft + _g.coverSize / 2.,
-				_g.coverTop + _g.coverSize / 2.);
-			glow(cover, c.accent, 0.12);
-			glow(QPointF(w * 0.9, h * 0.15), Mix(c.accent, c.tonal, 0.5), 0.07);
-			glow(QPointF(w * 0.15, h * 0.95), c.tonal, 0.12);
+	const auto dpr = p.device()->devicePixelRatioF();
+	const auto pixels = size() * dpr;
+	if (pixels.isEmpty()) {
+		return;
+	}
+	if (_background.size() != pixels) {
+		_background = QImage(pixels, QImage::Format_RGB32);
+		_backgroundDirty = _baseDirty = true;
+	}
+	if (_backgroundDirty) {
+		const auto state = backdropState(pixels);
+		constexpr auto k = kGradientStep;
+		const auto grid = QSize(
+			(pixels.width() + k - 1) / k + 1,
+			(pixels.height() + k - 1) / k + 1);
+		if (_samples.size() != grid || _baseSamples.size() != grid) {
+			_samples = QImage(grid, QImage::Format_RGBX64);
+			_baseSamples = QImage(grid, QImage::Format_RGBX64);
+			_baseDirty = true;
 		}
+		if (_background.isNull() || _samples.isNull() || _baseSamples.isNull()) {
+			p.fillRect(rect(), BackdropColor(state.background));
+			return;
+		}
+		if (state.background.w() == 0.f
+			&& state.cover.w() == 0.f
+			&& state.viewport.w() <= 0.003f) {
+			_background.fill(BackdropColor(state.background));
+		} else {
+			if (_baseDirty) {
+				PaintBackdropBase(_baseSamples, state);
+				_baseDirty = false;
+			}
+			if (state.cover.w() > 0.f || state.viewport.w() > 0.003f) {
+				std::memcpy(
+					_samples.bits(),
+					_baseSamples.constBits(),
+					size_t(_samples.sizeInBytes()));
+				PaintBackdropMotion(_samples, state);
+				ResolveBackdrop(_samples, _background);
+			} else {
+				ResolveBackdrop(_baseSamples, _background);
+			}
+		}
+		_backgroundDirty = false;
 	}
+	_background.setDevicePixelRatio(dpr);
 	p.drawImage(0, 0, _background);
-	paintLive(p, c);
-	paintRhythm(p, c);
-	const auto &grain = NoiseTile(0);
-	if (!grain.isNull()) {
-		p.drawTiledPixmap(rect(), grain);
-	}
 }
 
 bool Screen::rhythmActive() const {
 	return _hasCover && _playing && Extera::Bool(u"player_rhythm"_q)
-		&& !Extera::Bool(u"weak_device_mode"_q);
+		&& !anim::Disabled() && !Extera::Bool(u"weak_device_mode"_q);
 }
 
 bool Screen::liveActive() const {
 	return Extera::Bool(u"player_live_gradient"_q)
-		&& !Extera::Bool(u"weak_device_mode"_q);
-}
-
-// The backdrop of the PulseSync heart mod: three soft spots in the cover
-// colours at the corners and the bottom, here slowly drifting.
-void Screen::paintLive(QPainter &p, const PlayerPalette &c) {
-	if (!liveActive()) {
-		return;
-	}
-	const auto factor = 8;
-	const auto small = QSize(
-		std::max(1, width() / factor),
-		std::max(1, height() / factor));
-	if (_live.size() != small) {
-		_live = QImage(small, QImage::Format_ARGB32_Premultiplied);
-	}
-	_live.fill(Qt::transparent);
-	{
-		auto q = QPainter(&_live);
-		q.setRenderHint(QPainter::Antialiasing);
-		const auto w = float64(small.width());
-		const auto h = float64(small.height());
-		const auto t = crl::now() / 1000.;
-		constexpr auto kX = std::array<float64, 3>{ 0.1, 0.92, 0.5 };
-		constexpr auto kY = std::array<float64, 3>{ 0.08, 0.2, 1.05 };
-		constexpr auto kRx = std::array<float64, 3>{ 0.7, 0.7, 1. };
-		constexpr auto kRy = std::array<float64, 3>{ 0.86, 0.86, 0.69 };
-		constexpr auto kAlpha = std::array<float64, 3>{ 0.5, 0.45, 0.38 };
-		const auto light = PlayerLightTheme();
-		for (auto i = 0; i != 3; ++i) {
-			const auto x = (kX[i] + std::sin(t * 0.13 + i * 2.1) * 0.07) * w;
-			const auto y = (kY[i] + std::cos(t * 0.11 + i * 1.3) * 0.06) * h;
-			const auto breathe = 1. + 0.08 * std::sin(t * 0.21 + i * 1.7);
-			const auto rx = kRx[i] * w * breathe;
-			const auto ry = kRy[i] * h * breathe;
-			const auto alpha = kAlpha[i] * (light ? 0.6 : 1.);
-			auto gradient = QRadialGradient(QPointF(), 1.);
-			gradient.setColorAt(0., Alpha(c.glow[i], alpha));
-			gradient.setColorAt(0.35, Alpha(c.glow[i], alpha * 0.55));
-			gradient.setColorAt(0.7, Alpha(c.glow[i], 0.));
-			q.save();
-			q.translate(x, y);
-			q.scale(rx, ry);
-			q.fillRect(QRectF(-x / rx, -y / ry, w / rx, h / ry), gradient);
-			q.restore();
-		}
-	}
-	p.save();
-	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	p.drawImage(rect(), _live);
-	p.restore();
+		&& !anim::Disabled() && !Extera::Bool(u"weak_device_mode"_q);
 }
 
 // RhythmBackground of exteraGram: four soft blobs orbiting the middle,
@@ -2821,67 +3104,6 @@ void Screen::stepRhythm() {
 	_rhythmAngle = std::fmod(
 		_rhythmAngle + dt * _spin * (_surge * 1.6 + 1.) * 2. * M_PI,
 		120. * M_PI);
-}
-
-void Screen::paintRhythm(QPainter &p, const PlayerPalette &c) {
-	stepRhythm();
-	if (_presence <= 0.003) {
-		return;
-	}
-	constexpr auto kOrbitX = std::array<float64, 4>{ 0.3, 0.34, 0.26, 0.38 };
-	constexpr auto kOrbitY = std::array<float64, 4>{ 0.26, 0.3, 0.22, 0.34 };
-	constexpr auto kAngle = std::array<float64, 4>{ 0., M_PI / 2., M_PI, M_PI * 1.5 };
-	constexpr auto kSpin = std::array<float64, 4>{ 1., 0.75, -1.25, 0.6 };
-	constexpr auto kRadius = std::array<float64, 4>{ 1.02, 0.94, 0.96, 0.86 };
-	constexpr auto kAlphaDark = std::array<float64, 4>{ 0.31, 0.26, 0.29, 0.23 };
-	constexpr auto kAlphaLight = std::array<float64, 4>{ 0.22, 0.19, 0.2, 0.16 };
-	const auto light = PlayerLightTheme();
-	// Drawn small and stretched: blobs are blurry anyway, so this is cheap.
-	const auto factor = 8;
-	const auto small = QSize(
-		std::max(1, width() / factor),
-		std::max(1, height() / factor));
-	if (_rhythm.size() != small) {
-		_rhythm = QImage(small, QImage::Format_ARGB32_Premultiplied);
-	}
-	_rhythm.fill(Qt::transparent);
-	{
-		auto q = QPainter(&_rhythm);
-		q.setRenderHint(QPainter::Antialiasing);
-		const auto w = float64(small.width());
-		const auto h = float64(small.height());
-		const auto cx = w / 2.;
-		const auto cy = h * 0.42;
-		const auto bands = std::array<float64, 4>{ _bass, _mid, _bass, _high };
-		for (auto i = 0; i != 4; ++i) {
-			const auto angle = _rhythmAngle * kSpin[i] + kAngle[i];
-			const auto x = cx + std::cos(angle) * kOrbitX[i] * w;
-			const auto y = cy + std::sin(angle) * kOrbitY[i] * h;
-			const auto radius = kRadius[i] * w
-				* (1. + _pulse * 0.05 + bands[i] * 0.1);
-			const auto alpha = std::min(
-				0.95,
-				((light ? kAlphaLight[i] : kAlphaDark[i])
-					+ _pulse * 0.08
-					+ _energy * 0.12) * (_intensity * 0.45 + 0.7)) * _presence;
-			auto gradient = QRadialGradient(QPointF(x, y), radius);
-			AddSmoothStops(gradient, c.glow[i], alpha);
-			q.fillRect(QRectF(0, 0, w, h), gradient);
-		}
-		if (_pulse > 0.003) {
-			auto gradient = QRadialGradient(QPointF(cx, cy), 0.7 * w * (1. + _pulse * 0.12));
-			AddSmoothStops(gradient, c.glow[0], _pulse * 0.14 * _presence);
-			q.fillRect(QRectF(0, 0, w, h), gradient);
-		}
-	}
-	p.save();
-	p.setRenderHint(QPainter::SmoothPixmapTransform);
-	p.drawImage(rect(), _rhythm);
-	auto scrim = QLinearGradient(0, height() * 0.52, 0, height());
-	scrim.setColorAt(0., Alpha(c.background, 0.));
-	scrim.setColorAt(1., Alpha(c.background, 0.718 * _presence));
-	p.fillRect(QRectF(0, height() * 0.52, width(), height() * 0.48), scrim);
-	p.restore();
 }
 
 void Screen::paintHeader(QPainter &p, const PlayerPalette &c) {
@@ -3162,7 +3384,6 @@ void Screen::paintTransport(QPainter &p, const PlayerPalette &c) {
 		p.setBrush(Qt::NoBrush);
 		p.setPen(QPen(c.onAccent, D(3.), Qt::SolidLine, Qt::RoundCap));
 		p.drawArc(QRectF(center.x() - D(13.), center.y() - D(13.), D(26.), D(26.)), int(-spin * 16), 270 * 16);
-		ensureFrames();
 		return;
 	}
 	// The triangle splits in two halves that slide into the pause bars.
@@ -3266,7 +3487,6 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 			p.drawEllipse(QPointF(center.x() + (i - 1) * (D(9.) + D(7.)), center.y()), size * (pulse * 0.45 + 0.7), size * (pulse * 0.45 + 0.7));
 		}
 		p.restore();
-		ensureFrames();
 		return;
 	} else if (_lyricsState == LyricsState::NotFound) {
 		message(Tr("Текст не найден", "Lyrics not found"), Tr("Для этого трека пока нет текста.", "There are no lyrics for this track yet."));
@@ -3292,6 +3512,7 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		0.,
 		_layoutTotal + (plain ? D(48.) : 0.) - stage.height() * (plain ? 1. : 0.5));
 	if (!plain && now >= _manualScrollUntil) {
+		_manualScrollUntil = 0;
 		const auto target = std::max(0., currentCenter - stage.height() * 0.42);
 		if (std::abs(_lyricScroll.target - target) > 0.5) {
 			_lyricScroll.to(target);
@@ -3311,16 +3532,20 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 	}
 
 	const auto fade = D(48.);
-	_lineRects.resize(_layouts.size());
-	for (auto i = 0; i != int(_layouts.size()); ++i) {
+	const auto offset = scroll - (plain ? fade : 0.);
+	const auto at = std::lower_bound(_layoutTop.begin(), _layoutTop.end(), offset);
+	const auto first = std::max(0, int(at - _layoutTop.begin()) - 1);
+	for (auto i = first; i != int(_layouts.size()); ++i) {
 		const auto &layout = *_layouts[i];
 		const auto height = _layoutHeight[i];
-		const auto top = stage.top() + _layoutTop[i] - scroll
-			+ (plain ? fade : 0.);
-		_lineRects[i] = QRectF(stage.left() + side, top, width, height);
-		if (top + height < stage.top() || top > stage.bottom()) {
+		const auto top = stage.top() + _layoutTop[i] - offset;
+		if (top > stage.bottom()) {
+			break;
+		}
+		if (top + height < stage.top()) {
 			continue;
 		}
+		_lineRects.emplace_back(i, QRectF(stage.left() + side, top, width, height));
 		const auto edge = std::min(
 			(top + height / 2.) - stage.top(),
 			stage.bottom() - (top + height / 2.));
@@ -3456,7 +3681,7 @@ void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
 
 	const auto area = queueRectOf(Id::QueueRow);
 	p.setClipRect(area);
-	const auto rows = filteredQueue();
+	const auto &rows = filteredQueue();
 	const auto owner = _id.audio() ? &_id.audio()->owner() : nullptr;
 	const auto rowHeight = S(56);
 	const auto scroll = std::clamp(
@@ -3466,9 +3691,14 @@ void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
 	const auto side = int(area.left()) + S(20);
 	const auto titleFont = Font(15, true);
 	const auto subFont = Font(13, false);
-	for (auto k = 0; k != int(rows.size()); ++k) {
+	_equalizerRect = QRect();
+	const auto first = std::max(0, int(scroll / rowHeight) - 1);
+	for (auto k = first; k < int(rows.size()); ++k) {
 		const auto top = area.top() + k * rowHeight - scroll;
-		if (top + rowHeight < area.top() || top > area.bottom()) {
+		if (top > area.bottom()) {
+			break;
+		}
+		if (top + rowHeight < area.top()) {
 			continue;
 		}
 		const auto index = rows[k];
@@ -3507,13 +3737,13 @@ void Screen::paintQueue(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		p.setBrush(thumb ? QColor(Qt::white) : (current ? c.onAccent : c.onTonal));
 		const auto center = cover.center();
 		if (current && _playing) {
+			_equalizerRect = cover.toAlignedRect();
 			const auto now = crl::now();
 			for (auto b = 0; b != 3; ++b) {
 				const auto phase = (now % 900) / 900. * 2 * M_PI + b * 1.7;
 				const auto h = D(6.) + D(5.) * (0.5 + 0.5 * std::sin(phase));
 				p.drawRoundedRect(QRectF(center.x() - D(7.) + b * D(5.), center.y() + D(7.) - h, D(3.), h), D(1.5), D(1.5));
 			}
-			ensureFrames();
 		} else {
 			const auto h = D(6.);
 			auto tri = QPainterPath();

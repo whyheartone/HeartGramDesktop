@@ -20,6 +20,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/ripple_animation.h"
 #include "ui/text/format_values.h"
 #include "ui/text/format_song_document_name.h"
+#include "ui/effects/animation_value.h"
+
+#include <QtGui/QPaintEvent>
 #include "extera/extera_player_box.h"
 #include "ui/painter.h"
 #include <QtGui/QLinearGradient>
@@ -119,6 +122,10 @@ Widget::Widget(
 	setupRightControls();
 
 	_ringAnimation.init([=](crl::time now) {
+		if (!isVisible() || window()->isMinimized() || anim::Disabled()
+			|| Extera::Bool(u"weak_device_mode"_q)) {
+			return false;
+		}
 		const auto dt = std::clamp((now - _waveLast) / 1000., 0., 0.05);
 		_waveLast = now;
 		_wavePhase = std::fmod(
@@ -539,17 +546,20 @@ void Widget::paintEvent(QPaintEvent *e) {
 		if (const auto tint = tintColor(); tint.alpha() > 0) {
 			p.fillRect(fill, tint);
 		}
-		if (ringProgress()) {
+		if (ringProgress() && e->region().intersects(ringRect())) {
 			paintRing(p);
 		}
 		if (const auto cover = miniCoverSize()) {
-			auto hq = PainterHighQualityEnabler(p);
-			const auto radius = style::ConvertScale(8);
 			const auto rect = QRect(
 				getNameLeft() - st::mediaPlayerPadding - cover,
 				(st::mediaPlayerHeight - cover) / 2,
 				cover,
 				cover);
+			if (!e->region().intersects(rect)) {
+				return;
+			}
+			auto hq = PainterHighQualityEnabler(p);
+			const auto radius = style::ConvertScale(8);
 			auto path = QPainterPath();
 			path.addRoundedRect(rect, radius, radius);
 			p.save();
@@ -971,7 +981,9 @@ void Widget::handleSongUpdate(const TrackState &state) {
 				playing ? 1. : 0.,
 				crl::time(300));
 		}
-		if (ring && playing && !_ringAnimation.animating()) {
+		if (ring && playing && !_ringAnimation.animating()
+			&& isVisible() && !window()->isMinimized() && !anim::Disabled()
+			&& !Extera::Bool(u"weak_device_mode"_q)) {
 			_waveLast = crl::now();
 			_ringAnimation.start();
 		}

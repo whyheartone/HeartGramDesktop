@@ -518,7 +518,7 @@ index 433128b..84a89af 100644
  boxButtonFont: font(boxFontSize semibold);
  defaultBoxButtonTextStyle: TextStyle(semiboldTextStyle) {
 diff --git a/ui/platform/win/ui_window_win.cpp b/ui/platform/win/ui_window_win.cpp
-index 6480227..82bcccc 100644
+index 6480227..a8fb57d 100644
 --- a/ui/platform/win/ui_window_win.cpp
 +++ b/ui/platform/win/ui_window_win.cpp
 @@ -52,6 +52,8 @@
@@ -673,7 +673,7 @@ index 6480227..82bcccc 100644
  			}
  		}
  		if (result) *result = addBorders ? 0 : WVR_REDRAW;
-@@ -986,6 +1027,37 @@
+@@ -986,6 +1027,80 @@
  	return false;
  }
  
@@ -705,13 +705,56 @@ index 6480227..82bcccc 100644
 +		Ui::ForceFullRepaint(window());
 +		RedrawWindow(_handle, nullptr, nullptr,
 +			RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_NOERASE);
++		paintBottomTaskbarReveal();
 +	});
++}
++
++void WindowHelper::paintBottomTaskbarReveal() {
++	// This row is outside the Qt client but inside the maximized frame.
++	// Keep it available for taskbar reveal, even when DWM recreates the
++	// surface on return from the tray. Repainting the widget can't fill it.
++	if (!_handle || _title->isHidden() || _isFullScreen
++			|| !IsZoomed(_handle) || IsIconic(_handle)
++			|| !IsWindowVisible(_handle)) {
++		return;
++	}
++	auto frame = RECT();
++	auto client = RECT();
++	if (!GetWindowRect(_handle, &frame)
++			|| !GetClientRect(_handle, &client) || IsRectEmpty(&client)) {
++		return;
++	}
++	auto bottom = POINT{ client.left, client.bottom };
++	auto mi = MONITORINFO{};
++	mi.cbSize = sizeof(mi);
++	const auto monitor = MonitorFromRect(&frame, MONITOR_DEFAULTTONULL);
++	auto edge = UINT(-1);
++	if (!monitor || !GetMonitorInfo(monitor, &mi)
++			|| !ClientToScreen(_handle, &bottom)
++			|| bottom.y != mi.rcMonitor.bottom - 1 || bottom.y >= frame.bottom
++			|| bottom.x != mi.rcWork.left
++			|| bottom.x + client.right - client.left != mi.rcWork.right
++			|| !IsTaskbarAutoHidden(&mi.rcMonitor, &edge) || edge != ABE_BOTTOM) {
++		return;
++	}
++	const auto y = bottom.y - frame.top;
++	const auto strip = RECT{
++		mi.rcWork.left - frame.left, y,
++		mi.rcWork.right - frame.left, y + 1,
++	};
++	if (const auto dc = GetWindowDC(_handle)) {
++		const auto bg = st::windowBg->c;
++		const auto previous = SetDCBrushColor(dc, RGB(bg.red(), bg.green(), bg.blue()));
++		FillRect(dc, &strip, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
++		SetDCBrushColor(dc, previous);
++		ReleaseDC(_handle, dc);
++	}
 +}
 +
  void WindowHelper::updateWindowFrameColors() {
  	updateWindowFrameColors(window()->isActiveWindow());
  }
-@@ -998,6 +1070,18 @@
+@@ -998,6 +1113,18 @@
  		? _title->st()->bgActive->c
  		: _title->st()->bg->c;
  	COLORREF bgRef = RGB(bg.red(), bg.green(), bg.blue());
@@ -730,19 +773,30 @@ index 6480227..82bcccc 100644
  	DwmSetWindowAttribute(
  		_handle,
  		kDWMWA_CAPTION_COLOR,
+@@ -1022,6 +1149,9 @@
+ 		|| (window()->isHidden() && !_isFullScreen);
+ 	const auto flag = BOOL(enabled ? TRUE : FALSE);
+ 	DwmSetWindowAttribute(_handle, DWMWA_CLOAK, &flag, sizeof(flag));
++	if (!enabled) {
++		paintBottomTaskbarReveal();
++	}
+ }
+ 
+ void WindowHelper::enableCloakingForHidden() {
 diff --git a/ui/platform/win/ui_window_win.h b/ui/platform/win/ui_window_win.h
-index d042ae2..50d38c2 100644
+index d042ae2..e79c38f 100644
 --- a/ui/platform/win/ui_window_win.h
 +++ b/ui/platform/win/ui_window_win.h
-@@ -58,6 +58,7 @@
+@@ -58,6 +58,8 @@
  	void updateCloaking();
  	void enableCloakingForHidden();
  	[[nodiscard]] std::optional<bool> cloakForPlacement();
 +	void scheduleFrameRefresh();
++	void paintBottomTaskbarReveal();
  	void updateWindowFrameColors();
  	void updateWindowFrameColors(bool active);
  	void updateShadow();
-@@ -96,6 +97,8 @@
+@@ -96,6 +98,8 @@
  	std::optional<int> _maximumBodyHeight;
  	HWND _handle = nullptr;
  	bool _updatingMargins = false;
