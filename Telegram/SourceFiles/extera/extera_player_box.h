@@ -47,6 +47,7 @@ void LoadPlayerCover(
 void ShowPlayerBox(not_null<Window::SessionController*> controller);
 void ShowPlayerScreen(not_null<Window::SessionController*> controller);
 void ShowPlayerSettingsBox(
-	not_null<Window::SessionController*> controller);
+	not_null<Window::SessionController*> controller,
+	const PlayerPalette &palette);
 
 } // namespace Extera

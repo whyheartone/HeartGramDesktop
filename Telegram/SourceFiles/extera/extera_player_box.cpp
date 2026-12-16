@@ -39,6 +39,7 @@
 #include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
+#include "window/main_window.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
@@ -317,17 +318,65 @@ namespace {
 	return Extera::Text(QString::fromUtf8(ru), QString::fromUtf8(en));
 }
 
-void ShowPlayerSettings(not_null<Window::SessionController*> controller) {
+void ShowPlayerSettings(
+		not_null<Window::SessionController*> controller,
+		const PlayerPalette &palette) {
+	const auto scale = [](int value) { return style::ConvertScale(value); };
+	const auto width = std::min(scale(304),
+		std::max(1, controller->widget()->width() - scale(24)));
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		struct Style {
+			style::owned_color surface;
+			style::owned_color text;
+			style::owned_color hover;
+			style::owned_color accent;
+			style::owned_color onAccent;
+			style::owned_color track;
+			style::owned_color secondary;
+			style::owned_color transparent;
+			style::Box box = st::defaultBox;
+			style::SettingsButton row = st::settingsButtonNoIcon;
+		};
+		auto hover = palette.text;
+		hover.setAlpha(23);
+		const auto skin = box->lifetime().make_state<Style>(Style{
+			style::owned_color(palette.surface),
+			style::owned_color(palette.text),
+			style::owned_color(hover),
+			style::owned_color(palette.accent),
+			style::owned_color(palette.onAccent),
+			style::owned_color(palette.track),
+			style::owned_color(palette.textSecondary),
+			style::owned_color(QColor(Qt::transparent)),
+		});
+		skin->box.bg = skin->surface.color();
+		skin->box.title.textFg = skin->text.color();
+		skin->box.button.textFg = skin->text.color();
+		skin->box.button.textFgOver = skin->text.color();
+		skin->row.textBg = skin->transparent.color();
+		skin->row.textBgOver = skin->hover.color();
+		skin->row.textFg = skin->text.color();
+		skin->row.textFgOver = skin->text.color();
+		skin->row.padding = style::margins(scale(16), scale(12), scale(16), scale(12));
+		for (const auto toggle : { &skin->row.toggle, &skin->row.toggleOver }) {
+			toggle->toggledBg = skin->onAccent.color();
+			toggle->toggledFg = skin->accent.color();
+			toggle->untoggledBg = skin->track.color();
+			toggle->untoggledFg = skin->secondary.color();
+		}
+		box->setStyle(skin->box);
+		box->setWidth(width);
+		box->setMaxHeight(scale(344));
 		box->setTitle(rpl::single(Tr("Настройки плеера", "Player settings")));
 		const auto add = [&](const QString &key, const QString &title) {
 			const auto button = box->addRow(
 				object_ptr<Ui::SettingsButton>(
 					box,
 					rpl::single(title),
-					st::settingsButtonNoIcon),
+					skin->row),
 				style::margins());
 			button->toggleOn(rpl::single(Extera::Bool(key)));
+			button->setAllowTextLines();
 			button->toggledChanges(
 			) | rpl::on_next([=](bool value) {
 				Extera::Config::Instance().setBool(key, value);
@@ -341,8 +390,8 @@ void ShowPlayerSettings(not_null<Window::SessionController*> controller) {
 		add(
 			u"player_gpu"_q,
 			Tr(
-				"Фон на видеокарте (со следующего открытия)",
-				"Background on the GPU (from the next opening)"));
+				"Фон на GPU (после переоткрытия)",
+				"GPU background (after reopening)"));
 		add(u"player_lyrics"_q, Tr("Тексты из сети", "Lyrics from the network"));
 		add(
 			u"player_line_progress"_q,
@@ -418,8 +467,9 @@ void LoadPlayerCover(
 }
 
 void ShowPlayerSettingsBox(
-		not_null<Window::SessionController*> controller) {
-	ShowPlayerSettings(controller);
+		not_null<Window::SessionController*> controller,
+		const PlayerPalette &palette) {
+	ShowPlayerSettings(controller, palette);
 }
 
 void ShowPlayerBox(not_null<Window::SessionController*> controller) {

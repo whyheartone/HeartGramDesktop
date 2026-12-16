@@ -354,7 +354,9 @@ private:
 		int index = 0;
 	};
 
+	[[nodiscard]] float64 fitScale() const;
 	[[nodiscard]] QRectF panelRect() const;
+	void updatePanel();
 	[[nodiscard]] QRectF sliderRect() const;
 	[[nodiscard]] QRectF chipRect(int index) const;
 	[[nodiscard]] QRectF rowRect(int index) const;
@@ -377,6 +379,9 @@ private:
 	bool _dragging = false;
 
 };
+
+constexpr auto kSpeedPanelWidth = 288;
+constexpr auto kSpeedPanelHeight = 232;
 
 constexpr auto kPanelSpeedMin = 0.5;
 constexpr auto kPanelSpeedMax = 2.;
@@ -401,7 +406,7 @@ SpeedPanel::SpeedPanel(
 	show();
 	raise();
 	setFocus();
-	_shown.start([=] { update(); }, 0., 1., crl::time(220), anim::easeOutCirc);
+	_shown.start([=] { updatePanel(); }, 0., 1., crl::time(220), anim::easeOutCirc);
 }
 
 void SpeedPanel::hideAnimated() {
@@ -413,46 +418,64 @@ void SpeedPanel::hideAnimated() {
 		parent->setFocus();
 	}
 	_shown.start([=] {
-		update();
+		updatePanel();
 		if (!_shown.animating()) {
 			deleteLater();
 		}
 	}, 1., 0., crl::time(160), anim::easeOutCirc);
 }
 
+float64 SpeedPanel::fitScale() const {
+	const auto margin = std::min({ S(12), width() / 8, height() / 8 });
+	return std::max(0.01, std::min({
+		1.,
+		float64(width() - 2 * margin) / std::max(S(kSpeedPanelWidth), 1),
+		float64(height() - 2 * margin) / std::max(S(kSpeedPanelHeight), 1),
+	}));
+}
+
 QRectF SpeedPanel::panelRect() const {
-	const auto w = float64(S(300));
-	const auto h = float64(S(248));
-	const auto margin = float64(S(12));
+	const auto fit = fitScale();
+	const auto w = float64(S(kSpeedPanelWidth));
+	const auto h = float64(S(kSpeedPanelHeight));
+	const auto margin = std::min({ S(12), width() / 8, height() / 8 }) / fit;
 	const auto x = std::clamp(
-		_anchor.center().x() - w / 2.,
+		_anchor.center().x() / fit - w / 2.,
 		margin,
-		std::max(margin, width() - w - margin));
-	auto y = _anchor.top() - S(10) - h;
-	if (y < margin) {
-		y = _anchor.bottom() + S(10);
-	}
-	return QRectF(x, y, w, h);
+		std::max(margin, width() / fit - w - margin));
+	const auto above = _anchor.top() / fit - S(8) - h;
+	const auto below = _anchor.bottom() / fit + S(8);
+	const auto bottom = std::max(margin, height() / fit - h - margin);
+	const auto y = (above >= margin || below > bottom) ? above : below;
+	return QRectF(x, std::clamp(y, margin, bottom), w, h);
+}
+
+void SpeedPanel::updatePanel() {
+	const auto r = panelRect();
+	const auto fit = fitScale();
+	update(QRectF(r.x() * fit, r.y() * fit, r.width() * fit, r.height() * fit)
+		.adjusted(-S(2), -S(2), S(2), S(4)).toAlignedRect());
 }
 
 QRectF SpeedPanel::sliderRect() const {
 	const auto r = panelRect();
-	return QRectF(r.x() + S(20), r.y() + S(58), r.width() - S(40), S(20));
+	return QRectF(r.x() + S(20), r.y() + S(48), r.width() - S(40), S(20));
 }
 
 QRectF SpeedPanel::chipRect(int index) const {
 	const auto r = panelRect();
 	const auto gap = float64(S(8));
 	const auto w = (r.width() - S(40) - gap * 3) / 4.;
-	return QRectF(r.x() + S(20) + index * (w + gap), r.y() + S(94), w, S(36));
+	return QRectF(r.x() + S(20) + index * (w + gap), r.y() + S(83), w, S(36));
 }
 
 QRectF SpeedPanel::rowRect(int index) const {
 	const auto r = panelRect();
-	return QRectF(r.x() + S(8), r.y() + S(150) + index * S(44), r.width() - S(16), S(44));
+	return QRectF(r.x() + S(8), r.y() + S(136) + index * S(44), r.width() - S(16), S(44));
 }
 
 SpeedPanel::Hit SpeedPanel::hitTest(QPointF point) const {
+	point /= fitScale();
 	if (sliderRect().adjusted(-S(6), -S(10), S(6), S(10)).contains(point)) {
 		return { Part::Slider };
 	}
@@ -481,17 +504,17 @@ void SpeedPanel::setSpeed(float64 speed, bool animated) {
 	const auto from = shownSpeed();
 	_speed = speed;
 	if (animated) {
-		_speedAnimation.start([=] { update(); }, from, speed, crl::time(240), anim::easeOutCirc);
+		_speedAnimation.start([=] { updatePanel(); }, from, speed, crl::time(240), anim::easeOutCirc);
 	} else {
 		_speedAnimation.stop();
 	}
 	_apply(speed);
-	update();
+	updatePanel();
 }
 
 void SpeedPanel::setFromSlider(float64 x) {
 	const auto r = sliderRect();
-	const auto k = Clamp01((x - r.left()) / r.width());
+	const auto k = Clamp01((x / fitScale() - r.left()) / r.width());
 	setSpeed(Lerp(kPanelSpeedMin, kPanelSpeedMax, k), false);
 }
 
@@ -499,7 +522,7 @@ void SpeedPanel::toggleRow(int index) {
 	_checked[index] = !_checked[index];
 	const auto now = _checked[index];
 	_checkAnimations[index].start(
-		[=] { update(); },
+		[=] { updatePanel(); },
 		now ? 0. : 1.,
 		now ? 1. : 0.,
 		crl::time(200),
@@ -522,6 +545,7 @@ void SpeedPanel::mousePressEvent(QMouseEvent *e) {
 	case Part::Slider:
 		_dragging = true;
 		setFromSlider(e->pos().x());
+		updatePanel();
 		break;
 	case Part::Chip: setSpeed(kPanelPresets[hit.index], true); break;
 	case Part::Row: toggleRow(hit.index); break;
@@ -541,7 +565,9 @@ void SpeedPanel::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void SpeedPanel::mouseReleaseEvent(QMouseEvent *e) {
-	_dragging = false;
+	if (std::exchange(_dragging, false)) {
+		updatePanel();
+	}
 }
 
 void SpeedPanel::keyPressEvent(QKeyEvent *e) {
@@ -565,9 +591,11 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	}
 	const auto c = _palette();
 	const auto r = panelRect();
-	const auto above = (r.bottom() <= _anchor.top());
+	const auto fit = fitScale();
+	p.scale(fit, fit);
+	const auto above = (r.bottom() * fit <= _anchor.top());
 	const auto origin = QPointF(
-		std::clamp(_anchor.center().x(), r.left(), r.right()),
+		std::clamp(_anchor.center().x() / fit, r.left(), r.right()),
 		above ? r.bottom() : r.top());
 	const auto scale = 0.85 + 0.15 * shown;
 	p.setOpacity(shown);
@@ -575,26 +603,21 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	p.scale(scale, scale);
 	p.translate(-origin);
 
-	const auto radius = D(24.);
+	const auto radius = D(20.);
 	p.setPen(Qt::NoPen);
-	for (auto i = 4; i != 0; --i) {
-		p.setBrush(QColor(0, 0, 0, 9 * (5 - i)));
-		p.drawRoundedRect(
-			r.adjusted(-i * D(2.), -i * D(1.5), i * D(2.), i * D(3.)),
-			radius + i * D(2.),
-			radius + i * D(2.));
-	}
-	p.setBrush(Mix(c.surface, c.text, 0.06));
+	p.setBrush(QColor(0, 0, 0, 22));
+	p.drawRoundedRect(r.translated(0., D(2.)), radius, radius);
+	p.setBrush(Mix(Mix(c.surface, c.tonal, 0.40), c.text, 0.035));
 	p.drawRoundedRect(r, radius, radius);
 
 	const auto speed = shownSpeed();
 	const auto pad = float64(S(20));
 	p.setFont(Font(15, false));
 	p.setPen(c.textSecondary);
-	p.drawText(QRectF(r.x() + pad, r.y() + S(16), r.width() / 2., S(28)), Qt::AlignLeft | Qt::AlignVCenter, Tr("Скорость", "Speed"));
+	p.drawText(QRectF(r.x() + pad, r.y() + S(9), r.width() / 2., S(28)), Qt::AlignLeft | Qt::AlignVCenter, Tr("Скорость", "Speed"));
 	p.setFont(Font(21, true));
 	p.setPen(c.text);
-	p.drawText(QRectF(r.x() + r.width() / 2., r.y() + S(14), r.width() / 2. - pad, S(30)), Qt::AlignRight | Qt::AlignVCenter, QString::number(speed, 'f', 2) + 'x');
+	p.drawText(QRectF(r.x() + r.width() / 2., r.y() + S(8), r.width() / 2. - pad, S(30)), Qt::AlignRight | Qt::AlignVCenter, QString::number(speed, 'f', 2) + 'x');
 
 	const auto slider = sliderRect();
 	const auto k = Clamp01((speed - kPanelSpeedMin) / (kPanelSpeedMax - kPanelSpeedMin));
@@ -622,13 +645,13 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 		const auto on = std::abs(_speed - kPanelPresets[i]) < 0.001;
 		p.setPen(Qt::NoPen);
 		p.setBrush(on ? c.accent : c.tonal);
-		p.drawRoundedRect(chip, chip.height() / 2., chip.height() / 2.);
+		p.drawRoundedRect(chip, D(8.), D(8.));
 		p.setPen(on ? c.onAccent : c.onTonal);
 		p.drawText(chip, Qt::AlignCenter, QString::number(kPanelPresets[i], 'g', 2) + 'x');
 	}
 	p.setPen(Qt::NoPen);
 	p.setBrush(Alpha(c.textSecondary, 0.2));
-	p.drawRect(QRectF(r.x() + S(16), r.y() + S(143), r.width() - S(32), D(1.)));
+	p.drawRect(QRectF(r.x() + S(16), r.y() + S(129), r.width() - S(32), D(1.)));
 
 	const auto labels = std::array<QString, 2>{
 		Tr("Менять тон", "Change pitch"),
@@ -637,11 +660,14 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	p.setFont(Font(15, false));
 	for (auto i = 0; i != 2; ++i) {
 		const auto row = rowRect(i);
-		p.setPen(c.text);
-		p.drawText(row.adjusted(S(12), 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, labels[i]);
 		const auto value = _checkAnimations[i].value(_checked[i] ? 1. : 0.);
 		const auto side = D(22.);
 		const auto box = QRectF(row.right() - S(12) - side, row.center().y() - side / 2., side, side);
+		const auto labelRect = row.adjusted(S(12), 0, -S(22) - side, 0);
+		const auto label = p.fontMetrics().elidedText(
+			labels[i], Qt::ElideRight, int(labelRect.width()));
+		p.setPen(c.text);
+		p.drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, label);
 		if (value < 1.) {
 			p.setBrush(Qt::NoBrush);
 			p.setPen(QPen(Alpha(c.textSecondary, 1. - value), D(2.)));
@@ -2810,7 +2836,7 @@ void Screen::showMoreMenu() {
 	_menu->addSeparator();
 	_menu->addAction(
 		Tr("Настройки плеера", "Player settings"),
-		[=] { ShowPlayerSettingsBox(controller); },
+		[=] { ShowPlayerSettingsBox(controller, pal()); },
 		&st::menuIconSettings);
 	_menu->popup(mapToGlobal(rectOf(Id::More).bottomRight().toPoint()));
 }
