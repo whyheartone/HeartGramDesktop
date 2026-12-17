@@ -2346,6 +2346,14 @@ void BuildChats(SectionBuilder &builder) {
 			tr::lng_extera_hide_share());
 		AddToggle(
 			builder,
+			u"reply_full_quote"_q,
+			rpl::single(Extera::Text(u"Цитировать весь текст"_q, u"Quote the full text"_q)),
+			{ u"quote"_q, u"reply"_q, u"ответ"_q, u"цитата"_q },
+			rpl::single(Extera::Text(
+				u"При ответе на короткое сообщение цитировать его целиком. Если выделен фрагмент, цитировать только его."_q,
+				u"Quote the full text when replying to short messages. Selecting a passage quotes just that part."_q)));
+		AddToggle(
+			builder,
 			u"poll_results_before_voting"_q,
 			tr::lng_extera_poll_results(),
 			{ u"poll"_q },

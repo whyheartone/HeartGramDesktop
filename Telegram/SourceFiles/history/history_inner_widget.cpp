@@ -78,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_copy_selection.h"
 #include "history/view/history_view_cursor_state.h"
 #include "history/view/history_view_drag.h"
+#include "history/view/history_view_element.h"
 #include "history/view/history_view_element_overlay.h"
 #include "history/view/history_view_emoji_interactions.h"
 #include "history/view/history_view_message.h"
@@ -890,7 +891,7 @@ void HistoryInner::setupSwipeReplyAndBack() {
 					return;
 				}
 				Window::ActivateWindow(_controller);
-				_widget->replyToMessage({
+				elementReplyTo({
 					.messageId = exact->fullId(),
 					.quote = selected.highlight.quote,
 					.quoteOffset = selected.highlight.quoteOffset,
@@ -3018,7 +3019,11 @@ void HistoryInner::mouseDoubleClickEvent(QMouseEvent *e) {
 			switch (Extera::Int(item->out()
 				? u"double_click_outgoing"_q
 				: u"double_click_incoming"_q)) {
-			case 0: _widget->replyToMessage(item); break;
+			case 0: {
+				auto reply = FullReplyTo{ .messageId = item->fullId() };
+				HistoryView::ApplyFullReplyQuote(reply, item);
+				_widget->replyToMessage(item, reply);
+			} break;
 			case 1: toggleFavoriteReaction(view); break;
 			case 2:
 				if (item->allowsEdit(base::unixtime::now())) {
@@ -3612,7 +3617,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			const auto replyToItem = selected.item ? selected.item : item;
 			const auto itemId = replyToItem->fullId();
 			_menu->addAction(std::move(text), [=] {
-				_widget->replyToMessage({
+				elementReplyTo({
 					.messageId = itemId,
 					.quote = selected.highlight.quote,
 					.quoteOffset = selected.highlight.quoteOffset,
@@ -5567,7 +5572,13 @@ not_null<Ui::PathShiftGradient*> HistoryInner::elementPathShiftGradient() {
 }
 
 void HistoryInner::elementReplyTo(const FullReplyTo &to) {
-	return _widget->replyToMessage(to);
+	auto reply = to;
+	if (!base::IsCtrlPressed() && to.messageId.peer == _history->peer->id) {
+		if (const auto item = session().data().message(to.messageId); item && CanSendReply(item)) {
+			HistoryView::ApplyFullReplyQuote(reply, item);
+		}
+	}
+	_widget->replyToMessage(reply);
 }
 
 void HistoryInner::elementStartInteraction(not_null<const Element*> view) {

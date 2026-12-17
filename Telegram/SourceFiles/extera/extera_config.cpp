@@ -152,6 +152,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"app_icon"_q, QString() },
 		{ u"welcome_shown"_q, false },
 		{ u"local_premium_emoji"_q, true },
+		{ u"reply_full_quote"_q, false },
 		{ u"poll_results_before_voting"_q, false },
 		{ u"bottom_button"_q, 0 },
 		{ u"wide_posts"_q, false },

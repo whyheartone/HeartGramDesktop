@@ -454,6 +454,8 @@ struct SelectedQuote {
 	friend inline bool operator==(SelectedQuote, SelectedQuote) = default;
 };
 
+void ApplyFullReplyQuote(FullReplyTo &to, not_null<HistoryItem*> item);
+
 class Element
 	: public Object
 	, public RuntimeComposer<Element>

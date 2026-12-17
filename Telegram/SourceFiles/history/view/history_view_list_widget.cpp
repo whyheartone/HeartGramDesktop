@@ -6780,6 +6780,12 @@ void ListWidget::replyToMessageRequestNotify(
 	if (!to.quote.empty() || to.richQuote) {
 		clearTextSelection();
 	}
+	if (!forceAnotherChat && to.messageId
+			&& (_context == Context::History || _context == Context::Replies)) {
+		if (const auto item = session().data().message(to.messageId)) {
+			ApplyFullReplyQuote(to, item);
+		}
+	}
 	_requestedToReplyToMessage.fire({ std::move(to), forceAnotherChat });
 }
 

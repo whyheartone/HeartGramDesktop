@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_element.h"
 
 #include "extera/extera_config.h"
+#include "data/data_media_types.h"
 
 #include "apiwrap.h"
 #include "api/api_read_metrics.h"
@@ -3507,36 +3508,11 @@ bool Element::selectionContains(
 		&& selection.contains(state.selectionCursor);
 }
 
-SelectedQuote Element::FindSelectedQuote(
-		const Ui::Text::String &text,
-		TextSelection selection,
-		not_null<HistoryItem*> item) {
-	if (selection.to > text.length()) {
-		return {};
-	}
-	auto modified = selection;
-	for (const auto &modification : text.modifications()) {
-		if (modification.position >= selection.to) {
-			break;
-		} else if (modification.position < selection.from) {
-			modified.from += modification.skipped;
-			if (modification.added) {
-				modified.from = uint16(std::max(
-					0,
-					int(modified.from) - int(modification.added)));
-			}
-		} else if (modification.position == selection.from) {
-			if (!modification.added) {
-				modified.from += modification.skipped;
-			}
-		}
-		modified.to += modification.skipped;
-		if (modification.added && modified.to > modified.from) {
-			modified.to = uint16(std::max(
-				int(modified.from),
-				int(modified.to) - int(modification.added)));
-		}
-	}
+namespace {
+
+[[nodiscard]] SelectedQuote OriginalReplyQuote(
+		not_null<HistoryItem*> item,
+		TextSelection modified) {
 	auto result = item->originalText();
 	if (modified.empty() || modified.to > result.text.size()) {
 		return {};
@@ -3575,6 +3551,85 @@ SelectedQuote Element::FindSelectedQuote(
 		}
 	}
 	return { item, { result, modified.from }, overflown };
+}
+
+} // namespace
+
+void ApplyFullReplyQuote(FullReplyTo &to, not_null<HistoryItem*> item) {
+	if (!Extera::Bool(u"reply_full_quote"_q)
+			|| !to.quote.empty() || to.richQuote || to.storyId
+			|| to.todoItemId || !to.pollOption.isEmpty()
+			|| !item->isRegular() || !IsServerMsgId(item->id)
+			|| item->isSending() || item->isScheduled() || item->isDeleted()
+			|| item->isSponsored() || item->isEphemeral() || item->ttlDestroyAt()
+			|| item->isFakeHistoryItem() || item->isAyuNoForwards()
+			|| item->history()->peer->isAyuNoForwards()
+			|| item->history()->peer->isServiceUser() || !item->allowsForward()
+			|| item->Get<HistoryMessageForwarded>() || item->hasPossibleRestrictions()
+			|| item->isMediaSensitive() || item->richPage()
+			|| &item->translatedText() != &item->originalText()) {
+		return;
+	}
+	if (const auto media = item->media(); media && (!media->webpage() || media->ttlSeconds())) {
+		return;
+	}
+	const auto &original = item->originalText();
+	const auto &text = original.text;
+	if (text.isEmpty() || text.size() > item->history()->session().appConfig().quoteLengthMax()
+			|| text.size() >= 65535
+			|| ranges::any_of(original.entities, [](const auto &entity) {
+				return entity.type() == EntityType::Spoiler;
+			})) {
+		return;
+	}
+	auto from = 0;
+	auto till = int(text.size());
+	while (from < till && text.at(from).isSpace()) {
+		++from;
+	}
+	while (till > from && text.at(till - 1).isSpace()) {
+		--till;
+	}
+	if (from < till) {
+		auto selected = OriginalReplyQuote(item, { uint16(from), uint16(till) });
+		if (selected && !selected.overflown) {
+			to.quote = std::move(selected.highlight.quote);
+			to.quoteOffset = selected.highlight.quoteOffset;
+		}
+	}
+}
+
+SelectedQuote Element::FindSelectedQuote(
+		const Ui::Text::String &text,
+		TextSelection selection,
+		not_null<HistoryItem*> item) {
+	if (selection.to > text.length()) {
+		return {};
+	}
+	auto modified = selection;
+	for (const auto &modification : text.modifications()) {
+		if (modification.position >= selection.to) {
+			break;
+		} else if (modification.position < selection.from) {
+			modified.from += modification.skipped;
+			if (modification.added) {
+				modified.from = uint16(std::max(
+					0,
+					int(modified.from) - int(modification.added)));
+			}
+		} else if (modification.position == selection.from) {
+			if (!modification.added) {
+				modified.from += modification.skipped;
+			}
+		}
+		modified.to += modification.skipped;
+		if (modification.added && modified.to > modified.from) {
+			modified.to = uint16(std::max(
+				int(modified.from),
+				int(modified.to) - int(modification.added)));
+		}
+	}
+	return OriginalReplyQuote(item, modified);
 }
 
 TextSelection Element::FindSelectionFromQuote(
