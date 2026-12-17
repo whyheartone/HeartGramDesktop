@@ -2236,6 +2236,13 @@ Poll::Poll(
 		_headerPart->updateDescription();
 	}
 	history()->owner().registerPollView(_poll, _parent);
+	Extera::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"poll_results_before_voting"_q) {
+			_pollVersion = 0;
+			history()->owner().requestViewResize(_parent);
+		}
+	}, _previewLifetime);
 }
 
 QSize Poll::countOptimalSize() {
@@ -2273,9 +2280,8 @@ bool Poll::paintVotes() const {
 	}
 	return Extera::Bool(u"poll_results_before_voting"_q)
 		&& !(_flags & PollData::Flag::HideResultsUntilClose)
-		&& ranges::any_of(_poll->answers, [](const PollAnswer &answer) {
-			return answer.votes > 0;
-		});
+		&& _poll->totalVoters > 0
+		&& _poll->hasVoteCounts();
 }
 
 bool Poll::showVotes() const {
@@ -3420,8 +3426,8 @@ void Poll::Options::updateAnswerVotesFromOriginal(
 	answer.chosen = original.chosen;
 	answer.votes = original.votes;
 	answer.filling = percent / 100.;
-	if (_owner->paintVotes() && answer.votes) {
-		answer.votesCountString = Lang::FormatCountDecimal(answer.votes);
+	if (_owner->paintVotes() && (answer.votes || _owner->_poll->hasVoteCounts())) {
+		answer.votesCountString = QString::number(answer.votes);
 		answer.votesCountWidth = st::normalFont->width(
 			answer.votesCountString);
 	} else {
@@ -3510,8 +3516,12 @@ void Poll::draw(QPainter &p, const PaintContext &context) const {
 	if (width() < st::msgPadding.left() + st::msgPadding.right() + 1) return;
 	auto paintw = width();
 
-	if (_poll->checkResultsReload(context.now)) {
-		history()->session().api().polls().reloadResults(_parent->data());
+	const auto preview = !_voted && !_poll->closed()
+		&& !_poll->hideResultsUntilClose() && !_poll->hasVoteCounts()
+		&& _poll->totalVoters > 0 && _parent->data()->isRegular()
+		&& Extera::Bool(u"poll_results_before_voting"_q);
+	if (_poll->checkResultsReload(context.now, preview)) {
+		history()->session().api().polls().reloadResults(_parent->data(), preview);
 	}
 
 	const auto padding = st::msgPadding;

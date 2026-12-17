@@ -297,9 +297,7 @@ constexpr auto kUnavailableVotes = -2;
 	return poll->publicVotes() && !poll->hideResultsUntilClose()
 		&& !poll->voted() && !poll->closed() && poll->totalVoters > 0
 		&& Extera::Bool(u"poll_results_before_voting"_q)
-		&& ranges::none_of(poll->answers, [](const PollAnswer &a) {
-			return a.votes > 0;
-		});
+		&& !poll->hasVoteCounts();
 }
 
 ListController::ListController(

@@ -171,6 +171,7 @@ bool PollData::applyChanges(const MTPDpoll &poll) {
 	}
 	if (changed2) {
 		std::swap(answers, newAnswers);
+		_hasVoteCounts = false;
 		for (const auto &old : newAnswers) {
 			if (const auto current = answerByOption(old.option)) {
 				current->votes = old.votes;
@@ -206,6 +207,18 @@ bool PollData::applyResults(const MTPPollResults &results) {
 		if (!results.is_min() || results.is_can_view_stats()) {
 			setCanViewStats(results.is_can_view_stats());
 		}
+		// A missing count is not a zero. Only preview a complete breakdown.
+		const auto counts = results.vresults();
+		const auto complete = counts && !answers.empty()
+			&& ranges::all_of(answers, [&](const PollAnswer &answer) {
+				return ranges::any_of(counts->v, [&](const auto &entry) {
+					return entry.match([&](const MTPDpollAnswerVoters &v) {
+						const auto count = v.vvoters();
+						return v.voption().v == answer.option && count
+							&& count->v >= 0 && count->v <= newTotalVoters;
+					});
+				});
+			});
 		if (const auto list = results.vresults()) {
 			for (const auto &result : list->v) {
 				if (applyResultToAnswers(result, results.is_min())) {
@@ -221,6 +234,15 @@ bool PollData::applyResults(const MTPPollResults &results) {
 					changed = true;
 				}
 			}
+		}
+		if (counts || changed) {
+			auto sum = int64(0);
+			for (const auto &answer : answers) {
+				sum += answer.votes;
+			}
+			const auto available = complete && sum >= newTotalVoters;
+			changed |= (_hasVoteCounts != available);
+			_hasVoteCounts = available;
 		}
 		if (const auto recent = results.vrecent_voters()) {
 			const auto recentChanged = !ranges::equal(
@@ -272,7 +294,12 @@ bool PollData::applyResults(const MTPPollResults &results) {
 	});
 }
 
-bool PollData::checkResultsReload(crl::time now) {
+bool PollData::checkResultsReload(crl::time now, bool preview) {
+	if (preview && !_previewRequested) {
+		_previewRequested = true;
+		_lastResultsUpdate = now;
+		return true;
+	}
 	if (_lastResultsUpdate > 0
 		&& _lastResultsUpdate + kShortPollTimeout > now) {
 		return false;

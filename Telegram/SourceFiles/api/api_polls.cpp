@@ -469,14 +469,14 @@ void Polls::close(not_null<HistoryItem*> item) {
 	_pollCloseRequestIds.emplace(itemId, requestId);
 }
 
-void Polls::reloadResults(not_null<HistoryItem*> item) {
+void Polls::reloadResults(not_null<HistoryItem*> item, bool full) {
 	const auto itemId = item->fullId();
 	if (!item->isRegular() || _pollReloadRequestIds.contains(itemId)) {
 		return;
 	}
 	const auto media = item->media();
 	const auto poll = media ? media->poll() : nullptr;
-	const auto pollHash = poll ? poll->hash : uint64(0);
+	const auto pollHash = (poll && !full) ? poll->hash : uint64(0);
 	const auto requestId = _api.request(MTPmessages_GetPollResults(
 		item->history()->peer->input(),
 		MTP_int(item->id),

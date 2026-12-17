@@ -99,7 +99,8 @@ struct PollData {
 	bool closeByTimer();
 	bool applyChanges(const MTPDpoll &poll);
 	bool applyResults(const MTPPollResults &results);
-	[[nodiscard]] bool checkResultsReload(crl::time now);
+	[[nodiscard]] bool checkResultsReload(crl::time now, bool preview);
+	[[nodiscard]] bool hasVoteCounts() const { return _hasVoteCounts; }
 
 	[[nodiscard]] PollAnswer *answerByOption(const QByteArray &option);
 	[[nodiscard]] const PollAnswer *answerByOption(
@@ -151,6 +152,8 @@ private:
 	Flags _flags = Flags();
 	VoteRestriction _voteRestriction = VoteRestriction::None;
 	crl::time _voteRestrictionUpdated = 0;
+	bool _hasVoteCounts = false;
+	bool _previewRequested = false;
 	crl::time _lastResultsUpdate = 0; // < 0 means force reload.
 
 };
