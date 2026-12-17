@@ -98,6 +98,7 @@ private:
 
 	[[nodiscard]] bool showVotes() const;
 	[[nodiscard]] bool paintVotes() const;
+	[[nodiscard]] bool previewVoters() const;
 	[[nodiscard]] PollData::VoteRestriction knownVoteRestriction() const;
 	[[nodiscard]] bool voteRestricted() const;
 	void showVoteRestrictionToast() const;

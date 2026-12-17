@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/polls/info_polls_results_inner_widget.h"
 
 #include "base/unixtime.h"
+#include "extera/extera_config.h"
+#include "extera/extera_text.h"
 #include "boxes/peer_list_box.h"
 #include "core/ui_integration.h"
 #include "data/data_peer.h"
@@ -287,6 +289,19 @@ private:
 
 };
 
+// A minimal poll update can omit every per-option count.
+constexpr auto kLoadingVotes = -1;
+constexpr auto kUnavailableVotes = -2;
+
+[[nodiscard]] bool MissingCounts(not_null<PollData*> poll) {
+	return poll->publicVotes() && !poll->hideResultsUntilClose()
+		&& !poll->voted() && !poll->closed() && poll->totalVoters > 0
+		&& Extera::Bool(u"poll_results_before_voting"_q)
+		&& ranges::none_of(poll->answers, [](const PollAnswer &a) {
+			return a.votes > 0;
+		});
+}
+
 ListController::ListController(
 	not_null<Main::Session*> session,
 	not_null<PollData*> poll,
@@ -299,8 +314,9 @@ ListController::ListController(
 , _api(&_session->mtp()) {
 	const auto i = ranges::find(poll->answers, option, &PollAnswer::option);
 	Assert(i != poll->answers.end());
-	_fullCount = i->votes;
-	_leftToLoad = i->votes;
+	const auto unknown = MissingCounts(poll);
+	_fullCount = unknown ? kLoadingVotes : i->votes;
+	_leftToLoad = unknown ? 1 : i->votes;
 }
 
 Main::Session &ListController::session() const {
@@ -372,6 +388,10 @@ void ListController::loadMoreRows() {
 		}
 		_loadRequestId = 0;
 	}).fail([=] {
+		if (_fullCount.current() == kLoadingVotes) {
+			_leftToLoad = 0;
+			_fullCount = kUnavailableVotes;
+		}
 		_loadRequestId = 0;
 	}).send();
 }
@@ -543,7 +563,8 @@ ListController *CreateAnswerRows(
 		const PollAnswer &answer) {
 	using namespace rpl::mappers;
 
-	if (!answer.votes) {
+	const auto unknown = MissingCounts(poll);
+	if (!answer.votes && !unknown) {
 		return nullptr;
 	}
 
@@ -554,16 +575,14 @@ ListController *CreateAnswerRows(
 		context,
 		answer.option);
 
-	const auto percent = (poll->totalVoters > 0)
-		? (int64(answer.votes) * 100 / poll->totalVoters)
-		: 0;
+	const auto total = poll->totalVoters;
 	const auto phrase = poll->quiz()
 		? tr::lng_polls_answers_count
 		: tr::lng_polls_votes_count;
 	const auto sampleText = phrase(
 			tr::now,
 			lt_count_decimal,
-			answer.votes);
+			unknown ? total : answer.votes);
 	const auto &font = st::boxDividerLabel.style.font;
 	const auto sampleWidth = font->width(sampleText);
 	const auto rightSkip = sampleWidth + font->spacew * 4;
@@ -582,7 +601,7 @@ ListController *CreateAnswerRows(
 	delegate->setContent(content);
 	controller->setDelegate(delegate);
 
-	const auto count = (answer.votes <= kFirstPage)
+	const auto count = unknown ? 1 : (answer.votes <= kFirstPage)
 		? answer.votes
 		: (kFirstPage - kLeavePreloaded);
 	const auto placeholder = container->add(
@@ -591,8 +610,12 @@ ListController *CreateAnswerRows(
 			st::infoCommonGroupsList.item,
 			count));
 
-	controller->count(
-	) | rpl::filter(_1 > 0) | rpl::on_next([=] {
+	rpl::combine(
+		controller->count(),
+		controller->fullCount()
+	) | rpl::filter([](int rows, int full) {
+		return rows > 0 || full == 0 || full == kUnavailableVotes;
+	}) | rpl::on_next([=] {
 		delete placeholder;
 	}, placeholder->lifetime());
 
@@ -600,11 +623,19 @@ ListController *CreateAnswerRows(
 		container.get(),
 		object_ptr<Ui::FlatLabel>(
 			container,
-			rpl::single(
-				TextWithEntities(answer.text)
-					.append(QString::fromUtf8(" \xe2\x80\x94 "))
-					.append(QString::number(percent))
-					.append('%')),
+			controller->fullCount() | rpl::map([text = answer.text, total](int n) {
+				auto label = TextWithEntities(text);
+				label.append(u" — "_q);
+				if (n == kUnavailableVotes) {
+					label.append(Extera::Text(u"Список недоступен"_q, u"Voters unavailable"_q));
+				} else if (n == kLoadingVotes) {
+					label.append(u"…"_q);
+				} else {
+					label.append(QString::number(total > 0 ? int64(n) * 100 / total : 0));
+					label.append('%');
+				}
+				return label;
+			}),
 			st::boxDividerLabel,
 			st::defaultPopupMenu,
 			Core::TextContext({ .session = session })),
@@ -618,7 +649,7 @@ ListController *CreateAnswerRows(
 		header,
 		phrase(
 			lt_count_decimal,
-			controller->fullCount() | rpl::map(_1 + 0.)),
+			controller->fullCount() | rpl::map([](int n) { return float64(std::max(n, 0)); })),
 		st::pollResultsVotesCount);
 	const auto collapse = Ui::CreateChild<Ui::LinkButton>(
 		header,
@@ -635,7 +666,7 @@ ListController *CreateAnswerRows(
 		const auto many = (fullCount > kFirstPage)
 			&& (count > kFirstPage - kLeavePreloaded);
 		collapse->setVisible(many);
-		votes->setVisible(!many);
+		votes->setVisible(!many && fullCount >= 0);
 	}, collapse->lifetime());
 
 	headerWrap->widthValue(

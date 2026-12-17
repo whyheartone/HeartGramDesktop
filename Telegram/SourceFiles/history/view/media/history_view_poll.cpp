@@ -900,7 +900,7 @@ auto Poll::Footer::computeLayout(int innerWidth) const -> Layout {
 		result.kind = Layout::Kind::LinkButton;
 		const auto votedPublic = _owner->_voted
 			&& (_owner->_flags & PollData::Flag::PublicVotes);
-		result.link = (_owner->showVotes() || votedPublic)
+		result.link = (_owner->showVotes() || votedPublic || _owner->previewVoters())
 			? _showResultsLink
 			: _owner->canSendVotes()
 			? _sendVotesLink
@@ -961,7 +961,7 @@ auto Poll::Footer::computeLayout(int innerWidth) const -> Layout {
 QString Poll::Footer::linkButtonText() const {
 	const auto votedPublic = _owner->_voted
 		&& (_owner->_flags & PollData::Flag::PublicVotes);
-	return (_owner->showVotes() || votedPublic)
+	return (_owner->showVotes() || votedPublic || _owner->previewVoters())
 		? tr::lng_polls_view_votes(
 			tr::now,
 			lt_count,
@@ -2272,7 +2272,10 @@ bool Poll::paintVotes() const {
 		return true;
 	}
 	return Extera::Bool(u"poll_results_before_voting"_q)
-		&& !(_flags & PollData::Flag::HideResultsUntilClose);
+		&& !(_flags & PollData::Flag::HideResultsUntilClose)
+		&& ranges::any_of(_poll->answers, [](const PollAnswer &answer) {
+			return answer.votes > 0;
+		});
 }
 
 bool Poll::showVotes() const {
@@ -2371,7 +2374,21 @@ bool Poll::canSendVotes() const {
 	return canVote() && _optionsPart->_hasSelected;
 }
 
+bool Poll::previewVoters() const {
+	return !_voted
+		&& _totalVotes > 0
+		&& (_flags & PollData::Flag::PublicVotes)
+		&& !(_flags & PollData::Flag::HideResultsUntilClose)
+		&& !(_flags & PollData::Flag::Closed)
+		&& _parent->data()->isRegular()
+		&& !canSendVotes()
+		&& Extera::Bool(u"poll_results_before_voting"_q);
+}
+
 bool Poll::showVotersCount() const {
+	if (previewVoters()) {
+		return false;
+	}
 	if (voteRestricted()) {
 		return true;
 	}
@@ -3495,9 +3512,6 @@ void Poll::draw(QPainter &p, const PaintContext &context) const {
 
 	if (_poll->checkResultsReload(context.now)) {
 		history()->session().api().polls().reloadResults(_parent->data());
-	}
-	if (Extera::Bool(u"poll_results_before_voting"_q) && !_voted) {
-		history()->session().api().polls().probeResults(_parent->data());
 	}
 
 	const auto padding = st::msgPadding;

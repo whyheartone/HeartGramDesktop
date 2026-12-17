@@ -2349,7 +2349,9 @@ void BuildChats(SectionBuilder &builder) {
 			u"poll_results_before_voting"_q,
 			tr::lng_extera_poll_results(),
 			{ u"poll"_q },
-			tr::lng_extera_poll_results_about(),
+			rpl::single(Extera::Text(
+				u"В открытом опросе нажмите кнопку под вариантами, чтобы увидеть, кто как проголосовал. Telegram может ограничить просмотр. Ваш голос не отправляется."_q,
+				u"In public polls, use the button below the options to see who voted for each answer. Telegram may restrict access. No vote is sent."_q)),
 			true);
 		AddSwitchGroup(
 			builder,
