@@ -34,6 +34,7 @@
 #include "ui/chat/chat_theme.h"
 #include "ui/effects/path_shift_gradient.h"
 #include "ui/layers/box_content.h"
+#include "window/section_widget.h"
 #include "window/themes/window_theme.h"
 
 namespace AyuFeatures::MessageShot {
@@ -330,7 +331,8 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 		image.setDevicePixelRatio(style::DevicePixelRatio());
 		image.fill(Qt::transparent);
 
-		const auto viewport = QRect(0, 0, width, height);
+		const auto viewport = QRect(QPoint(), image.deviceIndependentSize().toSize());
+		const auto theme = controller->currentChatTheme();
 
 		base::flat_map<not_null<PeerData*>, Ui::PeerUserpicView> userpics;
 		base::flat_map<MsgId, Ui::PeerUserpicView> hiddenSenderUserpics;
@@ -345,9 +347,9 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 
 			const auto displayUserpic = view->displayFromPhoto() || message->isPost();
 
-			const auto rect = QRect(0, 0, width, view->height());
+			const auto rect = QRect(0, 0, viewport.width(), view->height());
 
-			auto context = controller->defaultChatTheme()->preparePaintContext(
+			auto context = theme->preparePaintContext(
 				st.get(),
 				viewport,
 				rect,
@@ -388,10 +390,11 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 			y += view->height();
 		}
 
+		p.end();
 		takingShot = false;
 
 		auto result = addPadding(removeEmptySpaceAround(image));
-		if (!showBackground) {
+		if (!showBackground || result.isNull()) {
 			callback(result, final);
 			return;
 		}
@@ -401,7 +404,13 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 		newResult.fill(makeDefaultBackgroundColor());
 
 		QPainter painter(&newResult);
+		const auto size = result.deviceIndependentSize().toSize();
+		painter.save();
+		Window::SectionWidget::PaintBackground(
+			painter, theme, size, QRect(QPoint(), size), true);
+		painter.restore();
 		painter.drawImage(0, 0, result);
+		painter.end();
 
 		callback(newResult, final);
 	};
