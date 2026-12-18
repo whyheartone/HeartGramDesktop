@@ -3412,7 +3412,9 @@ void Poll::Options::updateAnswerVotesFromOriginal(
 		int percent,
 		int maxVotes,
 		bool showPercent) {
-	if (!_owner->paintVotes() || !showPercent) {
+	const auto visible = _owner->showVotes()
+		|| (_owner->paintVotes() && original.votesKnown);
+	if (!visible || !showPercent) {
 		answer.votesPercent = 0;
 		answer.votesPercentString.clear();
 		answer.votesPercentWidth = 0;
@@ -3426,7 +3428,7 @@ void Poll::Options::updateAnswerVotesFromOriginal(
 	answer.chosen = original.chosen;
 	answer.votes = original.votes;
 	answer.filling = percent / 100.;
-	if (_owner->paintVotes() && (answer.votes || _owner->_poll->hasVoteCounts())) {
+	if (visible && (answer.votes || original.votesKnown)) {
 		answer.votesCountString = QString::number(answer.votes);
 		answer.votesCountWidth = st::normalFont->width(
 			answer.votesCountString);
@@ -3466,7 +3468,7 @@ void Poll::Options::updateAnswerVotes() {
 	const auto totalVotes = _owner->_poll->totalVoters;
 	const auto showPercent = (totalVotes > 0)
 		&& ranges::all_of(_owner->_poll->answers, [=](const PollAnswer &a) {
-			return a.votes <= totalVotes;
+			return (!a.votesKnown && !_owner->showVotes()) || a.votes <= totalVotes;
 		});
 	const auto maxVotes = std::max(1, ranges::max_element(
 		_owner->_poll->answers,
@@ -3485,7 +3487,14 @@ void Poll::Options::updateAnswerVotes() {
 		) | ranges::views::transform(&PollAnswer::votes),
 		ranges::begin(VotesStorage));
 
-	if (showPercent) {
+	if (showPercent && !_owner->showVotes()) {
+		for (auto i = 0; i != count; ++i) {
+			const auto &option = _owner->_poll->answers[i];
+			if (option.votesKnown) {
+				PercentsStorage[i] = int((int64(option.votes) * 100 + totalVotes / 2) / totalVotes);
+			}
+		}
+	} else if (showPercent) {
 		CountNicePercent(
 			gsl::make_span(VotesStorage).subspan(0, count),
 			totalVotes,
@@ -3894,7 +3903,9 @@ void Poll::Options::paintAnswer(
 		}
 	};
 
-	if (animation) {
+	if (!_owner->showVotes() && answer.votesPercentString.isEmpty()) {
+		paintRadio(p, answer, left, top, textPadding, context);
+	} else if (animation) {
 		const auto opacity = animation->opacity.current();
 		if (opacity < 1.) {
 			p.setOpacity(1. - opacity);

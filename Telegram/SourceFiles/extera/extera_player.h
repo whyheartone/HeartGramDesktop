@@ -66,7 +66,10 @@ public:
 	void cancel();
 
 private:
-	void fetch(const QUrl &url, Fn<void(const QByteArray &)> done);
+	void fetch(const QUrl &url, Fn<void(const QByteArray &)> done,
+		QByteArray body = {}, QByteArray token = {}, QByteArray referer = {});
+	enum class Source { Deezer, Better, Binimum, NetEase, QQ };
+	void catalog(LyricsQuery query, Source source, Fn<void(Lines)> store, Fn<void()> miss);
 	// WHY: when lrclib has no synced text, other sources are tried one by one
 	// (the same ones exteraless uses), the plain text is the last resort.
 	void fallbackLyrics(

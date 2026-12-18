@@ -54,6 +54,7 @@ struct PollAnswer {
 	PeerData *addedBy = nullptr;
 	TimeId addedDate = 0;
 	int votes = 0;
+	bool votesKnown = false;
 	bool chosen = false;
 	bool correct = false;
 };

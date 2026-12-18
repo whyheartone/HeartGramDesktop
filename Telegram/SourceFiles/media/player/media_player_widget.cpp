@@ -111,6 +111,7 @@ Widget::Widget(
 		[=](bool over) { markOver(over); },
 		[=](bool lastNonDefault) { return speedLookup(lastNonDefault); },
 		[=](float64 speed) { saveSpeed(speed); })) {
+	_speedController->setMusicCheck([=] { return _type == AudioMsgId::Type::Song; });
 	_speedController->setApplySpeed([=](float64 speed) {
 		instance()->setPlaybackSpeed(speed);
 	});

@@ -784,7 +784,11 @@ SpeedController::SpeedController(
 		if (base::take(_speedBoostConsumedClick)) {
 			return;
 		} else if (_lookup && !_lookupQuality && !_changeQuality) {
-			toggleDefault();
+			if (_isMusic && _isMusic()) {
+				setSpeed(NextMusicSpeed(_lookup(false)));
+			} else {
+				toggleDefault();
+			}
 			save();
 			if (const auto current = menu()) {
 				current->otherEnter();

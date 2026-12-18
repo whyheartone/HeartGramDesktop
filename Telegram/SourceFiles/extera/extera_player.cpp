@@ -9,6 +9,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QUrlQuery>
+#include <QtCore/QXmlStreamReader>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -21,7 +22,7 @@ namespace {
 
 constexpr auto kAmplitudeDuration = crl::time(320);
 constexpr auto kWavePeriod = crl::time(1500);
-constexpr auto kRequestTimeout = 9000;
+constexpr auto kRequestTimeout = 3500;
 constexpr auto kCacheLimit = 40;
 
 [[nodiscard]] QHash<QString, LyricsLoader::Lines> &Cache() {
@@ -82,6 +83,76 @@ constexpr auto kCacheLimit = 40;
 		}
 	}
 	return result;
+}
+
+// Better Lyrics and Binimum use TTML, including nested word spans.
+[[nodiscard]] crl::time TtmlTime(QString value) {
+	auto factor = 1000.;
+	if (value.endsWith(u"ms"_q)) {
+		value.chop(2);
+		factor = 1.;
+	} else if (value.endsWith(u's')) {
+		value.chop(1);
+	}
+	auto seconds = 0.;
+	for (const auto &part : value.split(u':')) {
+		auto ok = false;
+		const auto number = part.toDouble(&ok);
+		if (!ok || !(number >= 0. && number < 86400000.)) {
+			return -1;
+		}
+		seconds = seconds * 60. + number;
+	}
+	return (seconds * factor < 86400000.)
+		? crl::time(std::round(seconds * factor))
+		: -1;
+}
+
+[[nodiscard]] LyricsLoader::Lines ParseTtml(const QString &xml) {
+	auto reader = QXmlStreamReader(xml);
+	auto lines = LyricsLoader::Lines();
+	while (!reader.atEnd()) {
+		reader.readNext();
+		if (reader.isDTD()) {
+			return {};
+		}
+		if (!reader.isStartElement() || reader.name() != u"p") {
+			continue;
+		}
+		auto at = TtmlTime(reader.attributes().value(u"begin"_q).toString());
+		auto text = QString();
+		while (!reader.atEnd()) {
+			reader.readNext();
+			if (reader.isEndElement() && reader.name() == u"p") {
+				break;
+			} else if (reader.isCharacters()) {
+				text += reader.text().toString();
+			} else if (reader.isStartElement()) {
+				const auto attrs = reader.attributes();
+				const auto role = attrs.value(u"ttm:role"_q);
+				if (role == u"x-bg" || role == u"x-translation" || role == u"x-roman") {
+					reader.skipCurrentElement();
+				} else if (at < 0) {
+					at = TtmlTime(attrs.value(u"begin"_q).toString());
+				}
+			}
+		}
+		if (at >= 0 && !text.trimmed().isEmpty()) {
+			lines.push_back({ at, text.simplified() });
+		}
+	}
+	if (reader.hasError()) {
+		return {};
+	}
+	std::stable_sort(lines.begin(), lines.end(), [](const auto &a, const auto &b) {
+		return a.at < b.at;
+	});
+	return lines;
+}
+
+[[nodiscard]] QString MatchKey(QString name) {
+	static const auto decorations = QRegularExpression(u"\\([^)]*\\)|\\[[^]]*\\]"_q);
+	return name.remove(decorations).simplified().toCaseFolded();
 }
 
 } // namespace
@@ -269,7 +340,9 @@ void LyricsLoader::request(const LyricsQuery &query) {
 		if (Cache().size() >= kCacheLimit) {
 			Cache().clear();
 		}
-		Cache().insert(key, lines);
+		if (!lines.empty()) {
+			Cache().insert(key, lines);
+		}
 		if (generation == _generation) {
 			finish(std::move(lines));
 		}
@@ -304,8 +377,10 @@ void LyricsLoader::request(const LyricsQuery &query) {
 		const auto object = QJsonDocument::fromJson(data).object();
 		const auto synced = object.value(u"syncedLyrics"_q).toString();
 		if (!synced.isEmpty()) {
-			store(ParseSynced(synced));
-			return;
+			if (auto lines = ParseSynced(synced); !lines.empty()) {
+				store(std::move(lines));
+				return;
+			}
 		}
 		const auto exactPlain = object.value(u"plainLyrics"_q).toString();
 		if (generation != _generation) {
@@ -335,8 +410,10 @@ void LyricsLoader::request(const LyricsQuery &query) {
 				return fits ? best : QString();
 			};
 			if (const auto best = pick(u"syncedLyrics"_q); !best.isEmpty()) {
-				store(ParseSynced(best));
-				return;
+				if (auto lines = ParseSynced(best); !lines.empty()) {
+					store(std::move(lines));
+					return;
+				}
 			}
 			// WHY: some tracks only have plain text on lrclib, it is the last resort
 			// after the other sources.
@@ -344,13 +421,10 @@ void LyricsLoader::request(const LyricsQuery &query) {
 			if (plain.isEmpty()) {
 				plain = exactPlain;
 			}
-			fallbackLyrics(
-				name,
-				artist,
-				query.album.trimmed(),
-				duration,
-				plain,
-				store);
+			const auto cleaned = LyricsQuery{ artist, name, query.album.trimmed(), duration };
+			catalog(cleaned, Source::Deezer, store, [=] {
+				fallbackLyrics(name, artist, cleaned.album, duration, plain, store);
+			});
 		});
 	});
 }
@@ -488,14 +562,216 @@ void LyricsLoader::fallbackLyrics(
 	});
 }
 
-void LyricsLoader::fetch(const QUrl &url, Fn<void(const QByteArray &)> done) {
+// Same catalog requests as HeartGram Android (exteraGram LyricsSources).
+void LyricsLoader::catalog(
+		LyricsQuery query,
+		Source source,
+		Fn<void(Lines)> store,
+		Fn<void()> miss) {
+	if (query.artist.isEmpty()) {
+		miss();
+		return;
+	}
+	const auto next = [=] {
+		if (source == Source::QQ) {
+			miss();
+		} else {
+			catalog(query, Source(int(source) + 1), store, miss);
+		}
+	};
+	const auto accept = [=](Lines lines) {
+		if (lines.empty()) {
+			next();
+		} else {
+			store(std::move(lines));
+		}
+	};
+	const auto search = query.artist + u' ' + query.title;
+	auto url = QUrl();
+	auto items = QUrlQuery();
+	auto referer = QByteArray();
+	switch (source) {
+	case Source::Deezer:
+		url = QUrl(u"https://api.deezer.com/search"_q);
+		items.addQueryItem(u"q"_q, search);
+		items.addQueryItem(u"limit"_q, u"10"_q);
+		break;
+	case Source::Better:
+	case Source::Binimum: {
+		const auto better = source == Source::Better;
+		url = QUrl(better ? u"https://lyrics-api.boidu.dev/getLyrics"_q
+			: u"https://lyrics-api.binimum.org/"_q);
+		items.addQueryItem(better ? u"s"_q : u"track"_q, query.title);
+		items.addQueryItem(better ? u"a"_q : u"artist"_q, query.artist);
+		if (query.durationSec > 0) {
+			items.addQueryItem(better ? u"d"_q : u"duration"_q, QString::number(query.durationSec));
+		}
+		if (!query.album.isEmpty()) {
+			items.addQueryItem(better ? u"al"_q : u"album"_q, query.album);
+		}
+	} break;
+	case Source::NetEase:
+		url = QUrl(u"https://music.163.com/api/cloudsearch/pc"_q);
+		referer = "https://music.163.com/";
+		items.addQueryItem(u"s"_q, search);
+		items.addQueryItem(u"type"_q, u"1"_q);
+		items.addQueryItem(u"limit"_q, u"10"_q);
+		break;
+	case Source::QQ:
+		url = QUrl(u"https://c.y.qq.com/soso/fcgi-bin/client_search_cp"_q);
+		referer = "https://y.qq.com/";
+		items.addQueryItem(u"w"_q, search);
+		items.addQueryItem(u"format"_q, u"json"_q);
+		items.addQueryItem(u"p"_q, u"1"_q);
+		items.addQueryItem(u"n"_q, u"10"_q);
+		break;
+	}
+	url.setQuery(items);
+	fetch(url, [=](const QByteArray &bytes) {
+		const auto root = QJsonDocument::fromJson(bytes).object();
+		if (source == Source::Better) {
+			accept(ParseTtml(root.value(u"ttml"_q).toString()));
+			return;
+		}
+		const auto net = source == Source::NetEase;
+		const auto qq = source == Source::QQ;
+		const auto bin = source == Source::Binimum;
+		const auto rows = net ? root.value(u"result"_q).toObject().value(u"songs"_q).toArray()
+			: qq ? root.value(u"data"_q).toObject().value(u"song"_q).toObject().value(u"list"_q).toArray()
+			: root.value(bin ? u"results"_q : u"data"_q).toArray();
+		auto best = QString();
+		auto delta = 6;
+		for (const auto &entry : rows) {
+			const auto row = entry.toObject();
+			const auto title = row.value(net ? u"name"_q : qq ? u"songname"_q
+				: bin ? u"track_name"_q : u"title_short"_q).toString(row.value(u"title"_q).toString());
+			if (MatchKey(title) != MatchKey(query.title)) {
+				continue;
+			}
+			auto artists = QStringList();
+			if (net || qq) {
+				for (const auto &a : row.value(net ? u"ar"_q : u"singer"_q).toArray()) {
+					artists.push_back(a.toObject().value(u"name"_q).toString());
+				}
+			} else {
+				artists.push_back(bin ? row.value(u"artist_name"_q).toString()
+					: row.value(u"artist"_q).toObject().value(u"name"_q).toString());
+			}
+			const auto artist = MatchKey(query.artist);
+			if (!std::any_of(artists.begin(), artists.end(), [&](const QString &a) {
+				const auto key = MatchKey(a);
+				return !key.isEmpty() && (artist == key || artist.startsWith(key + u',')
+					|| artist.startsWith(key + u" feat."_q) || artist.startsWith(key + u" & "_q));
+			})) {
+				continue;
+			}
+			const auto seconds = net ? qRound(row.value(u"dt"_q).toDouble() / 1000.)
+				: row.value(qq ? u"interval"_q : u"duration"_q).toInt();
+			const auto diff = (seconds > 0 && query.durationSec > 0)
+				? std::abs(seconds - query.durationSec) : 0;
+			const auto id = row.value(bin ? u"lyricsUrl"_q : qq ? u"songmid"_q : u"id"_q).toVariant().toString();
+			if (!id.isEmpty() && diff < delta) {
+				if (bin) {
+					const auto link = QUrl(id);
+					if (link.scheme() != u"https"_q || link.host() != u"lrc.red"_q
+						|| !link.userInfo().isEmpty() || link.port(443) != 443) {
+						continue;
+					}
+				}
+				best = id;
+				delta = diff;
+			}
+		}
+		if (best.isEmpty()) {
+			next();
+		} else if (bin) {
+			fetch(QUrl(best), [=](const QByteArray &xml) {
+				accept(ParseTtml(QString::fromUtf8(xml)));
+			});
+		} else if (net || qq) {
+			auto link = QUrl(net ? u"https://music.163.com/api/song/lyric?lv=-1&kv=-1&tv=-1"_q
+				: u"https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?format=json&nobase64=1"_q);
+			auto args = QUrlQuery(link);
+			args.addQueryItem(net ? u"id"_q : u"songmid"_q, best);
+			link.setQuery(args);
+			fetch(link, [=](const QByteArray &body) {
+				const auto obj = QJsonDocument::fromJson(body).object();
+				auto lrc = (net ? obj.value(u"lrc"_q).toObject() : obj).value(u"lyric"_q).toString();
+				lrc.replace(u"&#10;"_q, u"\n"_q).replace(u"&amp;"_q, u"&"_q);
+				accept(ParseSynced(lrc));
+			}, {}, {}, referer);
+		} else {
+			fetch(QUrl(u"https://auth.deezer.com/login/anonymous?jo=p&rto=c&i=c"_q), [=](const QByteArray &auth) {
+				const auto token = QJsonDocument::fromJson(auth).object().value(u"jwt"_q).toString().toUtf8();
+				if (token.isEmpty()) {
+					next();
+					return;
+				}
+				const auto body = QJsonDocument(QJsonObject{
+					{ u"query"_q, u"query TrackLyrics($trackId: String!) { track(trackId: $trackId) { lyrics { text synchronizedLines { milliseconds line } synchronizedWordByWordLines { start words { word } } } } }"_q },
+					{ u"variables"_q, QJsonObject{ { u"trackId"_q, best } } },
+				}).toJson(QJsonDocument::Compact);
+				fetch(QUrl(u"https://pipe.deezer.com/api"_q), [=](const QByteArray &data) {
+					const auto lyrics = QJsonDocument::fromJson(data).object().value(u"data"_q)
+						.toObject().value(u"track"_q).toObject().value(u"lyrics"_q).toObject();
+					auto lines = Lines();
+					for (const auto words : { false, true }) {
+						const auto list = lyrics.value(words ? u"synchronizedWordByWordLines"_q : u"synchronizedLines"_q).toArray();
+						for (const auto &part : list) {
+							const auto row = part.toObject();
+							auto text = row.value(u"line"_q).toString();
+							for (const auto &word : row.value(u"words"_q).toArray()) {
+								text += word.toObject().value(u"word"_q).toString();
+							}
+							auto ok = false;
+							const auto ms = row.value(words ? u"start"_q : u"milliseconds"_q).toVariant().toLongLong(&ok);
+							if (ok && ms >= 0 && !text.trimmed().isEmpty()
+								&& (lines.empty() || ms >= lines.back().at)) {
+								lines.push_back({ ms, text.trimmed() });
+							}
+						}
+						if (!lines.empty()) {
+							break;
+						}
+					}
+					accept(lines.empty() ? ParsePlain(lyrics.value(u"text"_q).toString()) : std::move(lines));
+				}, body, token);
+			});
+		}
+	}, {}, {}, referer);
+}
+
+void LyricsLoader::fetch(
+		const QUrl &url,
+		Fn<void(const QByteArray &)> done,
+		QByteArray body,
+		QByteArray token,
+		QByteArray referer) {
+	if (!Extera::Bool(u"player_lyrics"_q)) {
+		finish({});
+		return;
+	}
 	auto request = QNetworkRequest(url);
 	request.setHeader(
 		QNetworkRequest::UserAgentHeader,
 		u"HeartGram Desktop (https://t.me/whyheartone)"_q);
 	request.setTransferTimeout(kRequestTimeout);
-	const auto reply = _manager->get(request);
+	if (!referer.isEmpty()) {
+		request.setRawHeader("Referer", referer);
+	}
+	if (!token.isEmpty()) {
+		request.setRawHeader("Authorization", "Bearer " + token);
+		request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
+	}
+	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+	const auto reply = body.isEmpty() ? _manager->get(request) : _manager->post(request, body);
 	_reply = reply;
+	constexpr auto kMaxBytes = 2 * 1024 * 1024;
+	QObject::connect(reply, &QNetworkReply::readyRead, [=] {
+		if (reply->bytesAvailable() > kMaxBytes) {
+			reply->abort();
+		}
+	});
 	QObject::connect(reply, &QNetworkReply::finished, [=] {
 		const auto data = (reply->error() == QNetworkReply::NoError)
 			? reply->readAll()
@@ -504,7 +780,11 @@ void LyricsLoader::fetch(const QUrl &url, Fn<void(const QByteArray &)> done) {
 		if (_reply.data() == reply) {
 			_reply = nullptr;
 		}
-		done(data);
+		if (Extera::Bool(u"player_lyrics"_q)) {
+			done(data);
+		} else {
+			finish({});
+		}
 	});
 }
 

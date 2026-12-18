@@ -175,6 +175,8 @@ bool PollData::applyChanges(const MTPDpoll &poll) {
 		for (const auto &old : newAnswers) {
 			if (const auto current = answerByOption(old.option)) {
 				current->votes = old.votes;
+				current->votesKnown = old.votesKnown;
+				_hasVoteCounts |= old.votesKnown;
 				current->chosen = old.chosen;
 				current->correct = old.correct;
 			}
@@ -207,18 +209,21 @@ bool PollData::applyResults(const MTPPollResults &results) {
 		if (!results.is_min() || results.is_can_view_stats()) {
 			setCanViewStats(results.is_can_view_stats());
 		}
-		// A missing count is not a zero. Only preview a complete breakdown.
+		// Telegram can return counts for only some options.
 		const auto counts = results.vresults();
-		const auto complete = counts && !answers.empty()
-			&& ranges::all_of(answers, [&](const PollAnswer &answer) {
-				return ranges::any_of(counts->v, [&](const auto &entry) {
+		if (newTotalVoters != totalVoters || (counts && !results.is_min())) {
+			for (auto &answer : answers) {
+				if (answer.votesKnown && (!counts || !ranges::any_of(counts->v, [&](const auto &entry) {
 					return entry.match([&](const MTPDpollAnswerVoters &v) {
-						const auto count = v.vvoters();
-						return v.voption().v == answer.option && count
-							&& count->v >= 0 && count->v <= newTotalVoters;
+						return v.voption().v == answer.option && v.vvoters();
 					});
-				});
-			});
+				}))) {
+					answer.votesKnown = false;
+					answer.votes = 0;
+					changed = true;
+				}
+			}
+		}
 		if (const auto list = results.vresults()) {
 			for (const auto &result : list->v) {
 				if (applyResultToAnswers(result, results.is_min())) {
@@ -235,15 +240,16 @@ bool PollData::applyResults(const MTPPollResults &results) {
 				}
 			}
 		}
-		if (counts || changed) {
-			auto sum = int64(0);
-			for (const auto &answer : answers) {
-				sum += answer.votes;
+		auto available = false;
+		for (auto &answer : answers) {
+			if (answer.votesKnown && answer.votes > newTotalVoters) {
+				answer.votesKnown = false;
+				changed = true;
 			}
-			const auto available = complete && sum >= newTotalVoters;
-			changed |= (_hasVoteCounts != available);
-			_hasVoteCounts = available;
+			available |= answer.votesKnown;
 		}
+		changed |= (_hasVoteCounts != available);
+		_hasVoteCounts = available;
 		if (const auto recent = results.vrecent_voters()) {
 			const auto recentChanged = !ranges::equal(
 				recentVoters,
@@ -329,7 +335,8 @@ bool PollData::applyResultToAnswers(
 		}
 		auto changed = false;
 		if (const auto count = voters.vvoters()) {
-			if (answer->votes != count->v) {
+			if (answer->votes != count->v || !answer->votesKnown) {
+				answer->votesKnown = (count->v >= 0);
 				answer->votes = count->v;
 				changed = true;
 			}

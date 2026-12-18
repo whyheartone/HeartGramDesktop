@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/polls/info_polls_results_widget.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "mtproto/mtproto_response.h"
 #include "ui/effects/skeleton_rows.h"
 #include "ui/widgets/buttons.h"
 #include "ui/wrap/slide_wrap.h"
@@ -292,12 +293,13 @@ private:
 // A minimal poll update can omit every per-option count.
 constexpr auto kLoadingVotes = -1;
 constexpr auto kUnavailableVotes = -2;
+constexpr auto kVoteRequired = -3;
 
-[[nodiscard]] bool MissingCounts(not_null<PollData*> poll) {
+[[nodiscard]] bool MissingCounts(not_null<PollData*> poll, const PollAnswer &answer) {
 	return poll->publicVotes() && !poll->hideResultsUntilClose()
 		&& !poll->voted() && !poll->closed() && poll->totalVoters > 0
 		&& Extera::Bool(u"poll_results_before_voting"_q)
-		&& !poll->hasVoteCounts();
+		&& !answer.votesKnown;
 }
 
 ListController::ListController(
@@ -312,7 +314,7 @@ ListController::ListController(
 , _api(&_session->mtp()) {
 	const auto i = ranges::find(poll->answers, option, &PollAnswer::option);
 	Assert(i != poll->answers.end());
-	const auto unknown = MissingCounts(poll);
+	const auto unknown = MissingCounts(poll, *i);
 	_fullCount = unknown ? kLoadingVotes : i->votes;
 	_leftToLoad = unknown ? 1 : i->votes;
 }
@@ -385,10 +387,12 @@ void ListController::loadMoreRows() {
 			delegate()->peerListRefreshRows();
 		}
 		_loadRequestId = 0;
-	}).fail([=] {
-		if (_fullCount.current() == kLoadingVotes) {
+	}).fail([=](const MTP::Error &error) {
+		if (!_count.current()) {
 			_leftToLoad = 0;
-			_fullCount = kUnavailableVotes;
+			_fullCount = (error.type() == u"POLL_VOTE_REQUIRED"_q)
+				? kVoteRequired
+				: kUnavailableVotes;
 		}
 		_loadRequestId = 0;
 	}).send();
@@ -561,7 +565,7 @@ ListController *CreateAnswerRows(
 		const PollAnswer &answer) {
 	using namespace rpl::mappers;
 
-	const auto unknown = MissingCounts(poll);
+	const auto unknown = MissingCounts(poll, answer);
 	if (!answer.votes && !unknown) {
 		return nullptr;
 	}
@@ -612,7 +616,7 @@ ListController *CreateAnswerRows(
 		controller->count(),
 		controller->fullCount()
 	) | rpl::filter([](int rows, int full) {
-		return rows > 0 || full == 0 || full == kUnavailableVotes;
+		return rows > 0 || full == 0 || full <= kUnavailableVotes;
 	}) | rpl::on_next([=] {
 		delete placeholder;
 	}, placeholder->lifetime());
@@ -624,7 +628,9 @@ ListController *CreateAnswerRows(
 			controller->fullCount() | rpl::map([text = answer.text, total](int n) {
 				auto label = TextWithEntities(text);
 				label.append(u" — "_q);
-				if (n == kUnavailableVotes) {
+				if (n == kVoteRequired) {
+					label.append(Extera::Text(u"Список после голосования"_q, u"Vote to see voters"_q));
+				} else if (n == kUnavailableVotes) {
 					label.append(Extera::Text(u"Список недоступен"_q, u"Voters unavailable"_q));
 				} else if (n == kLoadingVotes) {
 					label.append(u"…"_q);

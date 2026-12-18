@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <array>
+
 #include "base/timer.h"
 #include "media/media_common.h"
 #include "ui/effects/animations.h"
@@ -135,6 +137,17 @@ void FillPlayerSpeedMenu(
 	rpl::producer<float64> value,
 	Fn<void(float64)> callback);
 
+inline constexpr auto kMusicSpeeds = std::array<float64, 6>{ 0.5, 1., 1.2, 1.5, 1.7, 2. };
+
+[[nodiscard]] inline float64 NextMusicSpeed(float64 current) {
+	for (const auto speed : kMusicSpeeds) {
+		if (speed > current + 0.001) {
+			return speed;
+		}
+	}
+	return kMusicSpeeds.front();
+}
+
 class SpeedController final : public WithDropdownController {
 public:
 	SpeedController(
@@ -153,6 +166,7 @@ public:
 	void reloadFromLookup();
 	void setQualities(std::vector<VideoQuality> qualities);
 	void setApplySpeed(Fn<void(float64)> apply);
+	void setMusicCheck(Fn<bool()> check) { _isMusic = std::move(check); }
 
 private:
 	void fillMenu(not_null<Ui::DropdownMenu*> menu) override;
@@ -174,6 +188,7 @@ private:
 	Fn<float64(bool lastNonDefault)> _lookup;
 	Fn<void(float64)> _change;
 	Fn<void(float64)> _applySpeed;
+	Fn<bool()> _isMusic;
 	base::Timer _speedBoostTimer;
 	base::Timer _speedBoostSettleTimer;
 	QPoint _speedBoostLastPosition;

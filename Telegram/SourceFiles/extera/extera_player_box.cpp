@@ -396,8 +396,11 @@ void ShowPlayerSettings(
 		add(
 			u"player_line_progress"_q,
 			Tr("Прогресс строки", "Line progress"));
+		add(u"player_lyrics_left"_q, Tr("Текст песни слева", "Lyrics on the left"));
+		add(u"player_queue_right"_q, Tr("Очередь справа", "Queue on the right"));
 		add(u"player_lyrics_soft_glow"_q, Tr("Мягкое свечение текста песни", "Soft lyric glow"));
 		add(u"player_lyrics_google_sans"_q, Tr("Google Sans в тексте песни", "Google Sans for lyrics"));
+		add(u"player_google_sans"_q, Tr("Google Sans во всём плеере", "Google Sans throughout the player"));
 		add(u"player_change_pitch"_q, Tr("Менять тон", "Change pitch"));
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 	}));
