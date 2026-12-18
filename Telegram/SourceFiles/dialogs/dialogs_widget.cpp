@@ -112,6 +112,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QMimeData>
 #include <QtGui/QTextBlock>
+#include <QtGui/QWindow>
+#include <QtGui/QWheelEvent>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
 
@@ -514,8 +516,50 @@ Widget::Widget(
 	) | rpl::on_next(crl::guard(_inner, [=] {
 		_inner->parentGeometryChanged();
 	}), lifetime());
+	// Only interpolate discrete wheel notches. Leave precision gestures,
+	// momentum, horizontal navigation and modified wheel events to ElasticScroll.
+	_scroll->setCustomWheelProcess([=](not_null<QWheelEvent*> e) {
+		const auto handle = window()->windowHandle();
+		if (e->phase() != Qt::NoScrollPhase || !e->pixelDelta().isNull()
+			|| e->angleDelta().x() || !e->angleDelta().y()
+			|| e->angleDelta().y() % 120 || e->modifiers() != Qt::NoModifier
+			|| !handle || !handle->isExposed() || anim::Disabled()
+			|| Extera::Bool(u"weak_device_mode"_q)
+			|| _scroll->position().overscroll || _scrollToAnimation.animating()
+			|| _scroll->movement() != Ui::ElasticScrollMovement::None) {
+			_wheelMotion.reset();
+			return false;
+		}
+		const auto delta = -Ui::ScrollDelta(e).y();
+		const auto top = _scroll->scrollTop();
+		const auto limit = _scroll->scrollTopMax();
+		if (!delta || limit <= 0 || top < 0 || top > limit) {
+			_wheelMotion.reset();
+			return false;
+		}
+		const auto pending = (_wheelMotion && _wheelMotion->last == top)
+			? _wheelMotion->target - top
+			: 0;
+		const auto carry = ((pending > 0) == (delta > 0)) ? pending : 0;
+		const auto target = std::clamp(top + carry + delta, 0, limit);
+		if (target == top) {
+			_wheelMotion.reset();
+			return false;
+		}
+		// Several wheel events can arrive before Qt presents the next frame.
+		const auto start = (carry && _wheelMotion->from == top)
+			? _wheelMotion->started
+			: crl::now();
+		_wheelMotion = WheelMotion{ top, target, top, start };
+		_wheelFrames.request(handle);
+		e->accept();
+		return true;
+	});
 	_scroll->scrolls(
 	) | rpl::on_next([=] {
+		if (_wheelMotion && _wheelMotion->last != _scroll->scrollTop()) {
+			_wheelMotion.reset();
+		}
 		listScrollUpdated();
 	}, lifetime());
 
@@ -1157,6 +1201,7 @@ void Widget::setupScrollUpButton() {
 
 void Widget::setupTouchChatPreview() {
 	_scroll->setCustomTouchProcess([=](not_null<QTouchEvent*> e) {
+		_wheelMotion.reset();
 		return _inner->processTouchEvent(e);
 	});
 	_inner->touchCancelRequests() | rpl::on_next([=] {
@@ -2314,6 +2359,7 @@ void Widget::changeOpenedSubsection(
 		FnMut<void()> change,
 		bool fromRight,
 		anim::type animated) {
+	_wheelMotion.reset();
 	if (isHidden()) {
 		animated = anim::type::instant;
 	}
@@ -2593,6 +2639,7 @@ void Widget::showSearchInTopBar(anim::type animated) {
 }
 
 void Widget::switchToChatsFilter(FilterId id) {
+	_wheelMotion.reset();
 	const auto was = _inner->filterId();
 	_chatsFilterForTopBarSuggestion = id;
 	const auto animated = (was != id)
@@ -2793,6 +2840,7 @@ void Widget::raiseWithTooltip() {
 }
 
 void Widget::scrollToDefault(bool verytop) {
+	_wheelMotion.reset();
 	if (verytop) {
 		//_scroll->verticalScrollBar()->setMinimum(0);
 	}
@@ -4096,6 +4144,36 @@ void Widget::dropEvent(QDropEvent *e) {
 			return;
 		}
 		e->setDropAction(Qt::IgnoreAction);
+	}
+}
+
+void Widget::wheelFrame() {
+	if (!_wheelMotion) {
+		return;
+	}
+	const auto handle = window()->windowHandle();
+	auto &motion = *_wheelMotion;
+	if (!handle || !handle->isExposed() || !_scroll->isVisible()
+		|| _scroll->scrollTop() != motion.last || _scroll->position().overscroll
+		|| _scroll->movement() != Ui::ElasticScrollMovement::None
+		|| _scrollToAnimation.animating()) {
+		_wheelMotion.reset();
+		return;
+	}
+	const auto t = std::clamp((crl::now() - motion.started) / 135., 0., 1.);
+	const auto left = 1. - t;
+	const auto next = motion.target + int(base::SafeRound(
+		(motion.from - motion.target) * left * left * left));
+	const auto top = std::clamp(next, 0, std::max(0, _scroll->scrollTopMax()));
+	const auto changed = (motion.last != top);
+	motion.last = top;
+	if (top == motion.target || top != next) {
+		_wheelMotion.reset();
+	} else {
+		_wheelFrames.request(handle);
+	}
+	if (changed) {
+		_scroll->scrollToY(top);
 	}
 }
 

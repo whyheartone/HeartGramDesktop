@@ -5215,9 +5215,20 @@ void InnerWidget::visibleTopBottomUpdated(
 		}
 		_listViews->moved();
 	}
+	// A smooth wheel step can move by just one pixel. Avoid resolving the
+	// same preload range again until either boundary crosses a row.
+	const auto row = std::max(1, int(_st->height));
+	const auto span = visibleBottom - visibleTop;
+	const auto ahead = span * (PreloadHeightsCount + 1);
+	const auto preload = (_state != WidgetState::Default)
+		|| visibleTop == _visibleTop || span != _visibleBottom - _visibleTop
+		|| visibleTop / row != _visibleTop / row
+		|| (visibleTop + ahead - 1) / row != (_visibleTop + ahead - 1) / row;
 	_visibleTop = visibleTop;
 	_visibleBottom = visibleBottom;
-	preloadRowsData();
+	if (preload) {
+		preloadRowsData();
+	}
 	const auto loadTill = _visibleTop
 		+ PreloadHeightsCount * (_visibleBottom - _visibleTop);
 	if (_state == WidgetState::Filtered && loadTill >= peerSearchOffset()) {

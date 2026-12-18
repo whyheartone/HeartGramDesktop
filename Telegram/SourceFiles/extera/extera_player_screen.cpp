@@ -1139,7 +1139,7 @@ private:
 	void paintSeek(QPainter &p, const PlayerPalette &c);
 	void paintTransport(QPainter &p, const PlayerPalette &c);
 	void paintToolbar(QPainter &p, const PlayerPalette &c);
-	void paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha);
+	void paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha, const QRegion &dirty);
 	void paintQueue(
 		QPainter &p,
 		const PlayerPalette &c,
@@ -1231,6 +1231,7 @@ private:
 	int _coverScaledSize = 0;
 	crl::time _positionAt = 0;
 	crl::time _rhythmLast = 0;
+	crl::time _lastRasterMotion = 0;
 	float64 _rhythmAngle = 0.;
 	float64 _presence = 0.;
 	float64 _energy = 0.;
@@ -1363,7 +1364,7 @@ Screen::Screen(
 	_handle.jump(D(4.));
 	_bubble.setup(0.6, 800., 0.01);
 	_lyricScroll.setup(1., 125., 0.05);
-	_queueScroll.setup(1., 600., 0.5);
+	_queueScroll.setup(1., 460., 0.08);
 	_drag.setup(0.8, 380., 0.5);
 	_playIcon.setup(1., 700., 0.002);
 	const auto skipIcon = [&] {
@@ -2251,7 +2252,7 @@ void Screen::updateControlTargets() {
 // Follow Qt's per-window presentation requests on fast displays. Do not
 // change the global animation timer, poll the audio thread or spin when hidden.
 bool Screen::requestDisplayFrame() {
-	if (!_shown || _raster || anim::Disabled()) {
+	if (!_shown || _closing || anim::Disabled()) {
 		return false;
 	}
 	const auto handle = window()->windowHandle();
@@ -2325,10 +2326,10 @@ bool Screen::frame(crl::time now) {
 	progress |= stepOne(_bubble);
 	step(_drag);
 	transport |= stepOne(_playIcon);
-	step(_queueScroll);
-	if (_modeValue == 1 || _lyricsAlpha.value > 0.) {
-		step(_lyricScroll);
-	}
+	const auto queueMoving = stepOne(_queueScroll);
+	const auto lyricsMoving = (_modeValue == 1 || _lyricsAlpha.value > 0.)
+		&& stepOne(_lyricScroll);
+	const auto scrolling = queueMoving || lyricsMoving;
 	const auto speed = Core::App().settings().audioPlaybackSpeed(false);
 	if (_playing && !_lyrics.empty()) {
 		updateLyricIndex(true);
@@ -2370,10 +2371,13 @@ bool Screen::frame(crl::time now) {
 	const auto spinner = !_hasCover && _coverLoading && !anim::Disabled();
 	const auto loading = _loading && !_playing && !anim::Disabled();
 	const auto rhythm = rhythmActive() || (_presence > 0.003) || liveActive();
-	if (rhythm) {
+	// Keep input and text at display cadence even on the CPU fallback.
+	// Only the expensive full-window software gradient has a lower budget.
+	if (rhythm && (!_raster || now - _lastRasterMotion >= 15)) {
+		_lastRasterMotion = now;
 		updateBackdrop(false);
 	}
-	if (running || spinner || ((transport || cover || progress)
+	if (running || spinner || ((transport || cover || progress || scrolling)
 		&& (_drag.value != 0. || _showAnimation.value(1.) < 1.))) {
 		update();
 	} else {
@@ -2391,17 +2395,26 @@ bool Screen::frame(crl::time now) {
 		if (progress || waving || _seeking || _rewindDirection) {
 			update(oldProgress.united(progressRect()));
 		}
-		if (lines || (_lyricsAlpha.value > 0.01 && _playing
-			&& (_manualScrollUntil > 0
-				|| (_lyricIndex >= 0 && (Extera::Bool(u"player_line_progress"_q)
-					|| Extera::Bool(u"player_lyrics_soft_glow"_q)))))) {
+		if (scrolling || lines || (_lyricsAlpha.value > 0.01
+			&& _playing && _manualScrollUntil > 0)) {
 			update(stageRect().toAlignedRect());
+		} else if (_lyricsAlpha.value > 0.01 && _playing && _lyricIndex >= 0
+			&& (Extera::Bool(u"player_line_progress"_q)
+				|| Extera::Bool(u"player_lyrics_soft_glow"_q))) {
+			// Once scrolling settles, karaoke only changes the active phrase.
+			for (const auto &[index, rect] : _lineRects) {
+				if (index == _lyricIndex) {
+					const auto pad = D(16.);
+					update(rect.adjusted(-pad, -pad, pad, pad).toAlignedRect());
+					break;
+				}
+			}
 		}
-		if (_queueAlpha.value > 0.01 && _playing && !_equalizerRect.isEmpty()) {
+		if (!queueMoving && _queueAlpha.value > 0.01 && _playing && !_equalizerRect.isEmpty()) {
 			update(_equalizerRect);
 		}
 	}
-	return running || transport || cover || progress
+	return running || scrolling || transport || cover || progress
 		|| waving || lines || spinner || loading
 		|| rhythm || _seeking || _rewindDirection;
 }
@@ -2985,14 +2998,16 @@ void Screen::showSpeedMenu() {
 }
 
 void Screen::wheelEvent(QWheelEvent *e) {
-	const auto delta = e->angleDelta().y();
+	const auto distance = e->pixelDelta().isNull()
+		? e->angleDelta().y() * 0.8
+		: float64(e->pixelDelta().y());
 	if (_modeValue == 2 && stageRect().contains(e->position())) {
 		const auto rows = int(filteredQueue().size());
 		const auto max = std::max(
 			0.,
 			float64(rows * S(56)) - rectOf(Id::QueueRow).height());
 		_queueScroll.to(std::clamp(
-			_queueScroll.target - delta * 0.8,
+			_queueScroll.target - distance,
 			0.,
 			max));
 		ensureFrames();
@@ -3001,7 +3016,7 @@ void Screen::wheelEvent(QWheelEvent *e) {
 			_manualScrollUntil = crl::now() + kManualScrollHold;
 		}
 		_lyricScroll.to(std::clamp(
-			_lyricScroll.target - delta * 0.8,
+			_lyricScroll.target - distance,
 			0.,
 			std::max(0., _lyricsContentHeight)));
 		ensureFrames();
@@ -3120,7 +3135,7 @@ void Screen::paintEvent(QPaintEvent *e) {
 			: Smooth(_mode.value);
 		const auto swapping = _g.landscape && _panelShift.value * _panelShift.target < 0.;
 		if (_lyricsAlpha.value > 0.01 && !(swapping && _modeValue == 1)) {
-			paintLyrics(p, c, Clamp01(_lyricsAlpha.value) * mode);
+			paintLyrics(p, c, Clamp01(_lyricsAlpha.value) * mode, e->region());
 		}
 		if (_queueAlpha.value > 0.01 && !(swapping && _modeValue == 2)) {
 			paintQueue(p, c, Clamp01(_queueAlpha.value) * mode, e->region());
@@ -3816,7 +3831,11 @@ void Screen::paintToolbar(QPainter &p, const PlayerPalette &c) {
 	segment(Id::Queue, 1);
 }
 
-void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
+void Screen::paintLyrics(
+		QPainter &p,
+		const PlayerPalette &c,
+		float64 alpha,
+		const QRegion &dirty) {
 	const auto stage = stageRect();
 	p.save();
 	p.setOpacity(p.opacity() * alpha);
@@ -3897,6 +3916,7 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 
 	const auto fade = D(48.);
 	const auto offset = scroll - inset;
+	const auto cullLines = p.worldTransform().isIdentity();
 	const auto at = std::lower_bound(_layoutTop.begin(), _layoutTop.end(), offset);
 	const auto first = std::max(0, int(at - _layoutTop.begin()) - 1);
 	for (auto i = first; i != int(_layouts.size()); ++i) {
@@ -3910,6 +3930,10 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 			continue;
 		}
 		_lineRects.emplace_back(i, QRectF(stage.left() + side, top, width, height));
+		if (cullLines && !dirty.intersects(QRectF(
+				stage.left(), top - D(16.), stage.width(), height + D(32.)).toAlignedRect())) {
+			continue;
+		}
 		const auto edge = std::min(
 			(top + height / 2.) - stage.top(),
 			stage.bottom() - (top + height / 2.));

@@ -15,7 +15,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/swipe_handler_data.h"
 #include "ui/effects/animations.h"
 #include "ui/userpic_view.h"
+#include "ui/ui_frame_requester.h"
 #include "window/section_widget.h"
+
+#include <optional>
 
 class ChannelData;
 
@@ -182,6 +185,7 @@ private:
 
 	void chosenRow(const ChosenRow &row);
 	void listScrollUpdated();
+	void wheelFrame();
 	void searchCursorMoved();
 	void completeHashtag(QString tag);
 	void requestPublicPosts(bool fromStart);
@@ -396,6 +400,14 @@ private:
 	std::unique_ptr<Ui::DownloadBar> _downloadBar;
 	std::unique_ptr<Window::ConnectionState> _connecting;
 
+	struct WheelMotion {
+		int from = 0;
+		int target = 0;
+		int last = 0;
+		crl::time started = 0;
+	};
+	std::optional<WheelMotion> _wheelMotion;
+	Ui::FrameRequester _wheelFrames{ [this] { wheelFrame(); } };
 	Ui::Animations::Simple _scrollToAnimation;
 	int _scrollAnimationTo = 0;
 	std::unique_ptr<Window::SlideAnimation> _showAnimation;
