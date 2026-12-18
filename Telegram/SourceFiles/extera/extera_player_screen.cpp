@@ -741,6 +741,8 @@ public:
 				"titleButtonCloseFg", "titleButtonCloseFgActive" }) {
 			palette.setColor(QLatin1String(key), ink);
 		}
+		// Assignment copies colors but leaves a new palette uninitialized.
+		palette.finalize();
 		value.minimize.icon = original->minimize.icon.withPalette(palette);
 		value.minimizeIconActive = original->minimizeIconActive.withPalette(palette);
 		value.maximize.icon = original->maximize.icon.withPalette(palette);
