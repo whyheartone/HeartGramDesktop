@@ -1238,6 +1238,8 @@ private:
 	float64 _mid = 0.;
 	float64 _high = 0.;
 	float64 _pulse = 0.;
+	float64 _impact = 0.;
+	float64 _drop = 0.;
 	float64 _surge = 0.;
 	float64 _bloom = 0.;
 	float64 _colorShift = 0.;
@@ -1360,7 +1362,7 @@ Screen::Screen(
 	_handle.setup(0.6, 800., 0.01);
 	_handle.jump(D(4.));
 	_bubble.setup(0.6, 800., 0.01);
-	_lyricScroll.setup(0.9, 180., 0.05);
+	_lyricScroll.setup(1., 125., 0.05);
 	_queueScroll.setup(1., 600., 0.5);
 	_drag.setup(0.8, 380., 0.5);
 	_playIcon.setup(1., 700., 0.002);
@@ -1614,7 +1616,7 @@ void Screen::createTitleTint() {
 
 #ifdef Q_OS_WIN
 void Screen::updateCaptionStyle() {
-	if (!_shown || !_titleTint || !_titleTint->isVisible()) {
+	if (_closing || !_shown || !_titleTint || !_titleTint->isVisible()) {
 		return;
 	}
 	const auto window = _controller->widget();
@@ -1665,6 +1667,7 @@ void Screen::restoreCaptionStyle() {
 			: nullptr;
 		if (window && title->st().get() == &style->value) {
 			window->setTitleStyle(*style->original);
+			title->update();
 		}
 		delete style;
 	}
@@ -1672,7 +1675,7 @@ void Screen::restoreCaptionStyle() {
 }
 
 void Screen::captureCaptionEdge(const BackdropState &state) {
-	if (!_shown || !_titleTint || !_titleTint->isVisible()) {
+	if (_closing || !_shown || !_titleTint || !_titleTint->isVisible()) {
 		return;
 	}
 	const auto w = (int(state.viewport.x()) + kGradientStep - 1) / kGradientStep + 1;
@@ -1694,6 +1697,10 @@ void Screen::close() {
 	stopRewind();
 	const auto from = _showAnimation.value(1.);
 	_closing = true;
+	_titleTint.reset();
+#ifdef Q_OS_WIN
+	restoreCaptionStyle();
+#endif
 	if (!_shown || anim::Disabled() || from < 0.05) {
 		finishClose();
 		return;
@@ -1710,9 +1717,6 @@ void Screen::close() {
 	_baseDirty = _backgroundDirty = true;
 	_showAnimation.start([=] {
 		update();
-		if (_titleTint) {
-			_titleTint->update();
-		}
 		if (!_showAnimation.animating()) {
 			finishClose();
 		}
@@ -1720,11 +1724,7 @@ void Screen::close() {
 }
 
 void Screen::finishClose() {
-#ifdef Q_OS_WIN
-	restoreCaptionStyle();
-#endif
 	_veil.reset();
-	_titleTint.reset();
 	// Without this the focus chain hands the focus to the chats search
 	// field, which then opens the search.
 	const auto previous = _previousFocus;
@@ -1742,6 +1742,9 @@ void Screen::finishClose() {
 
 void Screen::showEvent(QShowEvent *e) {
 	_shown = true;
+	if (_titleTint && !_closing) {
+		_titleTint->show();
+	}
 #ifdef Q_OS_WIN
 	updateCaptionStyle();
 #endif
@@ -1752,6 +1755,9 @@ void Screen::showEvent(QShowEvent *e) {
 
 void Screen::hideEvent(QHideEvent *e) {
 	_shown = _displayPending = false;
+	if (_titleTint) {
+		_titleTint->hide();
+	}
 #ifdef Q_OS_WIN
 	restoreCaptionStyle();
 #endif
@@ -1844,9 +1850,9 @@ BackdropState Screen::backdropState(QSize pixelSize) {
 		for (auto i = 0; i != 4; ++i) {
 			const auto angle = _rhythmAngle * kSpin[i] + i * M_PI / 2.;
 			const auto push = _pulse * 0.095 + bands[i] * 0.035;
-			const auto scale = 0.79 + _pulse * 0.22 + bands[i] * 0.14;
+			const auto scale = 0.79 + _pulse * 0.13 + bands[i] * 0.09;
 			const auto alpha = (light ? kAlphaLight[i] : kAlphaDark[i])
-				+ _pulse * 0.20 + _energy * 0.12;
+				+ _pulse * 0.035 + _energy * 0.07;
 			result.orbit[i] = QVector4D(
 				float(0.5 + std::cos(angle) * (kOrbitX[i] + push)),
 				float(0.42 + std::sin(angle) * (kOrbitY[i] + push)),
@@ -2005,7 +2011,7 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 void Screen::loadTrack(const AudioMsgId &id) {
 	_id = id;
 	_rhythmState = Rhythm::State();
-	_pulse = _surge = _bloom = 0.;
+	_pulse = _impact = _drop = _surge = _bloom = 0.;
 	_manualScrollUntil = 0;
 	const auto document = id.audio();
 	const auto song = document->song();
@@ -2335,7 +2341,7 @@ bool Screen::frame(crl::time now) {
 			_lineLevel.assign(_lyrics.size(), 0.28);
 		}
 		const auto plain = (_lyrics.front().at == kPlainLine);
-		const auto blend = 1. - std::exp(-dt / 0.16);
+		const auto blend = anim::Disabled() ? 1. : 1. - std::exp(-dt / 0.14);
 		for (auto i = 0; i != int(_lineLevel.size()); ++i) {
 			const auto target = plain
 				? 0.9
@@ -2991,7 +2997,9 @@ void Screen::wheelEvent(QWheelEvent *e) {
 			max));
 		ensureFrames();
 	} else if (_modeValue == 1 && stageRect().contains(e->position())) {
-		_manualScrollUntil = crl::now() + kManualScrollHold;
+		if (!_lyrics.empty() && _lyrics.front().at != kPlainLine) {
+			_manualScrollUntil = crl::now() + kManualScrollHold;
+		}
 		_lyricScroll.to(std::clamp(
 			_lyricScroll.target - delta * 0.8,
 			0.,
@@ -3404,11 +3412,11 @@ void Screen::stepRhythm() {
 			(state.energy - _energy) * 1.8,
 			state.hat * 0.45,
 		}), 0., 1.);
-		_pulse = std::max(_pulse, attack * 0.65);
+		_impact = std::max(_impact, attack * 0.52);
 		if (state.beat > 0.f) {
 			const auto strength = std::min(1., state.beat / 0.7);
-			_pulse = std::max(
-				_pulse,
+			_impact = std::max(
+				_impact,
 				state.downbeat ? strength : strength * 0.65);
 			_surge = std::max(
 				_surge,
@@ -3416,7 +3424,7 @@ void Screen::stepRhythm() {
 		}
 		_colorTarget += state.phrases;
 		if (state.drop) {
-			_bloom = 1.;
+			_drop = 0.16;
 			_surge = std::max(_surge, 3.);
 		}
 		_bpm = state.bpm;
@@ -3437,9 +3445,11 @@ void Screen::stepRhythm() {
 		dt,
 		1.2,
 		1.2);
-	_pulse *= std::exp(-dt / 0.22);
+	_pulse = Approach(_pulse, _impact, dt, 0.075, 0.21);
+	_impact *= std::exp(-dt / 0.16);
 	_surge *= std::exp(-dt / 0.3);
-	_bloom *= std::exp(-dt / 0.9);
+	_bloom = Approach(_bloom, _drop, dt, 0.16, 0.55);
+	_drop *= std::exp(-dt / 0.65);
 	_colorShift = Approach(_colorShift, _colorTarget, dt, 0.7, 0.7);
 	if (_colorTarget >= 4 && _colorShift >= 4.) {
 		_colorTarget -= 4;
@@ -3453,7 +3463,7 @@ void Screen::stepRhythm() {
 		: 0.;
 	_spin = Approach(_spin, spin, dt, 0.6, 0.6);
 	_rhythmAngle = std::fmod(
-		_rhythmAngle + dt * _spin * (_surge * 1.6 + 1.) * 2. * M_PI,
+		_rhythmAngle + dt * _spin * (_surge * 0.65 + 1.) * 2. * M_PI,
 		120. * M_PI);
 }
 
@@ -3850,21 +3860,24 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 
 	const auto side = S(20);
 	const auto width = int(stage.width()) - side * 2;
+	const auto initial = _layouts.empty();
 	layoutLyrics(width);
-	const auto padding = D(7.);
+	const auto padding = D(11.);
 	const auto now = crl::now();
 	const auto current = std::max(_lyricIndex, 0);
 	const auto currentCenter = (current < int(_layoutTop.size()))
 		? (_layoutTop[current] + _layoutHeight[current] / 2.)
 		: 0.;
 	const auto plain = !_lyrics.empty() && (_lyrics.front().at == kPlainLine);
-	_lyricsContentHeight = std::max(
-		0.,
-		_layoutTotal + (plain ? D(48.) : 0.) - stage.height() * (plain ? 1. : 0.5));
+	// Keep the first and last timed phrases centred, including after a seek.
+	const auto inset = plain ? D(48.) : stage.height() * 0.5;
+	_lyricsContentHeight = std::max(0., _layoutTotal + 2. * inset - stage.height());
 	if (!plain && now >= _manualScrollUntil) {
 		_manualScrollUntil = 0;
-		const auto target = std::max(0., currentCenter - stage.height() * 0.42);
-		if (std::abs(_lyricScroll.target - target) > 0.5) {
+		const auto target = currentCenter;
+		if (initial || anim::Disabled() || std::abs(_lyricScroll.value - target) > stage.height()) {
+			_lyricScroll.jump(target);
+		} else if (std::abs(_lyricScroll.target - target) > 0.5) {
 			_lyricScroll.to(target);
 			ensureFrames();
 		}
@@ -3883,7 +3896,7 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 	}
 
 	const auto fade = D(48.);
-	const auto offset = scroll - (plain ? fade : 0.);
+	const auto offset = scroll - inset;
 	const auto at = std::lower_bound(_layoutTop.begin(), _layoutTop.end(), offset);
 	const auto first = std::max(0, int(at - _layoutTop.begin()) - 1);
 	for (auto i = first; i != int(_layouts.size()); ++i) {
@@ -3906,13 +3919,19 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 		}
 		const auto active = (i == _lyricIndex);
 		const auto level = (i < int(_lineLevel.size())) ? _lineLevel[i] : 0.28;
-		const auto opacity = level * edgeAlpha;
-		const auto scale = Lerp(0.95, 1., Clamp01((level - 0.28) / 0.72));
+		const auto focus = plain ? 1. : Smooth((level - 0.28) / 0.72);
+		const auto center = QPointF(stage.center().x(), top + height * 0.5);
+		const auto distance = std::abs(center.y() - stage.center().y());
+		const auto falloff = (plain || _manualScrollUntil)
+			? 1.
+			: Lerp(1., 0.16, Smooth(distance / std::max(D(180.), stage.height() * 0.42)));
+		const auto opacity = level * edgeAlpha * falloff;
+		const auto scale = Lerp(0.86, 1., focus);
 		p.save();
 		const auto origin = QPointF(stage.left() + side, top + padding);
-		p.translate(origin);
+		p.translate(center);
 		p.scale(scale, scale);
-		p.translate(-origin);
+		p.translate(-center);
 		if (active && softGlow) {
 			const auto light = PlayerLightTheme();
 			const auto envelope = (i + 1 < int(_lyrics.size())
@@ -3920,7 +3939,7 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 				? std::min({ progress / 0.15, 1., (1. - progress) / 0.35 })
 				: 1.;
 			const auto kScale = std::max(1., devicePixelRatioF());
-			const auto radius = std::clamp(int(std::ceil(D(6.) * kScale)), 1, 16);
+			const auto radius = std::clamp(int(std::ceil(D(10.) * kScale)), 1, 32);
 			const auto pad = 2 * radius + 1;
 			const auto bounds = layout.boundingRect().toAlignedRect();
 			const auto pixels = QSize(
@@ -3933,22 +3952,32 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 					_glowLight = light;
 					_glow = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
 					if (!_glow.isNull()) {
-						_glow.fill(Qt::transparent);
+						_glow.fill(Qt::black);
 						{
 							auto mask = QPainter(&_glow);
 							mask.setRenderHint(QPainter::TextAntialiasing);
-							mask.setPen(c.text);
+							mask.setPen(Qt::white);
 							mask.translate(pad, pad);
 							mask.scale(kScale, kScale);
 							layout.draw(&mask, -QPointF(bounds.topLeft()));
 						}
+						// BlurLargeImage preserves alpha. Blur white glyphs on black,
+						// then rebuild premultiplied pixels from the blurred coverage.
 						_glow = Images::BlurLargeImage(std::move(_glow), radius);
+						const auto rgb = c.text.rgb() & 0x00FFFFFFU;
+						for (auto y = 0; y < _glow.height(); ++y) {
+							auto row = reinterpret_cast<QRgb*>(_glow.scanLine(y));
+							for (auto x = 0; x < _glow.width(); ++x) {
+								const auto coverage = QRgb(qGreen(row[x]));
+								row[x] = qPremultiply(rgb | (coverage << 24));
+							}
+						}
 					}
 				}
 				if (!_glow.isNull()) {
 					p.save();
 					p.setRenderHint(QPainter::SmoothPixmapTransform);
-					p.setOpacity(p.opacity() * edgeAlpha * Smooth(envelope) * 0.34);
+					p.setOpacity(p.opacity() * opacity * Smooth(envelope) * 0.42);
 					const auto offset = QPointF(pad, pad) / kScale;
 					p.drawImage(QRectF(
 						origin + QPointF(bounds.topLeft()) - offset,
@@ -3966,10 +3995,10 @@ void Screen::paintLyrics(QPainter &p, const PlayerPalette &c, float64 alpha) {
 			for (auto l = 0; l != layout.lineCount(); ++l) {
 				const auto text = layout.lineAt(l);
 				const auto natural = text.naturalTextWidth();
-				const auto x = origin.x() + remain;
-				auto gradient = QLinearGradient(x - D(6.), 0., x + D(6.), 0.);
+				const auto x = origin.x() + text.naturalTextRect().left() + remain;
+				auto gradient = QLinearGradient(x - D(17.), 0., x + D(17.), 0.);
 				gradient.setColorAt(0., Alpha(c.text, opacity));
-				gradient.setColorAt(1., Alpha(c.text, opacity * 0.45));
+				gradient.setColorAt(1., Alpha(c.text, opacity * 0.48));
 				p.setPen(QPen(QBrush(gradient), 1.));
 				text.draw(&p, origin);
 				remain -= natural;
@@ -4010,7 +4039,11 @@ void Screen::layoutLyrics(int width) {
 	_layouts.clear();
 	_layoutTop.clear();
 	_layoutHeight.clear();
-	auto font = Font(22, true)->f;
+	const auto timed = !_lyrics.empty() && _lyrics.front().at != kPlainLine;
+	auto font = Font(timed ? (width >= S(480) ? 35 : 28) : 22, true)->f;
+	if (timed) {
+		font.setWeight(QFont::Bold);
+	}
 	if (googleSans) {
 		const auto &kGoogleFamilies = GoogleFamilies();
 		if (!kGoogleFamilies.empty()) {
@@ -4021,13 +4054,13 @@ void Screen::layoutLyrics(int width) {
 			font.setFamilies(kGoogleFamilies + families);
 		}
 	}
-	const auto padding = D(7.);
+	const auto padding = D(11.);
 	auto y = 0.;
 	for (const auto &line : _lyrics) {
 		auto layout = std::make_unique<QTextLayout>(
 			line.text.isEmpty() ? QString(QChar(0x266A)) : line.text,
 			font);
-		auto option = QTextOption(Qt::AlignLeft);
+		auto option = QTextOption(timed ? Qt::AlignHCenter : Qt::AlignLeft);
 		option.setUseDesignMetrics(true);
 		option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
 		layout->setTextOption(option);

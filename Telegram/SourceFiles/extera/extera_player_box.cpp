@@ -322,7 +322,7 @@ void ShowPlayerSettings(
 		not_null<Window::SessionController*> controller,
 		const PlayerPalette &palette) {
 	const auto scale = [](int value) { return style::ConvertScale(value); };
-	const auto width = std::min(scale(304),
+	const auto width = std::min(scale(440),
 		std::max(1, controller->widget()->width() - scale(24)));
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		struct Style {
@@ -366,7 +366,7 @@ void ShowPlayerSettings(
 		}
 		box->setStyle(skin->box);
 		box->setWidth(width);
-		box->setMaxHeight(scale(344));
+		box->setMaxHeight(scale(640));
 		box->setTitle(rpl::single(Tr("Настройки плеера", "Player settings")));
 		const auto add = [&](const QString &key, const QString &title) {
 			const auto button = box->addRow(
