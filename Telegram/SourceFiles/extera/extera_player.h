@@ -46,6 +46,7 @@ inline constexpr auto kPlainLine = crl::time(-1);
 struct LyricLine {
 	crl::time at = 0;
 	QString text;
+	const char *provider = nullptr; // Static name on the first line, retained in cache.
 };
 
 struct LyricsQuery {

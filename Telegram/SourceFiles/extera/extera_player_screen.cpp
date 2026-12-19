@@ -1121,6 +1121,8 @@ private:
 	[[nodiscard]] QRectF coverRect() const;
 	[[nodiscard]] float64 seekProgressAt(float64 x) const;
 	[[nodiscard]] int queueRowAt(QPoint point) const;
+	[[nodiscard]] QRectF queueThumb() const;
+	void dragQueue(float64 y);
 	[[nodiscard]] const std::vector<int> &filteredQueue() const;
 	[[nodiscard]] int lyricLineAt(QPoint point) const;
 	[[nodiscard]] PlayerPalette pal() const;
@@ -1204,6 +1206,7 @@ private:
 	Spring _bubble;
 	Spring _lyricScroll;
 	Spring _queueScroll;
+	float64 _queueGrab = -1.;
 	Spring _drag;
 	Spring _playIcon;
 	float64 _wavePhase = 0.;
@@ -1672,7 +1675,10 @@ void Screen::restoreCaptionStyle() {
 		}
 		delete style;
 	}
-	_captionEdge = QImage();
+	// Keep the last strip for the overlay while the native title is restored.
+	if (!_closing) {
+		_captionEdge = QImage();
+	}
 }
 
 void Screen::captureCaptionEdge(const BackdropState &state) {
@@ -1698,7 +1704,6 @@ void Screen::close() {
 	stopRewind();
 	const auto from = _showAnimation.value(1.);
 	_closing = true;
-	_titleTint.reset();
 #ifdef Q_OS_WIN
 	restoreCaptionStyle();
 #endif
@@ -1718,6 +1723,9 @@ void Screen::close() {
 	_baseDirty = _backgroundDirty = true;
 	_showAnimation.start([=] {
 		update();
+		if (_titleTint) {
+			_titleTint->update();
+		}
 		if (!_showAnimation.animating()) {
 			finishClose();
 		}
@@ -1725,6 +1733,7 @@ void Screen::close() {
 }
 
 void Screen::finishClose() {
+	_titleTint.reset();
 	_veil.reset();
 	// Without this the focus chain hands the focus to the chats search
 	// field, which then opens the search.
@@ -1829,8 +1838,10 @@ BackdropState Screen::backdropState(QSize pixelSize) {
 		float(_colorShift),
 		float(_presence));
 	result.background = rgb(c.background, _hasCover ? 1.f : 0.f);
-	result.accent = rgb(c.accent, float(_pulse));
-	result.tonal = rgb(c.tonal, float(_bloom));
+	const auto beat = std::clamp(Extera::Int(u"player_rhythm_beat"_q), 0, 200) / 100.;
+	const auto lightGain = std::clamp(Extera::Int(u"player_rhythm_light"_q), 0, 200) / 100.;
+	result.accent = rgb(c.accent, float(_pulse * lightGain));
+	result.tonal = rgb(c.tonal, float(_bloom * lightGain));
 	result.cover = QVector4D(
 		float((_g.coverLeft + _g.coverSize / 2.) / std::max(width(), 1)),
 		float((_g.coverTop + _g.coverSize / 2.) / std::max(height(), 1)),
@@ -1850,10 +1861,10 @@ BackdropState Screen::backdropState(QSize pixelSize) {
 		const auto bands = std::array<float64, 4>{ _bass, _mid, _bass, _high };
 		for (auto i = 0; i != 4; ++i) {
 			const auto angle = _rhythmAngle * kSpin[i] + i * M_PI / 2.;
-			const auto push = _pulse * 0.095 + bands[i] * 0.035;
-			const auto scale = 0.79 + _pulse * 0.13 + bands[i] * 0.09;
+			const auto push = beat * (_pulse * 0.095 + bands[i] * 0.035);
+			const auto scale = 0.79 + beat * (_pulse * 0.13 + bands[i] * 0.09);
 			const auto alpha = (light ? kAlphaLight[i] : kAlphaDark[i])
-				+ _pulse * 0.035 + _energy * 0.07;
+				+ lightGain * (_pulse * 0.035 + _energy * 0.07);
 			result.orbit[i] = QVector4D(
 				float(0.5 + std::cos(angle) * (kOrbitX[i] + push)),
 				float(0.42 + std::sin(angle) * (kOrbitY[i] + push)),
@@ -1928,9 +1939,10 @@ void Screen::computeGeometry() {
 		g.stageWidth = std::min(half - S(16), S(680));
 		const auto center = w * 0.5 + shift * (g.stageWidth + S(16)) * 0.5;
 		g.paneLeft = int(std::round(center - g.paneWidth * 0.5));
+		const auto gap = S(16) + std::max(0, half - S(16) - g.paneWidth) / 2;
 		g.stageLeft = (shift > 0.)
-			? g.paneLeft - S(16) - g.stageWidth
-			: g.paneLeft + g.paneWidth + S(16);
+			? g.paneLeft - gap - g.stageWidth
+			: g.paneLeft + g.paneWidth + gap;
 		g.headerBottom = g.contentTop + S(56);
 		g.stageTop = g.headerBottom + S(8);
 		const auto controls = S(56) + S(8) + controlsHeight + S(30) + S(14) + S(83);
@@ -2595,6 +2607,29 @@ Id Screen::hitTest(QPoint point) const {
 	return Id::None;
 }
 
+QRectF Screen::queueThumb() const {
+	const auto area = queueRectOf(Id::QueueRow);
+	const auto content = float64(filteredQueue().size()) * S(56);
+	const auto h = area.height();
+	if (content <= h || h <= D(32.)) {
+		return {};
+	}
+	const auto thumb = std::max(D(32.), h * h / content);
+	const auto top = area.top() + Clamp01(_queueScroll.value / (content - h)) * (h - thumb);
+	return QRectF(area.right() - D(16.), top, D(16.), thumb);
+}
+
+void Screen::dragQueue(float64 y) {
+	const auto thumb = queueThumb();
+	if (thumb.isEmpty()) {
+		return;
+	}
+	const auto area = queueRectOf(Id::QueueRow);
+	const auto ratio = Clamp01((y - area.top() - _queueGrab) / (area.height() - thumb.height()));
+	_queueScroll.jump(ratio * (float64(filteredQueue().size()) * S(56) - area.height()));
+	update(area.toAlignedRect());
+}
+
 int Screen::queueRowAt(QPoint point) const {
 	const auto area = rectOf(Id::QueueRow);
 	if (!area.contains(point)) {
@@ -2623,6 +2658,17 @@ void Screen::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto id = hitTest(e->pos());
+	if (id == Id::QueueRow && e->button() == Qt::LeftButton) {
+		const auto thumb = queueThumb();
+		if (!thumb.isEmpty() && e->position().x() >= thumb.left()) {
+			_down = Id::None;
+			_queueGrab = thumb.contains(e->position())
+				? e->position().y() - thumb.top()
+				: thumb.height() * 0.5;
+			dragQueue(e->position().y());
+			return;
+		}
+	}
 	_down = id;
 	_downPoint = e->pos();
 	_holding = false;
@@ -2667,6 +2713,10 @@ void Screen::pressed(Id id, QPoint point) {
 }
 
 void Screen::mouseMoveEvent(QMouseEvent *e) {
+	if (_queueGrab >= 0.) {
+		dragQueue(e->position().y());
+		return;
+	}
 	const auto point = e->pos();
 	if (_down == Id::Seek && _seeking) {
 		_seekValue = seekProgressAt(point.x());
@@ -2703,6 +2753,12 @@ void Screen::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void Screen::mouseReleaseEvent(QMouseEvent *e) {
+	if (_queueGrab >= 0.) {
+		dragQueue(e->position().y());
+		_queueGrab = -1.;
+		update(queueRectOf(Id::QueueRow).toAlignedRect());
+		return;
+	}
 	const auto id = std::exchange(_down, Id::None);
 	_holdTimer.cancel();
 	const auto inside = (id != Id::None) && rectOf(id).contains(e->pos());
@@ -3478,7 +3534,8 @@ void Screen::stepRhythm() {
 		: 0.;
 	_spin = Approach(_spin, spin, dt, 0.6, 0.6);
 	_rhythmAngle = std::fmod(
-		_rhythmAngle + dt * _spin * (_surge * 0.65 + 1.) * 2. * M_PI,
+		_rhythmAngle + dt * _spin * (_surge * 0.65 + 1.) * 2. * M_PI
+			* (std::clamp(Extera::Int(u"player_rhythm_speed"_q), 0, 200) / 100.),
 		120. * M_PI);
 }
 
@@ -3889,8 +3946,13 @@ void Screen::paintLyrics(
 		: 0.;
 	const auto plain = !_lyrics.empty() && (_lyrics.front().at == kPlainLine);
 	// Keep the first and last timed phrases centred, including after a seek.
-	const auto inset = plain ? D(48.) : stage.height() * 0.5;
-	_lyricsContentHeight = std::max(0., _layoutTotal + 2. * inset - stage.height());
+	const auto focusY = (_g.landscape && _g.coverSize >= S(64))
+		? _g.coverTop + _g.coverSize * 0.5 - stage.top()
+		: stage.height() * 0.5;
+	const auto inset = plain ? D(48.) : focusY;
+	_lyricsContentHeight = plain
+		? std::max(0., _layoutTotal + 2. * inset + D(36.) - stage.height())
+		: _layoutTotal;
 	if (!plain && now >= _manualScrollUntil) {
 		_manualScrollUntil = 0;
 		const auto target = currentCenter;
@@ -3945,7 +4007,7 @@ void Screen::paintLyrics(
 		const auto level = (i < int(_lineLevel.size())) ? _lineLevel[i] : 0.28;
 		const auto focus = plain ? 1. : Smooth((level - 0.28) / 0.72);
 		const auto center = QPointF(stage.center().x(), top + height * 0.5);
-		const auto distance = std::abs(center.y() - stage.center().y());
+		const auto distance = std::abs(center.y() - stage.top() - focusY);
 		const auto falloff = (plain || _manualScrollUntil)
 			? 1.
 			: Lerp(1., 0.16, Smooth(distance / std::max(D(180.), stage.height() * 0.42)));
@@ -3963,7 +4025,7 @@ void Screen::paintLyrics(
 				? std::min({ progress / 0.15, 1., (1. - progress) / 0.35 })
 				: 1.;
 			const auto kScale = std::max(1., devicePixelRatioF());
-			const auto radius = std::clamp(int(std::ceil(D(10.) * kScale)), 1, 32);
+			const auto radius = std::clamp(int(std::ceil(D(12.) * kScale)), 1, 32);
 			const auto pad = 2 * radius + 1;
 			const auto bounds = layout.boundingRect().toAlignedRect();
 			const auto pixels = QSize(
@@ -4001,7 +4063,7 @@ void Screen::paintLyrics(
 				if (!_glow.isNull()) {
 					p.save();
 					p.setRenderHint(QPainter::SmoothPixmapTransform);
-					p.setOpacity(p.opacity() * opacity * Smooth(envelope) * 0.42);
+					p.setOpacity(p.opacity() * opacity * Smooth(envelope) * 0.65);
 					const auto offset = QPointF(pad, pad) / kScale;
 					p.drawImage(QRectF(
 						origin + QPointF(bounds.topLeft()) - offset,
@@ -4034,6 +4096,15 @@ void Screen::paintLyrics(
 			}
 		}
 		p.restore();
+	}
+	if (!_lyrics.empty() && _lyrics.front().provider) {
+		const auto y = stage.top() + _layoutTotal - offset + D(6.);
+		if (y < stage.bottom() && y + D(24.) > stage.top()) {
+			p.setFont(Font(12, false)->f);
+			p.setPen(Alpha(c.text, 0.52));
+			p.drawText(QRectF(stage.left(), y, stage.width(), D(24.)), Qt::AlignCenter,
+				Tr("Источник: ", "Source: ") + QString::fromLatin1(_lyrics.front().provider));
+		}
 	}
 	p.restore();
 }
@@ -4270,6 +4341,12 @@ void Screen::paintQueue(
 		p.setPen(c.textSecondary);
 		p.setFont(subFont->f);
 		p.drawText(QRectF(textLeft, top + S(29), textWidth, subFont->height), Qt::AlignLeft | Qt::AlignVCenter, subFont->elided(subtitle, textWidth));
+	}
+	if (const auto thumb = queueThumb(); !thumb.isEmpty()) {
+		const auto margin = (_queueGrab >= 0.) ? D(4.) : D(5.5);
+		p.setPen(Qt::NoPen);
+		p.setBrush(Alpha(c.text, _queueGrab >= 0. ? 0.75 : 0.38));
+		p.drawRoundedRect(thumb.adjusted(margin, 0., -margin, 0.), D(4.), D(4.));
 	}
 	p.restore();
 }

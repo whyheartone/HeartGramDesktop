@@ -155,6 +155,19 @@ constexpr auto kCacheLimit = 40;
 	return name.remove(decorations).simplified().toCaseFolded();
 }
 
+[[nodiscard]] bool MatchesSong(
+		const QJsonObject &item,
+		const QString &name,
+		const QString &artist,
+		int duration) {
+	const auto title = item.value(u"trackName"_q).toString(item.value(u"title"_q).toString());
+	const auto by = item.value(u"artistName"_q).toString(item.value(u"artist"_q).toString());
+	const auto seconds = item.value(u"duration"_q).toDouble();
+	return !title.isEmpty() && MatchKey(title) == MatchKey(name)
+		&& (artist.isEmpty() || MatchKey(by) == MatchKey(artist))
+		&& (duration <= 0 || seconds <= 0 || std::abs(seconds - duration) <= 6.);
+}
+
 } // namespace
 
 WavySlider::WavySlider(QWidget *parent, const style::FilledSlider &st)
@@ -341,6 +354,9 @@ void LyricsLoader::request(const LyricsQuery &query) {
 			Cache().clear();
 		}
 		if (!lines.empty()) {
+			if (!lines.front().provider) {
+				lines.front().provider = "LRCLIB";
+			}
 			Cache().insert(key, lines);
 		}
 		if (generation == _generation) {
@@ -375,14 +391,15 @@ void LyricsLoader::request(const LyricsQuery &query) {
 	const auto duration = query.durationSec;
 	fetch(get, [=](const QByteArray &data) {
 		const auto object = QJsonDocument::fromJson(data).object();
-		const auto synced = object.value(u"syncedLyrics"_q).toString();
+		const auto exact = MatchesSong(object, name, artist, duration);
+		const auto synced = exact ? object.value(u"syncedLyrics"_q).toString() : QString();
 		if (!synced.isEmpty()) {
 			if (auto lines = ParseSynced(synced); !lines.empty()) {
 				store(std::move(lines));
 				return;
 			}
 		}
-		const auto exactPlain = object.value(u"plainLyrics"_q).toString();
+		const auto exactPlain = exact ? object.value(u"plainLyrics"_q).toString() : QString();
 		if (generation != _generation) {
 			return;
 		}
@@ -393,6 +410,9 @@ void LyricsLoader::request(const LyricsQuery &query) {
 				auto bestDelta = 1 << 30;
 				for (const auto &entry : list) {
 					const auto item = entry.toObject();
+					if (!MatchesSong(item, name, artist, duration)) {
+						continue;
+					}
 					const auto text = item.value(key).toString();
 					if (text.isEmpty()) {
 						continue;
@@ -482,6 +502,10 @@ void LyricsLoader::fallbackLyrics(
 				return;
 			}
 			const auto object = QJsonDocument::fromJson(data).object();
+			if (!MatchesSong(object.value(u"metadata"_q).toObject(), name, artist, duration)) {
+				finishPlain();
+				return;
+			}
 			const auto type = object.value(u"type"_q).toString();
 			const auto rows = object.value(u"lyrics"_q).toArray();
 			const auto words = (type.compare(u"Word"_q, Qt::CaseInsensitive) == 0);
@@ -517,6 +541,7 @@ void LyricsLoader::fallbackLyrics(
 				finishPlain();
 				return;
 			}
+			lines.front().provider = "LyricsPlus";
 			store(std::move(lines));
 		});
 	};
@@ -528,10 +553,7 @@ void LyricsLoader::fallbackLyrics(
 		const auto object = QJsonDocument::fromJson(data).object();
 		const auto meta = object.value(u"meta"_q).toObject();
 		const auto track = object.value(u"track"_q).toObject();
-		const auto trackDuration = track.value(u"duration"_q).toInt();
-		const auto fits = (duration <= 0)
-			|| (trackDuration <= 0)
-			|| (std::abs(trackDuration - duration) <= 15);
+		const auto fits = MatchesSong(track, name, artist, duration);
 		const auto level = meta.value(u"level"_q).toString();
 		const auto rows = object.value(u"lines"_q).toArray();
 		if (!fits
@@ -558,6 +580,7 @@ void LyricsLoader::fallbackLyrics(
 			tryPlus();
 			return;
 		}
+		lines.front().provider = "lrcmux";
 		store(std::move(lines));
 	});
 }
@@ -583,6 +606,13 @@ void LyricsLoader::catalog(
 		if (lines.empty()) {
 			next();
 		} else {
+			switch (source) {
+			case Source::Deezer: lines.front().provider = "Deezer"; break;
+			case Source::Better: lines.front().provider = "Better Lyrics"; break;
+			case Source::Binimum: lines.front().provider = "Binimum"; break;
+			case Source::NetEase: lines.front().provider = "NetEase"; break;
+			case Source::QQ: lines.front().provider = "QQ Music"; break;
+			}
 			store(std::move(lines));
 		}
 	};

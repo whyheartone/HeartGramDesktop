@@ -23,6 +23,9 @@
 #include "media/audio/media_audio.h"
 #include "media/media_common.h"
 #include "media/player/media_player_instance.h"
+#include "settings/settings_common.h"
+#include "ui/widgets/labels.h"
+#include "ui/widgets/continuous_sliders.h"
 #include "styles/style_layers.h"
 #include "styles/style_media_player.h"
 #include "styles/style_menu_icons.h"
@@ -384,6 +387,26 @@ void ShowPlayerSettings(
 		};
 		add(u"player_cover_color"_q, Tr("Цвета обложки", "Cover colors"));
 		add(u"player_rhythm"_q, Tr("Фон в такт музыке", "Background to the beat"));
+		const auto control = [&](QString key, QString title) {
+			auto row = Settings::MakeSliderWithLabel(
+				box, st::settingsScale, st::settingsScaleLabel, scale(8), scale(145), true);
+			const auto label = row.label;
+			label->setTextColorOverride(palette.text);
+			const auto show = [=](int value) {
+				label->setText(title + u"  "_q + QString::number(value) + u'%');
+			};
+			const auto value = std::clamp(Extera::Int(key), 0, 200);
+			show(value);
+			row.slider->setMaterialStyle(Extera::Bool(u"md3_sliders"_q));
+			row.slider->setPseudoDiscrete(41, [](int i) { return i * 5; }, value,
+				[=](int v) { show(v); Extera::Config::Instance().setInt(key, v); },
+				[=](int v) { show(v); Extera::Config::Instance().setInt(key, v); });
+			box->addRow(std::move(row.widget),
+				style::margins(scale(16), scale(8), scale(16), scale(8)));
+		};
+		control(u"player_rhythm_beat"_q, Tr("Пульсация", "Pulse"));
+		control(u"player_rhythm_speed"_q, Tr("Скорость", "Motion speed"));
+		control(u"player_rhythm_light"_q, Tr("Вспышки", "Flashes"));
 		add(
 			u"player_live_gradient"_q,
 			Tr("Живой градиент", "Live gradient"));
