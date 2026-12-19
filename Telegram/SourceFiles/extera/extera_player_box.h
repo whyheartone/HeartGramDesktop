@@ -6,6 +6,7 @@
 #include <array>
 
 class DocumentData;
+class QWidget;
 
 namespace Window {
 class SessionController;
@@ -45,6 +46,7 @@ void LoadPlayerCover(
 	Fn<void(const PlayerCover &)> done);
 
 void ShowPlayerBox(not_null<Window::SessionController*> controller);
+void StackBelowPlayer(not_null<QWidget*> widget);
 void ShowPlayerScreen(not_null<Window::SessionController*> controller);
 void ShowPlayerSettingsBox(
 	not_null<Window::SessionController*> controller,

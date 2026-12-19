@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_filters_menu.h"
 #include "extera/extera_config.h"
+#include "extera/extera_player_box.h"
 
 #include "api/api_chat_filters.h"
 #include "apiwrap.h"
@@ -135,6 +136,8 @@ void FiltersMenu::setup() {
 	_menu.setAccessibleName(tr::lng_main_menu(tr::now));
 
 	_outer.setAttribute(Qt::WA_OpaquePaintEvent);
+	// Widening the window can recreate the sidebar above an open music player.
+	Extera::StackBelowPlayer(&_outer);
 	_outer.show();
 
 	// Keep the sidebar's Tab chain in visual order: the main menu button

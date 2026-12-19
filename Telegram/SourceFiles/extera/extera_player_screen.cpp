@@ -1037,6 +1037,12 @@ public:
 		not_null<Window::SessionController*> controller);
 	~Screen() override;
 
+	void stackBelow(not_null<QWidget*> widget) {
+		if (widget->parentWidget() == parentWidget()) {
+			widget->stackUnder(_backdrop ? _backdrop->rpWidget() : this);
+		}
+	}
+
 	void close();
 	void finishClose();
 
@@ -1776,6 +1782,9 @@ void Screen::hideEvent(QHideEvent *e) {
 
 void Screen::resizeEvent(QResizeEvent *e) {
 	computeGeometry();
+	if (_veil) {
+		_veil->setGeometry(geometry());
+	}
 	_backgroundDirty = _baseDirty = true;
 	if (_backdrop) {
 		_backdrop->rpWidget()->setGeometry(geometry());
@@ -4357,6 +4366,12 @@ QPointer<Screen> &CurrentScreen() {
 }
 
 } // namespace
+
+void StackBelowPlayer(not_null<QWidget*> widget) {
+	if (const auto screen = CurrentScreen().data()) {
+		screen->stackBelow(widget);
+	}
+}
 
 void ShowPlayerScreen(not_null<Window::SessionController*> controller) {
 	auto &current = CurrentScreen();
