@@ -639,11 +639,17 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	p.setBrush(c.track);
 	p.drawRoundedRect(track, trackHeight / 2., trackHeight / 2.);
 	const auto thumbX = slider.x() + slider.width() * k;
-	p.setBrush(c.accent);
-	p.drawRoundedRect(
-		QRectF(track.x(), track.y(), std::max(trackHeight, thumbX - track.x() - D(5.)), trackHeight),
-		trackHeight / 2.,
-		trackHeight / 2.);
+	const auto filled = thumbX - track.left() - D(5.);
+	if (filled > 0.) {
+		p.setBrush(c.accent);
+		p.save();
+		p.setClipRect(QRectF(track.left(), track.top(), filled, trackHeight), Qt::IntersectClip);
+		p.drawRoundedRect(
+			QRectF(track.left(), track.top(), std::max(trackHeight, filled), trackHeight),
+			trackHeight / 2.,
+			trackHeight / 2.);
+		p.restore();
+	}
 	const auto thumbHeight = _dragging ? D(36.) : D(32.);
 	p.setBrush(c.text);
 	p.drawRoundedRect(
