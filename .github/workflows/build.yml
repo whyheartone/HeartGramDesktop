@@ -42,7 +42,13 @@ jobs:
         shell: bash
         run: |
           # Include peeled annotated tags as well as lightweight tags.
-          tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v*')
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" 'refs/tags/v*'); then
+              break
+            fi
+            if [[ "$delay" == 15 ]]; then exit 1; fi
+          done
           if awk -v sha="$GITHUB_SHA" '$1 == sha { found=1 } END { exit !found }' <<< "$tags"; then
             echo "tagged=true" >> "$GITHUB_OUTPUT"
             echo "Skipping the main build because a release tag points to $GITHUB_SHA."
@@ -91,8 +97,20 @@ jobs:
       - name: Clone.
         uses: actions/checkout@v7
         with:
-          submodules: recursive
           path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Fetch pinned submodules with retries.
+        shell: bash
+        run: |
+          cd "$TBUILD/$REPO_NAME"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for delay in 0 10 30; do
+            sleep "$delay"
+            if git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=60 submodule update --init --recursive --depth=1 --jobs=4; then
+              exit 0
+            fi
+          done
+          exit 1
 
       - name: First set up.
         shell: bash
