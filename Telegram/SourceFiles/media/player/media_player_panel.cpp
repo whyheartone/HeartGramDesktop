@@ -408,6 +408,14 @@ void Panel::startShow() {
 	startAnimation();
 }
 
+void Panel::hideInstant() {
+	_showTimer.cancel();
+	_hideTimer.cancel();
+	_a_appearance.stop();
+	_hiding = false;
+	hideFinished();
+}
+
 void Panel::hideIgnoringEnterEvents() {
 	_ignoringEnterEvents = true;
 	if (isHidden()) {

@@ -40,10 +40,12 @@
 #include "ui/layers/generic_box.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/continuous_sliders.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animation_value.h"
+#include <cmath>
 #include <map>
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/vertical_layout.h"
@@ -109,6 +111,7 @@ void ShowInput(
 		const QString &title,
 		const QString &value,
 		bool multiline,
+		int maxLength,
 		Fn<void(QString)> done) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(title));
@@ -122,6 +125,9 @@ void ShowInput(
 				: Ui::InputField::Mode::SingleLine,
 			rpl::single(QString()),
 			value));
+		if (maxLength > 0) {
+			field->setMaxLength(maxLength);
+		}
 		box->setFocusCallback([=] { field->setFocusFast(); });
 		const auto submit = [=] {
 			done(field->getLastText().trimmed());
@@ -133,16 +139,25 @@ void ShowInput(
 	}));
 }
 
+void ShowSettingsPage(
+		not_null<Window::SessionController*> controller,
+		const QString &id,
+		const QString &title,
+		const QJsonArray &page);
+
 void FillSettings(
 		not_null<Ui::VerticalLayout*> container,
 		not_null<Window::SessionController*> controller,
-		const QString &id) {
+		const QString &id,
+		const QJsonArray &page) {
 	const auto items = Call(u"settings"_q, QJsonObject{
 		{ u"id"_q, id },
+		{ u"page"_q, page },
 	}).toArray();
 	const auto changed = [=](int index, QJsonValue value) {
 		Call(u"setting_changed"_q, QJsonObject{
 			{ u"id"_q, id },
+			{ u"page"_q, page },
 			{ u"index"_q, index },
 			{ u"value"_q, value },
 		});
@@ -175,21 +190,16 @@ void FillSettings(
 			) | rpl::on_next([=](bool value) {
 				changed(index, value);
 			}, button->lifetime());
-			if (!subtext.isEmpty()) {
-				container->add(
-					object_ptr<Ui::FlatLabel>(
-						container,
-						rpl::single(subtext),
-						st::exteraSubtitle),
-					st::exteraPluginSubtextPadding);
-			}
 		} else if (kind == u"selector"_q) {
 			auto options = std::vector<QString>();
 			for (const auto &option : item.value(u"items"_q).toArray()) {
 				options.push_back(option.toString());
 			}
+			if (options.empty()) {
+				continue;
+			}
 			const auto current = std::make_shared<rpl::variable<int>>(
-				item.value(u"value"_q).toInt());
+				std::clamp(item.value(u"value"_q).toInt(), 0, int(options.size()) - 1));
 			const auto label = current->value(
 			) | rpl::map([=](int value) {
 				return (value >= 0 && value < int(options.size()))
@@ -214,6 +224,38 @@ void FillSettings(
 					});
 				}));
 			});
+		} else if (kind == u"slider"_q) {
+			const auto low = item.value(u"min"_q).toDouble();
+			const auto high = item.value(u"max"_q).toDouble(100.);
+			const auto step = item.value(u"step"_q).toDouble(1.);
+			if (!(high > low && step > 0.)) {
+				continue;
+			}
+			const auto ticks = (high - low) / step;
+			if (!std::isfinite(ticks)) {
+				continue;
+			}
+			const auto count = int(std::clamp(std::ceil(ticks - 1e-9), 1., 1000.));
+			const auto convert = [=](int i) {
+				const auto position = (ticks > count)
+					? std::round(ticks * (i / double(count)))
+					: i;
+				return (i == count) ? high : std::min(low + position * step, high);
+			};
+			const auto value = std::clamp(item.value(u"value"_q).toDouble(), low, high);
+			Ui::AddSubsectionTitle(container, rpl::single(text));
+			auto row = Settings::MakeSliderWithLabel(
+				container, st::settingsScale, st::settingsScaleLabel,
+				style::ConvertScale(8), style::ConvertScale(56), true);
+			const auto label = row.label;
+			const auto show = [=](double v) { label->setText(QString::number(v, 'g', 8)); };
+			show(value);
+			row.slider->setMaterialStyle(Extera::Bool(u"md3_sliders"_q));
+			row.slider->setPseudoDiscrete(count + 1, convert, value, show, [=](double v) {
+				show(v);
+				changed(index, v);
+			});
+			container->add(std::move(row.widget), st::exteraPluginSubtextPadding);
 		} else if (kind == u"input"_q || kind == u"edit_text"_q) {
 			const auto title = (kind == u"edit_text"_q)
 				? item.value(u"hint"_q).toString()
@@ -235,21 +277,14 @@ void FillSettings(
 				label,
 				st::settingsButtonNoIcon);
 			const auto multiline = item.value(u"multiline"_q).toBool();
+			const auto maxLength = item.value(u"max_length"_q).toInt();
 			button->setClickedCallback([=] {
-				ShowInput(controller, title, current->current(), multiline, [=](
+				ShowInput(controller, title, current->current(), multiline, maxLength, [=](
 						QString value) {
 					*current = value;
 					changed(index, value);
 				});
 			});
-			if (!subtext.isEmpty()) {
-				container->add(
-					object_ptr<Ui::FlatLabel>(
-						container,
-						rpl::single(subtext),
-						st::exteraSubtitle),
-					st::exteraPluginSubtextPadding);
-			}
 		} else if (kind == u"text"_q) {
 			const auto red = item.value(u"red"_q).toBool();
 			const auto accent = item.value(u"accent"_q).toBool();
@@ -262,24 +297,31 @@ void FillSettings(
 						: accent
 						? st::settingsButtonLightNoIcon
 						: st::settingsButtonNoIcon));
-			if (item.value(u"clickable"_q).toBool()) {
+			if (item.value(u"submenu"_q).toBool()) {
+				button->setClickedCallback([=] {
+					auto child = page;
+					child.append(index);
+					ShowSettingsPage(controller, id, text, child);
+				});
+			} else if (item.value(u"clickable"_q).toBool()) {
 				button->setClickedCallback([=] {
 					Call(u"setting_click"_q, QJsonObject{
 						{ u"id"_q, id },
+						{ u"page"_q, page },
 						{ u"index"_q, index },
 					});
 				});
 			} else {
 				button->setAttribute(Qt::WA_TransparentForMouseEvents);
 			}
-			if (!subtext.isEmpty()) {
-				container->add(
-					object_ptr<Ui::FlatLabel>(
-						container,
-						rpl::single(subtext),
-						st::exteraSubtitle),
-					st::exteraPluginSubtextPadding);
-			}
+		}
+		if (!subtext.isEmpty()) {
+			container->add(
+				object_ptr<Ui::FlatLabel>(
+					container,
+					rpl::single(subtext),
+					st::exteraSubtitle),
+				st::exteraPluginSubtextPadding);
 		}
 	}
 	Ui::AddSkip(container);
@@ -587,35 +629,44 @@ void AddInstallIcon(
 		st::exteraInstallBadge);
 }
 
-} // namespace
-
-void ShowPluginSettings(
+void ShowSettingsPage(
 		not_null<Window::SessionController*> controller,
-		const QString &id) {
+		const QString &id,
+		const QString &title,
+		const QJsonArray &page) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		auto title = id;
-		for (const auto &entry : Call(u"list"_q).toArray()) {
-			const auto info = entry.toObject();
-			if (info.value(u"id"_q).toString() == id) {
-				title = info.value(u"name"_q).toString();
-			}
-		}
 		box->setTitle(rpl::single(title));
 		box->setWidth(st::boxWideWidth);
 		const auto content = box->verticalLayout();
 		const auto list = content->add(
 			object_ptr<Ui::VerticalLayout>(content));
-		FillSettings(list, controller, id);
+		FillSettings(list, controller, id, page);
 		settingsChanges(
 		) | rpl::filter([=](const QString &changed) {
 			return changed == id;
 		}) | rpl::on_next([=] {
 			list->clear();
-			FillSettings(list, controller, id);
+			FillSettings(list, controller, id, page);
 			list->resizeToWidth(content->width());
 		}, box->lifetime());
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 	}));
+}
+
+} // namespace
+
+void ShowPluginSettings(
+		not_null<Window::SessionController*> controller,
+		const QString &id) {
+	auto title = id;
+	for (const auto &entry : Call(u"list"_q).toArray()) {
+		const auto info = entry.toObject();
+		if (info.value(u"id"_q).toString() == id) {
+			title = info.value(u"name"_q).toString();
+			break;
+		}
+	}
+	ShowSettingsPage(controller, id, title, {});
 }
 
 void FillPluginsList(
@@ -623,6 +674,16 @@ void FillPluginsList(
 		not_null<Window::SessionController*> controller) {
 	const auto fill = [=] {
 		container->clear();
+		if (Extera::Bool(u"plugins_safe_mode"_q)) {
+			container->add(
+				object_ptr<Ui::FlatLabel>(
+					container,
+					rpl::single(Extera::Text(
+						u"Плагины приостановлены. Отключите безопасный режим в разделе «Движок плагинов». Выбранные плагины запустятся сразу."_q,
+						u"Plugins are paused. Turn off Safe Mode in Plugin Engine to start the selected plugins."_q)),
+					st::exteraAbout),
+				st::exteraAboutPadding);
+		}
 		auto list = Call(u"list"_q).toArray().toVariantList();
 		const auto pinned = PinnedPlugins();
 		std::stable_sort(list.begin(), list.end(), [&](
@@ -680,6 +741,8 @@ void FillPluginsList(
 					{ u"id"_q, id },
 					{ u"enabled"_q, enabled },
 				});
+				// Rebuild settings and load errors after the toggle callback returns.
+				crl::on_main(container, [] { notifyListChanged(); });
 			}, button->lifetime());
 			const auto textContext = Core::TextContext({
 				.session = &controller->session(),

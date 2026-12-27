@@ -415,6 +415,33 @@ void ShowPlayerSettings(
 			Tr(
 				"Фон на GPU (после переоткрытия)",
 				"GPU background (after reopening)"));
+		{
+			const auto key = u"player_background_fps"_q;
+			auto row = Settings::MakeSliderWithLabel(
+				box, st::settingsScale, st::settingsScaleLabel, scale(8), scale(145), true);
+			const auto label = row.label;
+			label->setTextColorOverride(palette.text);
+			const auto show = [=](int value) {
+				const auto text = (value == 0)
+					? Tr("Авто", "Auto")
+					: (value < 0)
+					? Tr("Экран", "Display")
+					: QString::number(value);
+				label->setText(Tr("FPS фона", "Background FPS") + u"  "_q + text);
+			};
+			const auto value = Extera::Int(key);
+			show(value);
+			row.slider->setMaterialStyle(Extera::Bool(u"md3_sliders"_q));
+			const auto change = [=](int index) {
+				const auto fps = (index == 5) ? -1 : index * 30;
+				show(fps);
+				Extera::Config::Instance().setInt(key, fps);
+			};
+			row.slider->setPseudoDiscrete(6, [](int i) { return i; },
+				(value < 0) ? 5 : std::clamp(value / 30, 0, 4), change, change);
+			box->addRow(std::move(row.widget),
+				style::margins(scale(16), scale(8), scale(16), scale(8)));
+		}
 		add(u"player_lyrics"_q, Tr("Тексты из сети", "Lyrics from the network"));
 		add(
 			u"player_line_progress"_q,

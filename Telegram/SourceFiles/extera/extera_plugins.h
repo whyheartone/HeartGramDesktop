@@ -3,6 +3,7 @@
 #include <QtCore/QJsonValue>
 #include <QtCore/QJsonObject>
 
+struct FullReplyTo;
 class History;
 class PeerData;
 
@@ -39,7 +40,7 @@ void Shutdown();
 [[nodiscard]] SendResult OnSendMessage(
 	not_null<History*> history,
 	const QString &text,
-	MsgId replyTo);
+	const FullReplyTo &reply);
 
 [[nodiscard]] std::vector<MenuItem> MenuItems(const QString &type);
 void ClickMenuItem(const QString &id, QJsonObject context);

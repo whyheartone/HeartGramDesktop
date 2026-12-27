@@ -5071,14 +5071,14 @@ void ApiWrap::sendMessage(
 		Fn<void(bool)> finished,
 		bool commandOnly) {
 	applyGhostScheduling(message.action, message.textWithTags.text);
-	const auto clearReplyTo = prependPseudoReply(message);
-
+	// Let command hooks see the original text before a deleted-message
+	// fallback adds a quote in front of the command.
 	if (!Extera::Plugins::Bypassing()
 		&& !message.textWithTags.text.isEmpty()) {
 		const auto hook = Extera::Plugins::OnSendMessage(
 			message.action.history,
 			message.textWithTags.text,
-			message.action.replyTo.messageId.msg);
+			message.action.replyTo);
 		if (hook.strategy == Extera::Plugins::SendStrategy::Cancel) {
 			// The plugin answers later; the reply bar and the field go away
 			// now, as if the message had been sent.
@@ -5089,6 +5089,7 @@ void ApiWrap::sendMessage(
 			message.textWithTags = TextWithTags{ hook.text };
 		}
 	}
+	const auto clearReplyTo = prependPseudoReply(message);
 	const auto history = message.action.history;
 	const auto peer = history->peer;
 	const auto &textWithTags = message.textWithTags;

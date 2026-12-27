@@ -223,6 +223,7 @@ def _instantiate(record):
     base = _base()
     module = types.ModuleType("plugin_" + record.id)
     module.__file__ = record.path
+    record.module = module
     sys.modules[module.__name__] = module
     if record.id not in sys.modules:
         sys.modules[record.id] = module
@@ -241,19 +242,19 @@ def _instantiate(record):
     instance = plugin_class()
     instance.id = record.id
     instance.name = record.meta.get("name", record.id)
-    record.module = module
     record.instance = instance
 
 
 def module_for(plugin_id):
     """The loaded module of another plugin (import zwylib), created on demand."""
     record = _records.get(plugin_id)
-    if record is None:
+    if _safe_mode or record is None:
         return None
     if record.module is None:
         try:
             _instantiate(record)
         except Exception:
+            _deactivate(record)
             log(f"[{plugin_id}] import by another plugin failed:\n"
                 f"{traceback.format_exc(limit=4)}")
             return None
@@ -269,8 +270,7 @@ def _activate(record):
         log(f"plugin {record.id} loaded")
     except Exception:
         record.error = traceback.format_exc(limit=6)
-        record.instance = None
-        _clear_plugin(record.id)
+        _deactivate(record)
         log(f"plugin {record.id} failed:\n{record.error}")
 
 
@@ -281,11 +281,15 @@ def _deactivate(record):
         except Exception:
             log(f"plugin {record.id} unload failed:\n{traceback.format_exc(limit=4)}")
     _clear_plugin(record.id)
+    settings = sys.modules.get("ui.settings")
+    if settings is not None:
+        settings.unregister_items(record.id)
     record.instance = None
-    record.module = None
-    sys.modules.pop("plugin_" + record.id, None)
-    if sys.modules.get(record.id) is record.module:
-        sys.modules.pop(record.id, None)
+    if record.module is not None:
+        for name in ("plugin_" + record.id, record.id):
+            if sys.modules.get(name) is record.module:
+                sys.modules.pop(name)
+        record.module = None
 
 
 def load_all():
@@ -307,10 +311,15 @@ def load_all():
 # Dispatch
 
 def _send_hook(args):
+    if _safe_mode or not _send_hooks:
+        return {"strategy": "default"}
     base = _base()
+    context = args.get("reply_context") or {}
+    account = args.get("account", 0)
     params = _compat.SendMessageParams(
         args.get("peer"), args.get("text", ""), args.get("reply_to", 0),
-        args.get("reply_media") or None)
+        context.get("reply_media") or args.get("reply_media") or None,
+        context, account, args.get("topic", 0))
     ordered = sorted(_send_hooks.items(), key=lambda x: -x[1])
     modified = False
     for plugin_id, _ in ordered:
@@ -318,14 +327,16 @@ def _send_hook(args):
         if not record or not record.instance:
             continue
         try:
-            result = record.instance.on_send_message_hook(0, params)
+            result = record.instance.on_send_message_hook(account, params)
         except Exception:
             log(f"[{plugin_id}] send hook failed:\n{traceback.format_exc(limit=4)}")
             continue
         if result is None:
             continue
         strategy = getattr(result, "strategy", base.HookStrategy.DEFAULT)
-        if result.params is not None:
+        if isinstance(strategy, str):
+            strategy = base.HookStrategy.__members__.get(strategy.upper(), base.HookStrategy.DEFAULT)
+        if getattr(result, "params", None) is not None:
             params = result.params
         if strategy == base.HookStrategy.CANCEL:
             return {"strategy": "cancel"}
@@ -338,17 +349,23 @@ def _send_hook(args):
     return {"strategy": "modify", "text": str(getattr(params, "message", "") or "")}
 
 
-def _settings_items(plugin_id):
+def _settings_items(plugin_id, page=()):
     record = _records.get(plugin_id)
     if not record or not record.instance:
         return []
     import ui.settings as settings
     try:
-        items = record.instance.create_settings() or []
+        create = record.instance.create_settings
+        if page:
+            parent = settings.find_item(plugin_id, page[-1], page[:-1])
+            create = getattr(parent, "create_sub_fragment", None)
+            if not callable(create):
+                return []
+        items = list(create() or [])
     except Exception:
         log(f"[{plugin_id}] create_settings failed:\n{traceback.format_exc(limit=4)}")
         return []
-    settings.register_items(plugin_id, items)
+    settings.register_items(plugin_id, items, page)
     result = []
     for index, item in enumerate(items):
         data = settings.describe(item, index)
@@ -384,6 +401,8 @@ def _menu_click(args):
         return False
     context = dict(args.get("context") or {})
     context.setdefault("account", 0)
+    if context.get("peer") is not None:
+        context["peer"] = _compat.DialogId(context["peer"], context.get("account"))
     context.setdefault("dialog_id", context.get("peer"))
     if context.get("message_id") and "message" not in context:
         try:
@@ -428,22 +447,36 @@ def _delete(args):
     return True
 
 
+def _set_safe_mode(args):
+    global _safe_mode
+    paused = bool(args["enabled"])
+    if paused != _safe_mode:
+        _safe_mode = paused
+        for record in list(_records.values()):
+            if paused:
+                _deactivate(record)
+            elif is_enabled(record.id):
+                _activate(record)
+    return True
+
+
 def _set_enabled(args):
     record = _records.get(args["id"])
     if not record:
         return None
     _set_enabled_state(record.id, args["enabled"])
-    if args["enabled"] and not _safe_mode:
-        _activate(record)
-    else:
+    if not args["enabled"] or _safe_mode:
         _deactivate(record)
+        record.error = None
+    elif record.instance is None:
+        _activate(record)
     return record.info()
 
 
 def _setting_changed(args):
     import ui.settings as settings
     plugin_id = args["id"]
-    item = settings.find_item(plugin_id, args["index"])
+    item = settings.find_item(plugin_id, args["index"], args.get("page", ()))
     if item is None:
         return False
     key = getattr(item, "key", None)
@@ -462,7 +495,7 @@ def _setting_changed(args):
 def _setting_click(args):
     import ui.settings as settings
     plugin_id = args["id"]
-    item = settings.find_item(plugin_id, args["index"])
+    item = settings.find_item(plugin_id, args["index"], args.get("page", ()))
     callback = getattr(item, "on_click", None) if item is not None else None
     if not callback:
         return False
@@ -477,6 +510,8 @@ def _setting_click(args):
 
 
 def _alert_click(args):
+    if _safe_mode:
+        return False
     import ui.alert as alert
     alert.dispatch(args["id"], args["which"])
     return True
@@ -517,7 +552,7 @@ _METHODS = {
     "shutdown": _shutdown,
     "list": lambda args: [r.info() for r in _records.values()],
     "send_hook": _send_hook,
-    "settings": lambda args: _settings_items(args["id"]),
+    "settings": lambda args: _settings_items(args["id"], args.get("page", ())),
     "setting_changed": _setting_changed,
     "setting_click": _setting_click,
     "alert_click": _alert_click,
@@ -526,6 +561,7 @@ _METHODS = {
     "install": _install,
     "delete": _delete,
     "set_enabled": _set_enabled,
+    "set_safe_mode": _set_safe_mode,
     "metadata": _metadata,
     "analyze": _analyze,
 }

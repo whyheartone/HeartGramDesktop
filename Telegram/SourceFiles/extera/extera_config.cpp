@@ -176,6 +176,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"player_rhythm_light"_q, 100 },
 		{ u"player_live_gradient"_q, false },
 		{ u"player_gpu"_q, true },
+		{ u"player_background_fps"_q, 0 },
 		{ u"player_font"_q, QString() },
 		{ u"separate_volumes"_q, true },
 		{ u"voice_volume"_q, 90 },
@@ -464,6 +465,8 @@ QByteArray Config::exportJson() const {
 			portable.insert(key, value(key));
 		}
 	}
+	// A settings transfer must not start plugins paused by the crash guard.
+	portable.remove(u"plugins_safe_mode"_q);
 	portable.remove(u"ai_chat_key"_q);
 	portable.remove(u"wsproxy_secret"_q);
 	portable.remove(u"wsproxy_registered_port"_q);
@@ -479,7 +482,8 @@ bool Config::importJson(const QByteArray &data) {
 	auto imported = document.object();
 	MigrateAppearance(imported);
 	for (auto i = imported.begin(); i != imported.end(); ++i) {
-		if (Defaults().contains(i.key()) && i.key() != u"wsproxy_secret"_q
+		if (Defaults().contains(i.key()) && i.key() != u"plugins_safe_mode"_q
+				&& i.key() != u"wsproxy_secret"_q
 				&& i.key() != u"wsproxy_registered_port"_q && i.key() != u"ai_chat_key"_q) {
 			set(i.key(), i.value());
 		}
@@ -497,7 +501,9 @@ void Config::reset() {
 	load();
 	const auto keys = _values.keys();
 	for (const auto &key : keys) {
-		set(key, Defaults().value(key));
+		if (key != u"plugins_safe_mode"_q) {
+			set(key, Defaults().value(key));
+		}
 	}
 }
 

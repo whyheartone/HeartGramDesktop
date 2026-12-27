@@ -30,15 +30,21 @@ EXTERNAL_NETWORK_QUEUE = "externalNetworkQueue"
 
 # Queues
 
-def run_on_queue(fn: Callable, queue_name: str = PLUGINS_QUEUE, delay: int = 0):
+def run_on_queue(fn: Callable, queue_name: str = PLUGINS_QUEUE, delay: int = 0,
+                 delay_ms=None, *, queue=None):
+    delay = max(0, int((delay if delay_ms is None else delay_ms) or 0))
+
     def runner():
         if delay:
             time.sleep(delay / 1000)
         try:
-            fn()
+            (fn if callable(fn) else fn.run)()
         except Exception as e:
             _extera.log(f"run_on_queue task failed: {e}")
     threading.Thread(target=runner, daemon=True).start()
+
+
+run_on_queue_named = run_on_queue
 
 
 def get_queue_by_name(queue_name: str):
@@ -52,31 +58,31 @@ def _reply_id(value):
         return 0
     if isinstance(value, int):
         return value
-    return int(getattr(value, "id", 0) or 0)
+    if isinstance(value, dict):
+        return int(value.get("id") or 0)
+    getter = getattr(value, "getId", None)
+    return int((getter() if callable(getter) else getattr(value, "id", 0)) or 0)
 
 
 def send_message(params: Any, parse_mode: Optional[str] = None,
-                 on_sent: Optional[Callable] = None):
-    if isinstance(params, dict):
-        peer = params.get("peer")
-        text = params.get("message") or params.get("caption") or ""
-        reply = params.get("replyToMsg")
-        path = params.get("path")
-        document = params.get("document")
-    else:
-        peer = getattr(params, "peer", None)
-        text = getattr(params, "message", "") or ""
-        reply = getattr(params, "replyToMsg", None)
-        path = getattr(params, "path", None)
-        document = getattr(params, "document", None)
-    entities = None if parse_mode else (
-        params.get("entities") if isinstance(params, dict)
-        else getattr(params, "entities", None))
+                 on_sent: Optional[Callable] = None, account=None):
+    # The Android SDK's third positional argument is the account index.
+    if isinstance(on_sent, int) and account is None:
+        account = on_sent
+    get = params.get if isinstance(params, dict) else lambda key: getattr(params, key, None)
+    peer = get("peer")
+    reply = _reply_id(get("replyToMsg"))
+    topic = _reply_id(get("replyToTopMsg"))
+    if account is None:
+        account = get("account")
+    text = get("message") or ""
+    entities = get("entities")
+    path = get("path") or get("file_path")
     if path:
-        _compat.send_file(peer, path, _reply_id(reply),
-                          as_document=bool(document))
-        return
-    _compat.send(peer, text, parse_mode, _reply_id(reply), entities)
+        return _compat.send_file(
+            peer, path, reply, bool(get("document") or get("high_quality")),
+            get("caption") or text, parse_mode, entities, account, topic)
+    return _compat.send(peer, text or get("caption"), parse_mode, reply, entities, account, topic)
 
 
 def get_reply_media(params: Any):
@@ -89,11 +95,13 @@ def get_reply_media(params: Any):
         return None
     # The client writes the file as soon as the download finishes.
     import os
-    import time
     path = info.get("path")
-    deadline = time.time() + 30
-    while path and not os.path.exists(path) and time.time() < deadline:
-        time.sleep(0.2)
+    # The native downloader publishes the file on the UI thread. Waiting
+    # inside a synchronous hook would prevent the download from finishing.
+    if path and threading.current_thread() is not threading.main_thread():
+        deadline = time.monotonic() + 30
+        while not os.path.isfile(path) and time.monotonic() < deadline:
+            time.sleep(0.1)
     return info
 
 
@@ -101,29 +109,73 @@ def is_desktop() -> bool:
     return True
 
 
-def send_text(peer_id: int, text: str, parse_mode: Optional[str] = None,
-              replyToMsg: Any = None, **kwargs):
-    _compat.send(peer_id, text, parse_mode, _reply_id(replyToMsg))
+def _argument(value, alias, name, alias_name):
+    if value is not None and alias is not None:
+        raise TypeError(f"pass {name} or {alias_name}, not both")
+    if value is None and alias is None:
+        raise TypeError(f"missing required argument: {name}")
+    return alias if value is None else value
 
 
-def send_photo(peer_id, path, caption=None, **kwargs):
-    _compat.send_file(peer_id, path, _reply_id(kwargs.get("replyToMsg")),
-                      as_document=False)
+def send_text(peer_id=None, text=None, replyToMsg=None, parse_mode=None,
+              account=None, *, peer=None, replyToTopMsg=None, **kwargs):
+    # Older desktop callers passed (peer, text, parse_mode, reply).
+    if isinstance(replyToMsg, str) and replyToMsg.lower() in ("html", "markdown"):
+        replyToMsg, parse_mode = parse_mode, replyToMsg
+    elif replyToMsg is None and parse_mode is not None and not isinstance(parse_mode, str):
+        replyToMsg, parse_mode = parse_mode, None
+    target = _argument(peer_id, peer, "peer_id", "peer")
+    _compat.send(target, text, parse_mode, _reply_id(replyToMsg),
+                 kwargs.get("entities"), account, _reply_id(replyToTopMsg))
 
 
-def send_document(peer_id, path, caption=None, **kwargs):
-    _compat.send_file(peer_id, path, _reply_id(kwargs.get("replyToMsg")),
-                      as_document=True)
+def send_photo(peer_id=None, path=None, caption=None, high_quality=False,
+               parse_mode=None, replyToMsg=None, account=None, *, peer=None,
+               file_path=None, replyToTopMsg=None, **kwargs):
+    target = _argument(peer_id, peer, "peer_id", "peer")
+    path = _argument(path, file_path, "path", "file_path")
+    _compat.send_file(target, path, _reply_id(replyToMsg), bool(high_quality),
+                      caption, parse_mode, kwargs.get("entities"), account,
+                      _reply_id(replyToTopMsg))
 
 
-def send_video(peer_id, path, caption=None, **kwargs):
-    _compat.send_file(peer_id, path, _reply_id(kwargs.get("replyToMsg")),
-                      as_document=True)
+def send_document(peer_id=None, path=None, caption=None, parse_mode=None,
+                  replyToMsg=None, account=None, **kwargs):
+    send_photo(peer_id, path, caption, True, parse_mode, replyToMsg, account, **kwargs)
 
 
-def send_audio(peer_id, path, caption=None, **kwargs):
-    _compat.send_file(peer_id, path, _reply_id(kwargs.get("replyToMsg")),
-                      as_document=True)
+send_video = send_document
+send_audio = send_document
+
+
+class AccountClient:
+    """Bind the supported outgoing helpers to one desktop account."""
+
+    def __init__(self, account=None):
+        self.account = account
+
+    def __call__(self, account=None):
+        return AccountClient(account)
+
+    def send_message(self, params, parse_mode=None):
+        return send_message(params, parse_mode, account=self.account)
+
+    def send_text(self, *args, **kwargs):
+        return send_text(*args, account=self.account, **kwargs)
+
+    def send_photo(self, *args, **kwargs):
+        return send_photo(*args, account=self.account, **kwargs)
+
+    def send_document(self, *args, **kwargs):
+        return send_document(*args, account=self.account, **kwargs)
+
+    send_video = send_document
+    send_audio = send_document
+    run_on_queue = staticmethod(run_on_queue)
+
+
+def get_client(account=None):
+    return AccountClient(account)
 
 
 def edit_message(message_object, text, parse_mode=None, **kwargs):

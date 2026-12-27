@@ -229,6 +229,7 @@ public:
 	using FloatDelegate::floatPlayerAreaUpdated;
 
 	void stopAndClosePlayer();
+	void dismissPlayerPlaylist();
 
 	bool preventsCloseSection(Fn<void()> callback) const;
 	bool preventsCloseSection(

@@ -32,6 +32,8 @@
 #include "ayu/features/project_badges/project_badges.h"
 #include "history/history.h"
 #include "lang/lang_keys.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "settings.h"
 #include "ui/basic_click_handlers.h"
@@ -51,6 +53,7 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QTemporaryDir>
 
 #include <windows.h>
 #include <QtCore/QJsonArray>
@@ -63,6 +66,8 @@ namespace {
 
 struct State {
 	bool started = false;
+	int markerGeneration = 0;
+	rpl::lifetime lifetime;
 	bool available = false;
 	QString error;
 	PyThreadState *mainThread = nullptr;
@@ -104,8 +109,28 @@ private:
 	return DataPath() + u"starting.lock"_q;
 }
 
+void WatchPluginStartup(bool paused) {
+	const auto generation = ++Instance().markerGeneration;
+	if (paused) {
+		QFile::remove(StartMarkerPath());
+		return;
+	}
+	auto marker = QFile(StartMarkerPath());
+	if (marker.open(QIODevice::WriteOnly)) {
+		marker.write("1");
+	}
+	base::call_delayed(30000, [=] {
+		if (Instance().markerGeneration == generation) {
+			QFile::remove(StartMarkerPath());
+		}
+	});
+}
+
 void ShowAutoSafeModeBox() {
 	base::call_delayed(3000, [] {
+		if (!Extera::Bool(u"plugins_safe_mode"_q)) {
+			return;
+		}
 		const auto window = Core::App().activePrimaryWindow();
 		const auto controller = window ? window->sessionController() : nullptr;
 		if (!controller) {
@@ -143,6 +168,32 @@ void ShowToast(const QString &text) {
 	if (const auto controller = ActiveController()) {
 		controller->showToast(text);
 	}
+}
+
+[[nodiscard]] int AccountIndex(not_null<Main::Session*> session) {
+	for (const auto &[index, account] : Core::App().domain().accounts()) {
+		if (account->maybeSession() == session.get()) {
+			return index;
+		}
+	}
+	return -1;
+}
+
+// A plugin may finish rendering after the user switches accounts.
+[[nodiscard]] Main::Session *SendSession(int account) {
+	if (!Instance().started || Extera::Bool(u"plugins_safe_mode"_q)) {
+		return nullptr;
+	}
+	const auto controller = ActiveController();
+	if (!controller) {
+		return nullptr;
+	}
+	const auto session = &controller->session();
+	if (account >= 0 && AccountIndex(session) != account) {
+		ShowToast(tr::lng_extera_plugins_no_chat(tr::now));
+		return nullptr;
+	}
+	return session;
 }
 
 [[nodiscard]] PeerData *ResolveDialog(
@@ -204,12 +255,13 @@ void SendFromPlugin(
 		int64 dialogId,
 		const QString &text,
 		const QString &entities,
-		int64 replyTo) {
-	const auto controller = ActiveController();
-	if (!controller) {
+		int64 replyTo,
+		int account,
+		int64 topic) {
+	const auto session = SendSession(account);
+	if (!session) {
 		return;
 	}
-	const auto session = &controller->session();
 	const auto peer = ResolveDialog(session, dialogId);
 	if (!peer) {
 		ShowToast(tr::lng_extera_plugins_no_chat(tr::now));
@@ -224,6 +276,9 @@ void SendFromPlugin(
 	};
 	if (replyTo > 0) {
 		message.action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+	}
+	if (topic > 0) {
+		message.action.replyTo.topicRootId = MsgId(topic);
 	}
 	BypassFlag = true;
 	session->api().sendMessage(std::move(message));
@@ -270,16 +325,42 @@ void KeepPluginGifsOutOfSaved(not_null<Main::Session*> session) {
 	}, lifetime);
 }
 
+const QTemporaryDir &UploadDirectory() {
+	static const auto result = QTemporaryDir();
+	return result;
+}
+
+// Keep converted clips alive until the uploader releases them. Never
+// assume ownership of a plugin's input or another file next to it.
+std::shared_ptr<const QString> TemporaryUpload(const QString &path) {
+	const auto &directory = UploadDirectory();
+	const auto file = QFileInfo(path);
+	if (!directory.isValid() || file.absolutePath() != directory.path()
+		|| !file.fileName().startsWith(u"hg_gif_"_q)) {
+		return nullptr;
+	}
+	return std::shared_ptr<const QString>(
+		new QString(path),
+		[](const QString *temporary) {
+			QFile::remove(*temporary);
+			delete temporary;
+		});
+}
+
 void SendFileFromPlugin(
 		int64 dialogId,
 		const QString &path,
 		int64 replyTo,
-		bool asDocument) {
-	const auto controller = ActiveController();
-	if (!controller) {
+		bool asDocument,
+		const QString &caption,
+		const QString &entities,
+		int account,
+		int64 topic) {
+	auto temporary = TemporaryUpload(path);
+	const auto session = SendSession(account);
+	if (!session) {
 		return;
 	}
-	const auto session = &controller->session();
 	KeepPluginGifsOutOfSaved(session);
 	const auto peer = ResolveDialog(session, dialogId);
 	if (!peer) {
@@ -294,6 +375,9 @@ void SendFileFromPlugin(
 		ShowToast(tr::lng_extera_plugins_bad_file(tr::now));
 		return;
 	}
+	if (temporary) {
+		list.files.front().temporaryPath = std::move(temporary);
+	}
 	if (PluginSentNames().size() > 200) {
 		PluginSentNames().clear();
 	}
@@ -301,6 +385,15 @@ void SendFileFromPlugin(
 	auto action = Api::SendAction(session->data().history(peer));
 	if (replyTo > 0) {
 		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
+	}
+	if (topic > 0) {
+		action.replyTo.topicRootId = MsgId(topic);
+	}
+	if (!caption.isEmpty()) {
+		list.files.front().caption = TextWithTags{
+			caption,
+			TextUtilities::ConvertEntitiesToTextTags(ParseEntities(entities)),
+		};
 	}
 	session->api().sendFiles(
 		std::move(list),
@@ -379,7 +472,9 @@ bool TryWriteMedia(const MediaExport &data) {
 	auto result = QJsonObject{ { u"msg_id"_q, double(replyTo.bare) } };
 	auto data = std::make_shared<MediaExport>();
 	auto ext = QString();
+	auto mediaId = uint64(0);
 	if (const auto photo = media->photo()) {
+		mediaId = photo->id;
 		result.insert(u"type"_q, u"photo"_q);
 		result.insert(u"mime"_q, u"image/jpeg"_q);
 		result.insert(u"w"_q, photo->width());
@@ -388,6 +483,7 @@ bool TryWriteMedia(const MediaExport &data) {
 		data->photo = photo->createMediaView();
 		data->photo->wanted(Data::PhotoSize::Large, Data::FileOrigin(item->fullId()));
 	} else if (const auto document = media->document()) {
+		mediaId = document->id;
 		const auto sticker = document->sticker();
 		const auto type = sticker
 			? (sticker->isLottie()
@@ -403,6 +499,7 @@ bool TryWriteMedia(const MediaExport &data) {
 		const auto mime = document->mimeString();
 		result.insert(u"type"_q, type);
 		result.insert(u"mime"_q, mime);
+		result.insert(u"file_name"_q, document->filename());
 		result.insert(u"w"_q, document->dimensions.width());
 		result.insert(u"h"_q, document->dimensions.height());
 		result.insert(u"duration_ms"_q, double(document->duration()));
@@ -429,12 +526,16 @@ bool TryWriteMedia(const MediaExport &data) {
 		return {};
 	}
 	QDir().mkpath(MediaDir());
-	data->path = MediaDir() + u"%1_%2.%3"_q
+	// Message IDs repeat across accounts and media can be replaced by edits.
+	data->path = MediaDir() + u"%1_%2_%3_%4.%5"_q
+		.arg(AccountIndex(&history->session()))
 		.arg(history->peer->id.value)
 		.arg(replyTo.bare)
+		.arg(mediaId)
 		.arg(ext);
 	result.insert(u"path"_q, data->path);
-	if (QFile::exists(data->path) || TryWriteMedia(*data)) {
+	if (MediaExports().contains(data->path)
+		|| QFileInfo(data->path).size() > 0 || TryWriteMedia(*data)) {
 		return result;
 	}
 	const auto path = data->path;
@@ -560,13 +661,15 @@ PyObject *NativeSendMessage(PyObject *self, PyObject *args) {
 	const char *text = nullptr;
 	const char *entities = nullptr;
 	long long reply = 0;
-	if (!PyArg_ParseTuple(args, "LssL", &dialog, &text, &entities, &reply)) {
+	int account = -1;
+	long long topic = 0;
+	if (!PyArg_ParseTuple(args, "LssL|iL", &dialog, &text, &entities, &reply, &account, &topic)) {
 		return nullptr;
 	}
 	const auto textValue = QString::fromUtf8(text);
 	const auto entitiesValue = QString::fromUtf8(entities);
 	crl::on_main([=] {
-		SendFromPlugin(dialog, textValue, entitiesValue, reply);
+		SendFromPlugin(dialog, textValue, entitiesValue, reply, account, topic);
 	});
 	return Py_BuildValue("");
 }
@@ -576,12 +679,19 @@ PyObject *NativeSendFile(PyObject *self, PyObject *args) {
 	const char *path = nullptr;
 	long long reply = 0;
 	int asDocument = 0;
-	if (!PyArg_ParseTuple(args, "Ls|Lp", &dialog, &path, &reply, &asDocument)) {
+	const char *caption = "";
+	const char *entities = "[]";
+	int account = -1;
+	long long topic = 0;
+	if (!PyArg_ParseTuple(args, "Ls|LpssiL", &dialog, &path, &reply,
+			&asDocument, &caption, &entities, &account, &topic)) {
 		return nullptr;
 	}
 	const auto value = QString::fromUtf8(path);
+	const auto text = QString::fromUtf8(caption);
+	const auto tags = QString::fromUtf8(entities);
 	crl::on_main([=] {
-		SendFileFromPlugin(dialog, value, reply, asDocument != 0);
+		SendFileFromPlugin(dialog, value, reply, asDocument != 0, text, tags, account, topic);
 	});
 	return Py_BuildValue("");
 }
@@ -598,6 +708,10 @@ PyObject *NativeRunOnMain(PyObject *self, PyObject *args) {
 	Py_INCREF(callable);
 	const auto run = [=] {
 		auto gil = Gil();
+		if (!Instance().started || Extera::Bool(u"plugins_safe_mode"_q)) {
+			Py_DECREF(callable);
+			return;
+		}
 		const auto result = PyObject_CallNoArgs(callable);
 		if (!result) {
 			PyErr_Print();
@@ -660,7 +774,15 @@ PyModuleDef NativeModule = {
 };
 
 PyObject *InitNativeModule() {
-	return PyModule_Create(&NativeModule);
+	const auto module = PyModule_Create(&NativeModule);
+	if (module && PyModule_AddStringConstant(
+			module,
+			"upload_dir",
+			UploadDirectory().path().toUtf8().constData()) < 0) {
+		Py_DECREF(module);
+		return nullptr;
+	}
+	return module;
 }
 
 [[nodiscard]] bool InitInterpreter(const QString &runtime) {
@@ -764,20 +886,18 @@ void Start() {
 		Extera::Config::Instance().saveNow();
 		ShowAutoSafeModeBox();
 	}
-	{
-		auto marker = QFile(StartMarkerPath());
-		if (marker.open(QIODevice::WriteOnly)) {
-			marker.write("1");
-		}
-	}
-	base::call_delayed(30000, [] {
-		QFile::remove(StartMarkerPath());
-	});
+	WatchPluginStartup(Extera::Bool(u"plugins_safe_mode"_q));
 	Call(u"init"_q, QJsonObject{
 		{ u"plugins"_q, DataPath() + u"plugins"_q },
 		{ u"settings"_q, DataPath() + u"settings"_q },
 		{ u"safe_mode"_q, Extera::Bool(u"plugins_safe_mode"_q) },
 	});
+	Extera::Config::Instance().boolChanges(u"plugins_safe_mode"_q)
+	| rpl::skip(1) | rpl::on_next([](bool enabled) {
+		WatchPluginStartup(enabled);
+		Call(u"set_safe_mode"_q, QJsonObject{ { u"enabled"_q, enabled } });
+		notifyListChanged();
+	}, state.lifetime);
 	state.listChanges.fire({});
 }
 
@@ -786,6 +906,7 @@ void Shutdown() {
 	if (!state.started) {
 		return;
 	}
+	state.lifetime.destroy();
 	Call(u"shutdown"_q);
 	state.started = false;
 	QFile::remove(StartMarkerPath());
@@ -864,6 +985,7 @@ QJsonObject MenuContext(not_null<HistoryItem*> item) {
 	const auto history = item->history();
 	auto result = QJsonObject{
 		{ u"peer"_q, double(DialogId(history->peer)) },
+		{ u"account"_q, AccountIndex(&history->session()) },
 		{ u"message_id"_q, double(item->id.bare) },
 		{ u"message_text"_q, item->originalText().text },
 		{ u"out"_q, item->out() },
@@ -883,19 +1005,26 @@ QJsonObject MenuContext(not_null<HistoryItem*> item) {
 SendResult OnSendMessage(
 		not_null<History*> history,
 		const QString &text,
-		MsgId replyTo) {
-	if (!Instance().started || BypassFlag) {
+		const FullReplyTo &reply) {
+	if (!Instance().started || BypassFlag || Extera::Bool(u"plugins_safe_mode"_q)) {
 		return {};
 	}
 	const auto dialog = DialogId(history->peer);
+	const auto replyTo = (reply.messageId.peer == history->peer->id)
+		? reply.messageId.msg
+		: MsgId();
 	CurrentDialog = dialog;
 	auto args = QJsonObject{
 		{ u"peer"_q, double(dialog) },
 		{ u"text"_q, text },
+		{ u"account"_q, AccountIndex(&history->session()) },
 		{ u"reply_to"_q, double(replyTo.bare) },
+		{ u"topic"_q, double(reply.topicRootId.bare) },
 	};
 	if (replyTo && text.trimmed().startsWith('.')) {
-		args.insert(u"reply_media"_q, ExportReplyMedia(history, replyTo));
+		if (const auto item = history->owner().message(reply.messageId)) {
+			args.insert(u"reply_context"_q, MenuContext(item));
+		}
 	}
 	const auto result = Call(u"send_hook"_q, args).toObject();
 	const auto strategy = result.value(u"strategy"_q).toString();

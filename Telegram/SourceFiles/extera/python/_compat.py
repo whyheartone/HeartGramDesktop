@@ -367,6 +367,7 @@ def _media_from_info(info):
         attributes.append(TLRPC.TL_documentAttributeAnimated())
     document = TLRPC.TL_document(
         mime_type=info.get("mime") or "", attributes=attributes,
+        file_name=info.get("file_name") or os.path.basename(path),
         _path=path, _gif=(kind == "gif"), _kind=kind)
     return TLRPC.TL_messageMediaDocument(document=document)
 
@@ -401,7 +402,8 @@ class MessageObject:
         self.messageOwner = TLRPC.TL_message(
             id=msg_id, dialog_id=peer, media=media, message=text,
             _path=(media_info or {}).get("path"), out=bool(out), date=int(date),
-            from_id=TLRPC.TL_peerUser(user_id=int(sender_id)),
+            from_id=(TLRPC.TL_peerChannel(channel_id=-int(sender_id)) if int(sender_id) < 0
+                     else TLRPC.TL_peerUser(user_id=int(sender_id))),
             entities=_JList(), reply_to=None, fwd_from=None)
         self.messageText = text
         self.id = msg_id
@@ -445,10 +447,28 @@ class MessageObject:
         return False
 
     def isSticker(self):
-        return str(getattr((self.messageOwner.media or object()).__dict__.get("document"), "_kind", "")).startswith("sticker") if self.messageOwner.media else False
+        return self.isStickerDocument(self.getDocument())
+
+    def isAnimatedSticker(self):
+        return self.isAnimatedStickerDocument(self.getDocument())
+
+    def isVideoSticker(self):
+        return self.isVideoStickerDocument(self.getDocument())
+
+    def isGif(self):
+        return self.isGifDocument(self.getDocument())
+
+    def isVideo(self):
+        return getattr(self.getDocument(), "_kind", "") == "video"
 
     def isPhoto(self):
-        return bool(self.messageOwner.media) and hasattr(self.messageOwner.media, "photo")
+        return self.getPhoto() is not None
+
+    def getFileName(self):
+        return getattr(self.getDocument(), "file_name", "") or ""
+
+    def getMimeType(self):
+        return "image/jpeg" if self.isPhoto() else getattr(self.getDocument(), "mime_type", None)
 
     def __getattr__(self, item):
         if item.startswith("__") and item.endswith("__"):
@@ -465,15 +485,14 @@ class MessageObject:
     def getDialogId(self):
         return self.messageOwner.dialog_id
 
-    @staticmethod
-    def getDocument(owner):
-        media = getattr(owner, "media", None)
-        return getattr(media, "document", None) if media else None
+    # Android exposes both obj.getDocument() and MessageObject.getDocument(owner).
+    def getDocument(self):
+        owner = self.messageOwner if isinstance(self, MessageObject) else self
+        return getattr(getattr(owner, "media", None), "document", None)
 
-    @staticmethod
-    def getPhoto(owner):
-        media = getattr(owner, "media", None)
-        return getattr(media, "photo", None) if media else None
+    def getPhoto(self):
+        owner = self.messageOwner if isinstance(self, MessageObject) else self
+        return getattr(getattr(owner, "media", None), "photo", None)
 
     @staticmethod
     def isGifDocument(document, *args):
@@ -972,18 +991,31 @@ def install(storage=""):
 
 # Send params
 
+class DialogId(int):
+    """Keep the original account and topic when a worker replies to params.peer."""
+
+    def __new__(cls, peer, account=None, topic=0):
+        value = super().__new__(cls, peer)
+        value.account = account
+        value.topic = topic
+        return value
+
+
 class SendMessageParams:
-    def __init__(self, peer=None, message="", reply_to=0, reply_media=None):
-        self.peer = peer
+    def __init__(self, peer=None, message="", reply_to=0, reply_media=None,
+                 reply_context=None, account=None, topic=0):
+        self.peer = DialogId(peer, account, topic) if peer is not None else None
+        self.account = account
         self.message = message
         self.reply_media = dict(reply_media) if reply_media else None
         self.caption = None
-        self.entities = []
-        if reply_to and reply_media:
-            self.replyToMsg = MessageObject(peer, reply_to, reply_media)
+        self.entities = _ArrayList()
+        if reply_to and reply_context:
+            self.replyToMsg = MessageObject.from_context(reply_context)
+            self.replyToMsg.messageOwner.dialog_id = self.peer
         else:
-            self.replyToMsg = _ReplyStub(reply_to) if reply_to else None
-        self.replyToTopMsg = None
+            self.replyToMsg = MessageObject(self.peer, reply_to, reply_media) if reply_to else None
+        self.replyToTopMsg = MessageObject(self.peer, topic) if topic else None
         self.replyMarkup = None
         self.params = None
         self.notify = True
@@ -992,13 +1024,6 @@ class SendMessageParams:
         self.photo = None
         self.document = None
         self.path = None
-
-
-class _ReplyStub(Stub):
-    def __init__(self, msg_id):
-        Stub.__init__(self, "replyToMsg")
-        object.__setattr__(self, "id", msg_id)
-        object.__setattr__(self, "messageText", "")
 
 
 # Formatting
@@ -1115,9 +1140,11 @@ def to_dialog_id(peer):
     try:
         return int(peer)
     except Exception:
-        value = getattr(peer, "user_id", None) or getattr(peer, "channel_id", None) \
-            or getattr(peer, "chat_id", None)
-        return int(value or 0)
+        user = getattr(peer, "user_id", None)
+        if user:
+            return int(user)
+        group = getattr(peer, "channel_id", None) or getattr(peer, "chat_id", None)
+        return -abs(int(group or 0))
 
 
 def _gif_to_mp4(path):
@@ -1128,85 +1155,106 @@ def _gif_to_mp4(path):
         from PIL import Image, ImageSequence
     except Exception:
         return None
-    target = os.path.splitext(path)[0] + ".mp4"
+    import tempfile
+    target = None
     output = None
     try:
         with Image.open(path) as image:
-            if not getattr(image, "is_animated", False):
+            if not getattr(image, "is_animated", False) or not _extera.upload_dir:
                 return None
             width, height = image.size
             scale = min(1.0, 720.0 / max(width, height))
             width = max(2, int(width * scale) // 2 * 2)
             height = max(2, int(height * scale) // 2 * 2)
-            frames = []
-            for frame in ImageSequence.Iterator(image):
-                duration = frame.info.get("duration", image.info.get("duration", 80))
+            # Sample only timing on the first pass. Do not retain hundreds
+            # of full RGB frames while waiting for the encoder.
+            durations = [
+                max(20, int(frame.info.get("duration", 80) or 80))
+                for frame in ImageSequence.Iterator(image)
+            ]
+            median = sorted(durations)[len(durations) // 2]
+            fps = max(5, min(50, round(1000.0 / median)))
+            fd, target = tempfile.mkstemp(
+                prefix="hg_gif_", suffix=".mp4", dir=_extera.upload_dir)
+            os.close(fd)
+            output = av.open(target, "w", options={"movflags": "+faststart"})
+            stream = output.add_stream("libx264", rate=fps)
+            stream.width = width
+            stream.height = height
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"crf": "26", "preset": "veryfast"}
+            clock = 0
+            index = 0
+            image.seek(0)
+            for frame, duration in zip(ImageSequence.Iterator(image), durations):
+                clock += duration
                 rgba = frame.convert("RGBA")
                 flat = Image.new("RGB", rgba.size, (255, 255, 255))
-                flat.paste(rgba, mask=rgba.split()[3])
+                flat.paste(rgba, mask=rgba.getchannel("A"))
                 if flat.size != (width, height):
                     flat = flat.resize((width, height), Image.LANCZOS)
-                frames.append((flat, max(20, int(duration or 80))))
-        if not frames:
-            return None
-        durations = sorted(d for _, d in frames)
-        fps = max(5, min(50, round(1000.0 / durations[len(durations) // 2])))
-        output = av.open(target, "w", options={"movflags": "+faststart"})
-        stream = output.add_stream("libx264", rate=fps)
-        stream.width = width
-        stream.height = height
-        stream.pix_fmt = "yuv420p"
-        stream.options = {"crf": "26", "preset": "veryfast"}
-        clock = 0.0
-        index = 0
-        for flat, duration in frames:
-            clock += duration
-            while index * 1000.0 / fps < clock:
-                video = av.VideoFrame.from_image(flat)
-                video.pts = index
-                for packet in stream.encode(video):
-                    output.mux(packet)
-                index += 1
+                while index * 1000 < clock * fps:
+                    video = av.VideoFrame.from_image(flat)
+                    video.pts = index
+                    for packet in stream.encode(video):
+                        output.mux(packet)
+                    index += 1
         for packet in stream.encode(None):
             output.mux(packet)
         output.close()
         output = None
         if os.path.getsize(target) <= 0:
-            return None
+            raise OSError("empty GIF conversion")
         return target
     except Exception as e:
         _extera.log("gif to mp4 failed: " + repr(e))
         try:
             if output is not None:
                 output.close()
-            os.remove(target)
+            if target:
+                os.remove(target)
         except Exception:
             pass
         return None
 
 
-def send_file(peer, path, reply_to=0, as_document=False):
+def _outgoing_text(text, parse_mode, entities):
+    text = str(text or "")
+    if entities and not parse_mode:
+        return text, json.dumps(entities_to_list(entities))
+    plain, tags = format_text(text, parse_mode)
+    return plain, json.dumps(tags)
+
+
+def _destination(peer, account, topic):
+    if isinstance(peer, DialogId):
+        if account is not None and peer.account is not None and account != peer.account:
+            raise ValueError("account does not match the message's peer")
+        account = peer.account if account is None else account
+        topic = topic or peer.topic
+    return int(account) if account is not None else -1, int(topic or 0)
+
+
+def send_file(peer, path, reply_to=0, as_document=False, caption=None,
+              parse_mode=None, entities=None, account=None, topic=0):
     path = str(getattr(path, "_path", path) or "")
     if not path or not os.path.exists(path):
         _extera.log("send_file: no such file " + repr(path))
         return
+    destination = _destination(peer, account, topic)
+    text, tags = _outgoing_text(caption, parse_mode, entities)
     if path.lower().endswith(".gif"):
         converted = _gif_to_mp4(path)
         if converted:
             path = converted
             as_document = False
     _extera.send_file(
-        to_dialog_id(peer), path, int(reply_to or 0), bool(as_document))
+        to_dialog_id(peer), path, int(reply_to or 0), bool(as_document),
+        text, tags, *destination)
 
 
-def send(peer, text, parse_mode=None, reply_to=0, entities=None):
-    if entities:
-        _extera.send_message(
-            to_dialog_id(peer),
-            str(text or ""),
-            json.dumps(entities_to_list(entities)),
-            int(reply_to or 0))
-        return
-    plain, entities = format_text(str(text or ""), parse_mode)
+def send(peer, text, parse_mode=None, reply_to=0, entities=None, account=None, topic=0):
+    plain, tags = _outgoing_text(text, parse_mode, entities)
     _extera.send_message(
-        to_dialog_id(peer), plain, json.dumps(entities), int(reply_to or 0))
+        to_dialog_id(peer), plain, tags, int(reply_to or 0),
+        *_destination(peer, account, topic))

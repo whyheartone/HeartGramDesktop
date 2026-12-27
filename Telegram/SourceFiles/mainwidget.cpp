@@ -979,6 +979,10 @@ void MainWidget::closeBothPlayers() {
 	_playerPlaylist->hideIgnoringEnterEvents();
 }
 
+void MainWidget::dismissPlayerPlaylist() {
+	_playerPlaylist->hideInstant();
+}
+
 void MainWidget::stopAndClosePlayer() {
 	if (_player) {
 		_player->entity()->stopAndClose();

@@ -35,6 +35,7 @@ public:
 	bool overlaps(const QRect &globalRect);
 
 	void hideIgnoringEnterEvents();
+	void hideInstant();
 
 	void showFromOther();
 	void hideFromOther();

@@ -10,6 +10,7 @@ import extera_host as _host
 
 class HookStrategy(Enum):
     DEFAULT = 0
+    NONE = DEFAULT
     CANCEL = 1
     MODIFY = 2
     MODIFY_FINAL = 3
@@ -18,13 +19,16 @@ class HookStrategy(Enum):
 class HookResult:
     def __init__(self, strategy: HookStrategy = HookStrategy.DEFAULT,
                  request: Any = None, response: Any = None,
-                 update: Any = None, updates: Any = None, params: Any = None):
+                 update: Any = None, updates: Any = None, params: Any = None,
+                 result: Any = None, error: Any = None):
         self.strategy = strategy
         self.request = request
         self.response = response
         self.update = update
         self.updates = updates
         self.params = params
+        self.result = result
+        self.error = error
 
 
 class MethodHook:

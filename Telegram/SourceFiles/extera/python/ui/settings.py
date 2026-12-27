@@ -89,6 +89,16 @@ class Text(_Item):
                          create_sub_fragment=create_sub_fragment, **kwargs)
 
 
+class Slider(_Item):
+    kind = "slider"
+
+    def __init__(self, key, text, default=0, min=0, max=100, step=1,
+                 subtext=None, icon=None, on_change=None, **kwargs):
+        super().__init__(key=key, text=text, default=default, min=min,
+                         max=max, step=step, subtext=subtext, icon=icon,
+                         on_change=on_change, **kwargs)
+
+
 class Custom(_Item):
     kind = "custom"
 
@@ -103,12 +113,16 @@ class SimpleSettingFactory:
 
 # Bridge
 
-def register_items(plugin_id, items):
-    _registered[plugin_id] = list(items)
+def register_items(plugin_id, items, page=()):
+    _registered.setdefault(plugin_id, {})[tuple(page)] = list(items)
 
 
-def find_item(plugin_id, index):
-    items = _registered.get(plugin_id, [])
+def unregister_items(plugin_id):
+    _registered.pop(plugin_id, None)
+
+
+def find_item(plugin_id, index, page=()):
+    items = _registered.get(plugin_id, {}).get(tuple(page), [])
     if 0 <= index < len(items):
         return items[index]
     return None
@@ -120,11 +134,12 @@ def describe(item, index):
         return None
     data = {"index": index, "kind": kind}
     for key in ("text", "subtext", "key", "default", "items", "hint",
-                "multiline", "accent", "red", "icon"):
+                "multiline", "max_length", "accent", "red", "icon", "min", "max", "step"):
         value = getattr(item, key, None)
         if value is not None:
             data[key] = value if not callable(value) else None
-    data["clickable"] = bool(getattr(item, "on_click", None))
+    data["clickable"] = callable(getattr(item, "on_click", None))
+    data["submenu"] = callable(getattr(item, "create_sub_fragment", None))
     return data
 
 
