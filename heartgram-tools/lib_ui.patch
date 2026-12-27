@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index fbfc1c3..fd34e9b 100644
+index eb98cc0..98c4d75 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -36,6 +36,9 @@ PRIVATE
@@ -12,7 +12,7 @@ index fbfc1c3..fd34e9b 100644
      ui/accessible/ui_accessible_factory.cpp
      ui/accessible/ui_accessible_factory.h
      ui/accessible/ui_accessible_item.cpp
-@@ -254,6 +257,7 @@ PRIVATE
+@@ -259,6 +262,7 @@ PRIVATE
      ui/widgets/menu/menu_add_action_callback.h
      ui/widgets/menu/menu_add_action_callback_factory.cpp
      ui/widgets/menu/menu_add_action_callback_factory.h
@@ -521,7 +521,7 @@ diff --git a/ui/platform/win/ui_window_win.cpp b/ui/platform/win/ui_window_win.c
 index 6480227..a8fb57d 100644
 --- a/ui/platform/win/ui_window_win.cpp
 +++ b/ui/platform/win/ui_window_win.cpp
-@@ -52,6 +52,8 @@
+@@ -52,6 +52,8 @@ constexpr auto kMaxGeometryDeliveries = 4;
  constexpr auto kDWMWCP_ROUND = DWORD(2);
  constexpr auto kDWMWCP_DONOTROUND = DWORD(1);
  constexpr auto kDWMWA_WINDOW_CORNER_PREFERENCE = DWORD(33);
@@ -530,7 +530,7 @@ index 6480227..a8fb57d 100644
  constexpr auto kDWMWA_CAPTION_COLOR = DWORD(35);
  constexpr auto kDWMWA_TEXT_COLOR = DWORD(36);
  
-@@ -132,6 +134,24 @@
+@@ -132,6 +134,24 @@ BOOL(__stdcall *AdjustWindowRectExForDpi)(
  [[nodiscard]] bool IsTaskbarAutoHidden(
  		LPRECT rcMon = nullptr,
  		PUINT pEdge = nullptr) {
@@ -555,12 +555,10 @@ index 6480227..a8fb57d 100644
  	HWND hTaskbar = FindTaskbarWindow(rcMon);
  	if (!hTaskbar) {
  		if (pEdge) {
-@@ -158,6 +178,24 @@
- 	}
- 
+@@ -160,6 +180,24 @@ BOOL(__stdcall *AdjustWindowRectExForDpi)(
  	return bAutoHidden;
-+}
-+
+ }
+ 
 +// WM_NCCALCSIZE uses exclusive physical edges, unlike QRect. A restored
 +// frame can already have an inset. Leave exactly one reveal pixel for an
 +// auto-hidden taskbar and never subtract it from an already inset client.
@@ -577,10 +575,12 @@ index 6480227..a8fb57d 100644
 +	case ABE_TOP: if (r.top == screen.top) ++r.top; break;
 +	case ABE_BOTTOM: if (r.bottom == screen.bottom) --r.bottom; break;
 +	}
- }
- 
++}
++
  // Qt 6 dropped "WindowsCustomMargins" property for native interface.
-@@ -355,6 +393,7 @@
+ void SetCustomMargins(not_null<QWindow*> window, QMargins margins) {
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+@@ -355,6 +393,7 @@ void WindowHelper::setNativeFrame(bool enabled) {
  		updateMargins();
  		updateWindowFrameColors();
  		fixMaximizedWindow();
@@ -588,7 +588,7 @@ index 6480227..a8fb57d 100644
  		SetWindowPos(
  			_handle,
  			0,
-@@ -493,6 +532,7 @@
+@@ -493,6 +532,7 @@ void WindowHelper::init() {
  
  	window()->winIdValue() | rpl::on_next([=](WId winId) {
  		_handle = reinterpret_cast<HWND>(winId);
@@ -596,7 +596,7 @@ index 6480227..a8fb57d 100644
  
  		if (_handle) {
  			_dpi = GetDpiForWindowSupported()
-@@ -502,6 +542,7 @@
+@@ -502,6 +542,7 @@ void WindowHelper::init() {
  			updateShadow();
  			updateCornersRounding();
  			updateMargins();
@@ -604,7 +604,7 @@ index 6480227..a8fb57d 100644
  			if (window()->isHidden()) {
  				enableCloakingForHidden();
  			}
-@@ -515,6 +556,7 @@
+@@ -515,6 +556,7 @@ void WindowHelper::init() {
  		}
  		updateWindowFrameColors();
  		Ui::ForceFullRepaint(window());
@@ -612,7 +612,7 @@ index 6480227..a8fb57d 100644
  	}, window()->lifetime());
  
  	const auto queueSizeConstraintsUpdate = [=] {
-@@ -553,6 +595,7 @@
+@@ -553,6 +595,7 @@ void WindowHelper::init() {
  
  	_dpi.value() | rpl::on_next([=](uint dpi) {
  		updateMargins();
@@ -620,7 +620,7 @@ index 6480227..a8fb57d 100644
  	}, window()->lifetime());
  
  	if (_handle && !::Platform::IsWindows8OrGreater()) {
-@@ -568,6 +611,7 @@
+@@ -568,6 +611,7 @@ void WindowHelper::init() {
  			});
  		}
  		if (state != Qt::WindowMinimized) {
@@ -628,7 +628,7 @@ index 6480227..a8fb57d 100644
  			const auto is = (state == Qt::WindowMaximized)
  				&& window()->testAttribute(Qt::WA_TranslucentBackground);
  			if (_isMaximizedAndTranslucent != is) {
-@@ -584,10 +628,12 @@
+@@ -584,10 +628,12 @@ void WindowHelper::init() {
  
  	ActivateDirectManipulation(window());
  
@@ -645,7 +645,7 @@ index 6480227..a8fb57d 100644
  	}, window()->lifetime());
  }
  
-@@ -703,20 +749,15 @@
+@@ -703,20 +749,15 @@ bool WindowHelper::filterNativeEvent(
  			r->bottom -= border.height();
  		}
  		if (maximized) {
@@ -673,7 +673,7 @@ index 6480227..a8fb57d 100644
  			}
  		}
  		if (result) *result = addBorders ? 0 : WVR_REDRAW;
-@@ -986,6 +1027,80 @@
+@@ -986,6 +1027,80 @@ bool WindowHelper::nativeResize() const {
  	return false;
  }
  
@@ -754,7 +754,7 @@ index 6480227..a8fb57d 100644
  void WindowHelper::updateWindowFrameColors() {
  	updateWindowFrameColors(window()->isActiveWindow());
  }
-@@ -998,6 +1113,18 @@
+@@ -998,6 +1113,18 @@ void WindowHelper::updateWindowFrameColors(bool active) {
  		? _title->st()->bgActive->c
  		: _title->st()->bg->c;
  	COLORREF bgRef = RGB(bg.red(), bg.green(), bg.blue());
@@ -773,7 +773,7 @@ index 6480227..a8fb57d 100644
  	DwmSetWindowAttribute(
  		_handle,
  		kDWMWA_CAPTION_COLOR,
-@@ -1022,6 +1149,9 @@
+@@ -1022,6 +1149,9 @@ void WindowHelper::updateCloaking() {
  		|| (window()->isHidden() && !_isFullScreen);
  	const auto flag = BOOL(enabled ? TRUE : FALSE);
  	DwmSetWindowAttribute(_handle, DWMWA_CLOAK, &flag, sizeof(flag));
@@ -787,7 +787,7 @@ diff --git a/ui/platform/win/ui_window_win.h b/ui/platform/win/ui_window_win.h
 index d042ae2..e79c38f 100644
 --- a/ui/platform/win/ui_window_win.h
 +++ b/ui/platform/win/ui_window_win.h
-@@ -58,6 +58,8 @@
+@@ -58,6 +58,8 @@ private:
  	void updateCloaking();
  	void enableCloakingForHidden();
  	[[nodiscard]] std::optional<bool> cloakForPlacement();
@@ -796,7 +796,7 @@ index d042ae2..e79c38f 100644
  	void updateWindowFrameColors();
  	void updateWindowFrameColors(bool active);
  	void updateShadow();
-@@ -96,6 +98,8 @@
+@@ -96,6 +98,8 @@ private:
  	std::optional<int> _maximumBodyHeight;
  	HWND _handle = nullptr;
  	bool _updatingMargins = false;
@@ -830,18 +830,6 @@ index 747532c..eab9be0 100644
  		u"Cascadia Mono"_q,
  		u"Consolas"_q,
  		u"Liberation Mono"_q,
-diff --git a/ui/text/text.h b/ui/text/text.h
-index b3130bd..748d636 100644
---- a/ui/text/text.h
-+++ b/ui/text/text.h
-@@ -226,6 +226,7 @@ struct QuotePaintCache {
- 	std::array<QColor, kMaxQuoteOutlines> outlines;
- 	QColor header;
- 	QColor bg;
-+	QColor bg2;
- 	QColor icon;
- };
- 
 diff --git a/ui/text/text_entity.h b/ui/text/text_entity.h
 index 7638211..94f6663 100644
 --- a/ui/text/text_entity.h
@@ -867,6 +855,18 @@ index 7638211..94f6663 100644
  	int _offset = 0;
  	int _length = 0;
  	QString _data;
+diff --git a/ui/text/text_quote.h b/ui/text/text_quote.h
+index 019e7ca..9a417b1 100644
+--- a/ui/text/text_quote.h
++++ b/ui/text/text_quote.h
+@@ -39,6 +39,7 @@ struct QuotePaintCache {
+ 	std::array<QColor, kMaxQuoteOutlines> outlines;
+ 	QColor header;
+ 	QColor bg;
++	QColor bg2;
+ 	QColor icon;
+ };
+ 
 diff --git a/ui/text/text_utilities.cpp b/ui/text/text_utilities.cpp
 index d3f12ab..92d62ca 100644
 --- a/ui/text/text_utilities.cpp
@@ -1361,7 +1361,7 @@ index 6055f02..502602d 100644
  		QPointF pathV[] = {
  			{ vLeft, vTop + xSize - vSize + stroke },
 diff --git a/ui/widgets/fields/input_field.cpp b/ui/widgets/fields/input_field.cpp
-index 1365603..f7bbfb0 100644
+index c3de533..2f0bccf 100644
 --- a/ui/widgets/fields/input_field.cpp
 +++ b/ui/widgets/fields/input_field.cpp
 @@ -43,6 +43,7 @@
@@ -1407,7 +1407,7 @@ index 1365603..f7bbfb0 100644
  #ifndef QT_SPELLCHECK_UNDERLINE_FROM_CHROME
  	paintMisspelled(e);
  #endif // !QT_SPELLCHECK_UNDERLINE_FROM_CHROME
-@@ -4046,6 +4075,29 @@ void InputField::documentContentsChanged(
+@@ -4092,6 +4121,29 @@ void InputField::documentContentsChanged(
  
  	const auto document = _inner->document();
  
@@ -1438,10 +1438,10 @@ index 1365603..f7bbfb0 100644
  	if (!position) {
  		auto cursor = QTextCursor(document);
 diff --git a/ui/widgets/fields/input_field.h b/ui/widgets/fields/input_field.h
-index 180fb3b..a4238ea 100644
+index 9156c17..3797998 100644
 --- a/ui/widgets/fields/input_field.h
 +++ b/ui/widgets/fields/input_field.h
-@@ -651,6 +651,16 @@ private:
+@@ -665,6 +665,16 @@ private:
  	int _maxHeight = -1;
  
  	const std::unique_ptr<Inner> _inner;
@@ -1459,10 +1459,10 @@ index 180fb3b..a4238ea 100644
  
  	Fn<bool(
 diff --git a/ui/widgets/menu/menu.cpp b/ui/widgets/menu/menu.cpp
-index 829d708..df4b894 100644
+index 84bfa58..554d283 100644
 --- a/ui/widgets/menu/menu.cpp
 +++ b/ui/widgets/menu/menu.cpp
-@@ -157,6 +157,20 @@ int Menu::recountWidth() const {
+@@ -161,6 +161,20 @@ int Menu::recountWidth() const {
  }
  
  int Menu::recountHeight() const {
@@ -1483,7 +1483,7 @@ index 829d708..df4b894 100644
  	auto result = 0;
  	for (const auto &widget : _items) {
  		if (widget->y() != result) {
-@@ -168,6 +182,10 @@ int Menu::recountHeight() const {
+@@ -172,6 +186,10 @@ int Menu::recountHeight() const {
  }
  
  void Menu::removeAction(int position) {
@@ -1494,7 +1494,7 @@ index 829d708..df4b894 100644
  	Expects(position >= 0 && position < _items.size());
  
  	// Detached, not erased in place: erasing runs the widget's destructor
-@@ -180,8 +198,9 @@ void Menu::removeAction(int position) {
+@@ -184,8 +202,9 @@ void Menu::removeAction(int position) {
  	for (auto i = position; i < _items.size(); ++i) {
  		_items[i]->setIndex(i);
  	}
@@ -1506,7 +1506,7 @@ index 829d708..df4b894 100644
  
  not_null<ItemBase*> Menu::addSeparator(const style::MenuSeparator *st) {
 diff --git a/ui/widgets/menu/menu.h b/ui/widgets/menu/menu.h
-index 7dcc6fe..f8e7cfa 100644
+index 65bd67a..c410f23 100644
 --- a/ui/widgets/menu/menu.h
 +++ b/ui/widgets/menu/menu.h
 @@ -50,6 +50,7 @@ public:
@@ -1518,7 +1518,7 @@ index 7dcc6fe..f8e7cfa 100644
  	void clearLastSeparator();
  	void finishAnimating();
 diff --git a/ui/widgets/menu/menu_action.cpp b/ui/widgets/menu/menu_action.cpp
-index be4f859..b2e8eaf 100644
+index 6775153..1147a80 100644
 --- a/ui/widgets/menu/menu_action.cpp
 +++ b/ui/widgets/menu/menu_action.cpp
 @@ -5,6 +5,7 @@
@@ -1529,7 +1529,7 @@ index be4f859..b2e8eaf 100644
  
  #include "base/invoke_queued.h"
  #include "ui/effects/ripple_animation.h"
-@@ -110,6 +111,16 @@ void Action::paintEvent(QPaintEvent *e) {
+@@ -96,6 +97,16 @@ void Action::paintEvent(QPaintEvent *e) {
  }
  
  void Action::paintBackground(QPainter &p, bool selected) {
@@ -1546,7 +1546,7 @@ index be4f859..b2e8eaf 100644
  	if (selected && _st.itemBgOver->c.alpha() < 255) {
  		p.fillRect(0, 0, width(), _height, _st.itemBg);
  	}
-@@ -227,6 +238,9 @@ QPoint Action::prepareRippleStartPosition() const {
+@@ -213,6 +224,9 @@ QPoint Action::prepareRippleStartPosition() const {
  }
  
  QImage Action::prepareRippleMask() const {
@@ -1687,10 +1687,10 @@ index fcc3ef1..d609e88 100644
 +
  } // namespace Ui::Menu
 diff --git a/ui/widgets/menu/menu_item_base.cpp b/ui/widgets/menu/menu_item_base.cpp
-index ce73dde..0c8b3dc 100644
+index 113f533..f4c9bad 100644
 --- a/ui/widgets/menu/menu_item_base.cpp
 +++ b/ui/widgets/menu/menu_item_base.cpp
-@@ -68,6 +68,23 @@ void ItemBase::setIndex(int index) {
+@@ -91,6 +91,23 @@ void ItemBase::setIndex(int index) {
  	_index = index;
  }
  
@@ -1715,10 +1715,10 @@ index ce73dde..0c8b3dc 100644
  	if (isEnabled()) {
  		_lastTriggeredSource = source;
 diff --git a/ui/widgets/menu/menu_item_base.h b/ui/widgets/menu/menu_item_base.h
-index 8e29d5d..9592df8 100644
+index ac18a74..e101d31 100644
 --- a/ui/widgets/menu/menu_item_base.h
 +++ b/ui/widgets/menu/menu_item_base.h
-@@ -34,6 +34,10 @@ public:
+@@ -38,6 +38,10 @@ public:
  	int index() const;
  	void setIndex(int index);
  
@@ -1729,15 +1729,15 @@ index 8e29d5d..9592df8 100644
  	void setClicked(TriggeredSource source = TriggeredSource::Mouse);
  
  	rpl::producer<CallbackData> clicks();
-@@ -95,6 +99,8 @@ private:
+@@ -104,6 +108,8 @@ private:
+ 	bool _hasSubmenu = false;
  	bool _checkable = false;
  	bool _checked = false;
- 	bool _mousePressed = false;
 +	bool _sectionFirst = true;
 +	bool _sectionLast = true;
  	int _index = -1;
+ 	Qt::MouseButtons _secondaryButtons;
  
- 	rpl::variable<bool> _selected = false;
 diff --git a/ui/widgets/menu/menu_multiline_action.cpp b/ui/widgets/menu/menu_multiline_action.cpp
 index a35b79b..2573265 100644
 --- a/ui/widgets/menu/menu_multiline_action.cpp
@@ -1796,7 +1796,7 @@ index e60b554..28e2c9d 100644
  			_padding.left(),
  			_padding.top(),
 diff --git a/ui/widgets/popup_menu.cpp b/ui/widgets/popup_menu.cpp
-index 6a41ea2..4e18b8a 100644
+index 2505575..dfbc0aa 100644
 --- a/ui/widgets/popup_menu.cpp
 +++ b/ui/widgets/popup_menu.cpp
 @@ -5,6 +5,8 @@
@@ -1808,18 +1808,18 @@ index 6a41ea2..4e18b8a 100644
  
  #include "base/platform/base_platform_info.h"
  #include "base/invoke_queued.h"
-@@ -20,6 +22,10 @@
- #include "ui/screen_reader_mode.h"
+@@ -21,6 +23,10 @@
  #include "base/timer.h"
  #include "ui/ui_utility.h"
-+
+ 
 +// AyuGram includes
 +#include "ayu/ayu_ui_settings.h"
 +
- 
++
  #include <QtGui/QtEvents>
  #include <QtGui/QCursor>
-@@ -107,7 +113,8 @@
+ #include <QtGui/QPainter>
+@@ -124,7 +130,8 @@ struct PopupMenu::SubmenuAim {
  PopupMenu::PopupMenu(QWidget *parent, const style::PopupMenu &st)
  : RpWidget(parent)
  , _st(st)
@@ -1829,7 +1829,7 @@ index 6a41ea2..4e18b8a 100644
  , _boxShadow(_st.shadow)
  , _scroll(this, st::defaultMultiSelect.scroll)
  , _menu(_scroll->setOwnedWidget(
-@@ -271,11 +278,66 @@
+@@ -321,11 +328,66 @@ void PopupMenu::updateRoundingOverlay() {
  		}
  		auto p = QPainter(_roundingOverlay.data());
  		auto hq = PainterHighQualityEnabler(p);
@@ -1897,7 +1897,7 @@ index 6a41ea2..4e18b8a 100644
  		}
  	}, _roundingOverlay->lifetime());
  
-@@ -401,7 +463,10 @@
+@@ -451,7 +513,10 @@ void PopupMenu::paintEvent(QPaintEvent *e) {
  		}
  		p.setOpacity(_a_opacity.value(0.));
  		p.drawPixmap(0, 0, _cache);
@@ -1909,7 +1909,7 @@ index 6a41ea2..4e18b8a 100644
  		hideFinished();
  	} else if (_showAnimation) {
  		_showAnimation->paintFrame(p, 0, 0, width(), 1., 1.);
-@@ -604,6 +669,13 @@
+@@ -678,6 +743,13 @@ void PopupMenu::forwardKeyPress(not_null<QKeyEvent*> e) {
  }
  
  bool PopupMenu::handleKeyPress(int key) {
@@ -1922,8 +1922,8 @@ index 6a41ea2..4e18b8a 100644
 +	}
  	// Keyboard takes over, pending mouse aim must not switch items.
  	clearSubmenuAim();
- 	if (_activeSubmenu) {
-@@ -791,6 +863,7 @@
+ 	for (auto menu = this; menu; menu = menu->_parent) {
+@@ -866,6 +938,7 @@ void PopupMenu::hideFast() {
  }
  
  void PopupMenu::hideFinished() {
@@ -1931,7 +1931,7 @@ index 6a41ea2..4e18b8a 100644
  	_hiding = false;
  	_a_show.stop();
  	_cache = QPixmap();
-@@ -834,6 +907,7 @@
+@@ -909,6 +982,7 @@ void PopupMenu::startOpacityAnimation(bool hiding) {
  	}
  	_hiding = false;
  	prepareCache();
@@ -1939,7 +1939,7 @@ index 6a41ea2..4e18b8a 100644
  	_hiding = hiding;
  	_animatePhase = hiding
  		? AnimatePhase::StartHide
-@@ -854,6 +928,9 @@
+@@ -929,6 +1003,9 @@ void PopupMenu::showStarted() {
  		if (weak) {
  			startShowAnimation();
  		}
@@ -1949,7 +1949,7 @@ index 6a41ea2..4e18b8a 100644
  		return;
  	} else if (!_hiding) {
  		return;
-@@ -893,16 +970,56 @@
+@@ -968,16 +1045,56 @@ void PopupMenu::prepareShowAnimation() {
  
  	const auto pixelRatio = style::DevicePixelRatio();
  	_showAnimation = std::make_unique<PanelAnimation>(_st.animation, _origin);
@@ -2010,7 +2010,7 @@ index 6a41ea2..4e18b8a 100644
  	if (!_useTransparency) {
  		_a_show.stop();
  		update();
-@@ -1203,16 +1320,26 @@
+@@ -1291,16 +1408,26 @@ bool PopupMenu::prepareGeometryFor(
  }
  
  void PopupMenu::showPrepared(TriggeredSource source) {
@@ -2023,11 +2023,10 @@ index 6a41ea2..4e18b8a 100644
  
  	if (::Platform::IsWindows()) {
  		ForceFullRepaintSync(this);
--	}
 +		if (!weak) {
 +			return;
 +		}
-+	}
+ 	}
 +	Integration::Instance().preparePopupMenu(this);
  	// show() goes all the way into the platform window, deep enough for the
  	// owner to destroy this menu from inside it - a QCocoaWindow freed inside
@@ -2040,7 +2039,7 @@ index 6a41ea2..4e18b8a 100644
  	show();
  	if (!weak) {
  		return;
-@@ -1276,6 +1403,9 @@
+@@ -1367,6 +1494,9 @@ void PopupMenu::setupMenuWidget() {
  	) | rpl::on_next([=](int scrollTop, int scrollHeight, int) {
  		const auto scrollBottom = scrollTop + scrollHeight;
  		paddingWrap->setVisibleTopBottom(scrollTop, scrollBottom);
@@ -2051,10 +2050,10 @@ index 6a41ea2..4e18b8a 100644
  
  	_menu->scrollToRequests(
 diff --git a/ui/widgets/popup_menu.h b/ui/widgets/popup_menu.h
-index 304d48e..0a3bebc 100644
+index e676af5..9fbdb38 100644
 --- a/ui/widgets/popup_menu.h
 +++ b/ui/widgets/popup_menu.h
-@@ -173,7 +173,8 @@
+@@ -173,7 +173,8 @@ private:
  
  	QImage grabForPanelAnimation();
  	void prepareShowAnimation();
@@ -2064,7 +2063,7 @@ index 304d48e..0a3bebc 100644
  	void startOpacityAnimation(bool hiding);
  	void prepareCache();
  	void childHiding(PopupMenu *child);
-@@ -231,6 +232,7 @@
+@@ -232,6 +233,7 @@ private:
  	void updateRoundingOverlay();
  
  	const style::PopupMenu &_st;
@@ -2072,7 +2071,7 @@ index 304d48e..0a3bebc 100644
  
  	RoundRect _roundRect;
  	BoxShadow _boxShadow;
-@@ -260,6 +262,7 @@
+@@ -262,6 +264,7 @@ private:
  	std::optional<PanelAnimation::Origin> _forcedOrigin;
  	std::unique_ptr<PanelAnimation> _showAnimation;
  	Animations::Simple _a_show;
@@ -2117,7 +2116,7 @@ index d6f416b..1692d71 100644
  }
  
 diff --git a/ui/widgets/side_bar_button.cpp b/ui/widgets/side_bar_button.cpp
-index b630fc9..9f468e9 100644
+index 4a2dda1..de8f959 100644
 --- a/ui/widgets/side_bar_button.cpp
 +++ b/ui/widgets/side_bar_button.cpp
 @@ -5,12 +5,16 @@
@@ -2137,7 +2136,7 @@ index b630fc9..9f468e9 100644
  #include <QAccessible>
  
  namespace Ui {
-@@ -38,7 +42,7 @@ SideBarButton::SideBarButton(
+@@ -44,7 +48,7 @@ SideBarButton::SideBarButton(
  		title,
  		kMarkupTextOptions,
  		_context);
@@ -2146,7 +2145,7 @@ index b630fc9..9f468e9 100644
  
  	style::PaletteChanged(
  	) | rpl::on_next([this] {
-@@ -170,14 +174,61 @@ int SideBarButton::resizeGetHeight(int newWidth) {
+@@ -177,14 +181,61 @@ int SideBarButton::resizeGetHeight(int newWidth) {
  	return result + std::max(add, 0);
  }
  

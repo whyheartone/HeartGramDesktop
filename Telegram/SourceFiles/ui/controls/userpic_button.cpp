@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/controls/userpic_button.h"
+#include "ui/cached_round_corners.h"
 #include "extera/extera_streamer.h"
 
 #include "api/api_peer_photo.h"
@@ -768,17 +769,14 @@ void UserpicButton::paintUserpicFrame(QPainter &p, QPoint photoPosition) {
 		if (ayuOverride) {
 			AyuUserpic::ApplyFrameRounding(
 				request,
-				_roundingCorners,
 				_ellipseMask,
 				size);
 		} else if (_shape == PeerUserpicShape::Monoforum) {
 		} else if (useForumShape()) {
 			const auto radius = int(_st.photoSize
 				* Ui::ForumUserpicRadiusMultiplier());
-			if (_roundingCorners[0].width() != radius * ratio) {
-				_roundingCorners = Images::CornersMask(radius);
-			}
-			request.rounding = Images::CornersMaskRef(_roundingCorners);
+			request.rounding = Images::CornersMaskRef(
+				Ui::CachedCornersMasks(radius));
 		} else {
 			if (_ellipseMask.size() != request.outer) {
 				_ellipseMask = Images::EllipseMask(size);
@@ -898,6 +896,10 @@ bool UserpicButton::createStreamingObjects(not_null<PhotoData*> photo) {
 	_streamed = std::make_unique<Instance>(
 		photo->owner().streaming().sharedDocument(photo, origin),
 		nullptr);
+	if (!_streamed->valid()) {
+		clearStreaming();
+		return false;
+	}
 	_streamed->lockPlayer();
 	_streamed->player().updates(
 	) | rpl::on_next_error([=](Update &&update) {
@@ -907,10 +909,6 @@ bool UserpicButton::createStreamingObjects(not_null<PhotoData*> photo) {
 	}, _streamed->lifetime());
 	if (_streamed->ready()) {
 		streamingReady(base::duplicate(_streamed->info()));
-	}
-	if (!_streamed->valid()) {
-		clearStreaming();
-		return false;
 	}
 	return true;
 }
