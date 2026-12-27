@@ -321,6 +321,11 @@ public:
 private:
 	struct CommentsButton;
 	struct LinkRipple;
+	struct InlineValues;
+
+	[[nodiscard]] InlineValues *inlineValues() const;
+	[[nodiscard]] ClickHandlerPtr inlineLink(int symbol) const;
+	void paintInlineValues(QPainter &p, QRect rect, int width, QColor color) const;
 	struct FromNameStatus;
 	struct RightAction;
 
@@ -556,6 +561,8 @@ private:
 	mutable std::unique_ptr<ViewButton> _viewButton;
 	std::unique_ptr<TopicButton> _topicButton;
 	mutable std::unique_ptr<LinkRipple> _linkRipple;
+	mutable std::shared_ptr<InlineValues> _inlineValues;
+	mutable uint32 _inlineRevision = 0;
 	mutable QPoint _linkRippleLastPoint;
 	mutable std::unique_ptr<CommentsButton> _comments;
 	mutable std::unique_ptr<TranscribeButton> _summarize;

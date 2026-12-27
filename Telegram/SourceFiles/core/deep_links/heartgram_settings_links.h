@@ -40,7 +40,7 @@ using namespace Qt::StringLiterals;
 		return id.sliced(u"extera/option/"_s.size());
 	}
 	if (id.startsWith(u"extera/"_s) || id.startsWith(u"ayu/"_s)) {
-		return id.sliced(id.indexOf('/') + 1);
+		return id.sliced(id.indexOf(u'/') + 1);
 	}
 	return id;
 }
@@ -50,8 +50,16 @@ using namespace Qt::StringLiterals;
 	if (!md3.isEmpty()) {
 		return u"https://t.me/HeartGramSettings/md3?r="_s + md3;
 	}
+	const auto row = PublicRow(id);
+	if (row == u"inline_math"_s) {
+		return u"https://t.me/HeartGramSettings/inlineResults?r=inlineCalculator"_s;
+	}
+	if (row.startsWith(u"inline"_s)) {
+		return u"https://t.me/HeartGramSettings/inlineResults?r="_s
+			+ QString::fromLatin1(QUrl::toPercentEncoding(row));
+	}
 	return u"https://t.me/HeartGramSettings/settings?r="_s
-		+ QString::fromLatin1(QUrl::toPercentEncoding(PublicRow(id)));
+		+ QString::fromLatin1(QUrl::toPercentEncoding(row));
 }
 
 [[nodiscard]] inline QStringList Ids(const QString &row) {
@@ -69,6 +77,8 @@ using namespace Qt::StringLiterals;
 	const auto key = branded ? row.sliced(u"heartgram/"_s.size()) : row;
 	if (const auto md3 = Md3Rows().value(key); !md3.isEmpty()) {
 		result.push_back(md3);
+	} else if (key == u"inlineCalculator"_s) {
+		result.push_back(u"extera/inline_math"_s);
 	} else if (key == u"monetSeed"_s) {
 		result.push_back(u"extera/monet_seed"_s);
 	} else if (key == u"base_channel"_s) {

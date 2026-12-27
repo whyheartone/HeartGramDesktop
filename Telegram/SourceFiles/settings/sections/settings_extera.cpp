@@ -27,6 +27,7 @@
 #include <QtGui/QGuiApplication>
 #include "extera/extera_ws_proxy.h"
 #include "extera/extera_menu.h"
+#include "extera/extera_inline_values.h"
 #include "history/view/media/history_view_sticker.h"
 #include "extera/extera_navigation.h"
 #include "extera/extera_streamer.h"
@@ -2187,6 +2188,103 @@ void BuildAppearance(SectionBuilder &builder) {
 
 // Chats
 
+void AddCurrencyChoice(
+		SectionBuilder &builder,
+		const QString &key,
+		const QString &title,
+		const QString &automatic,
+		bool rubles) {
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"extera/"_q + key,
+		.title = rpl::single(title),
+		.st = &st::settingsButtonNoIcon,
+		.label = Config().stringChanges(key) | rpl::map([=](const QString &code) {
+			return code.isEmpty() ? automatic : code;
+		}),
+		.onClick = [=] {
+			auto codes = Extera::Inline::Currencies();
+			if (rubles) {
+				codes.removeAll(u"RUB"_q);
+			}
+			codes.prepend(QString());
+			auto labels = std::vector<QString>(codes.begin(), codes.end());
+			labels.front() = automatic;
+			const auto selected = std::max(0, int(codes.indexOf(Extera::String(key))));
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				SingleChoiceBox(box, {
+					.title = rpl::single(title),
+					.options = labels,
+					.initialSelection = selected,
+					.callback = [=](int index) {
+						if (index >= 0 && index < codes.size()) {
+							Config().setString(key, codes[index]);
+						}
+					},
+				});
+			}));
+		},
+	});
+}
+
+void BuildInlineValues(SectionBuilder &builder) {
+	const auto text = [](const char *ru, const char *en) {
+		return Extera::Text(QString::fromUtf8(ru), QString::fromUtf8(en));
+	};
+	const auto automatic = text("Автоматически", "Automatic");
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(text(
+		"Подсветка и пересчёт", "Highlights and conversions")));
+	builder.card([&] {
+		AddToggle(builder, u"inline_highlights"_q,
+			rpl::single(text("Подсветка в сообщениях", "Highlights in messages")),
+			{ u"USD"_q, u"BTC"_q, u"TON"_q, u"UTC"_q, text("валюта", "currency") },
+			rpl::single(text(
+				"Нажмите на цену, единицу другой системы мер или время с часовым поясом.",
+				"Click a price, a foreign unit or a time with a time zone to convert it.")),
+			true);
+		AddToggle(builder, u"inlineMathResult"_q,
+			rpl::single(text("Пересчёт при наборе", "Convert as you type")),
+			{},
+			rpl::single(text(
+				"Введите «25 USD в EUR =» или «10 миль =» и нажмите пробел, чтобы вставить результат.",
+				"Type “25 USD in EUR =” or “10 miles =” and press Space to insert the result.")),
+			true);
+		AddToggle(builder, u"inline_math"_q,
+			tr::lng_extera_inline_math(), {}, tr::lng_extera_inline_math_about(), true);
+	});
+	builder.addAbout(rpl::single(text(
+		"Курсы загружаются с Coinbase при нажатии на сумму или вводе «=». Текст и суммы остаются на устройстве. Курс звёзд задаёт Telegram.",
+		"Rates are fetched from Coinbase when you click an amount or type “=”. Text and amounts stay on this device. Telegram supplies the Stars rate.")));
+	builder.card([&] {
+		AddToggle(builder, u"inlineCurrencyRates"_q,
+			rpl::single(text("Курсы валют", "Exchange rates")));
+		AddCurrencyChoice(builder, u"inlineTargetCurrency"_q,
+			text("Основная валюта", "Display currency"), automatic, false);
+		AddCurrencyChoice(builder, u"inlineRubTarget"_q,
+			text("Для сумм в рублях", "When local currency is ₽"),
+			text("Не пересчитывать", "Off"), true);
+		AddToggle(builder, u"inlineUnitConversion"_q,
+			rpl::single(text("Единицы измерения", "Unit conversion")));
+		AddTextChoice(builder, u"inlineMeasureSystem"_q,
+			text("Система мер", "Measurement system"), {
+				automatic,
+				text("Метрическая", "Metric"),
+				text("Британская", "Imperial"),
+			});
+		AddToggle(builder, u"inlineTimeZones"_q,
+			rpl::single(text("Часовые пояса", "Time zones")));
+		AddTextChoice(builder, u"inlineNumberFormat"_q,
+			text("Десятичный знак", "Decimal separator"), {
+				automatic,
+				text("Запятая", "Comma"),
+				text("Точка", "Period"),
+			});
+		AddToggle(builder, u"inlineDigitGrouping"_q,
+			rpl::single(text("Разделять тысячи пробелом", "Group thousands with spaces")));
+	});
+}
+
 void BuildChats(SectionBuilder &builder) {
 	const auto actions = std::vector<const Phrase*>{
 		&tr::lng_extera_action_reply,
@@ -2288,17 +2386,11 @@ void BuildChats(SectionBuilder &builder) {
 			tr::lng_extera_comma_mention());
 		AddToggle(
 			builder,
-			u"inline_math"_q,
-			tr::lng_extera_inline_math(),
-			{},
-			tr::lng_extera_inline_math_about(),
-			true);
-		AddToggle(
-			builder,
 			u"hide_send_as"_q,
 			tr::lng_extera_hide_send_as());
 	});
 	AddAbout(builder, tr::lng_extera_hide_send_as_about());
+	BuildInlineValues(builder);
 
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_messages());

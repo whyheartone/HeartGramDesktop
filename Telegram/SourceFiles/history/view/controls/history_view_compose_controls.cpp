@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "extera/extera_inline.h"
 #include "history/view/controls/history_view_compose_controls.h"
 
 #include "api/api_chat_participants.h"
@@ -3459,6 +3460,7 @@ void ComposeControls::initKeyHandler() {
 }
 
 void ComposeControls::initField() {
+	Extera::Inline::Attach(_field, session());
 	_field->setMaxHeight(st::historyComposeFieldMaxHeight);
 	updateSubmitSettings();
 	_field->submits(

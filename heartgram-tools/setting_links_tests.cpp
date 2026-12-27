@@ -41,6 +41,21 @@ void TestRows() {
 	const auto custom = u"ayu/test/цвет & + % #"_s;
 	assert(Resolve(Link(custom)).contains(custom));
 	assert(!Resolve(prefix + u"extera%252Fmonet_mode"_s).contains(mode));
+	const auto highlights = u"extera/inline_highlights"_s;
+	const auto inlinePrefix = u"https://t.me/HeartGramSettings/inlineResults?r="_s;
+	assert(Link(highlights) == inlinePrefix + u"inline_highlights"_s);
+	assert(Resolve(Link(highlights)).front() == highlights);
+	assert(Resolve(prefix + u"inline_math"_s).front() == u"extera/inline_math"_s);
+	assert(Resolve(Link(u"extera/inline_math"_s)).front() == u"extera/inline_math"_s);
+	assert(Link(u"extera/inline_math"_s) == inlinePrefix + u"inlineCalculator"_s);
+	for (const auto key : {
+			u"inlineCurrencyRates", u"inlineMathResult", u"inlineUnitConversion",
+			u"inlineTimeZones", u"inlineTargetCurrency", u"inlineMeasureSystem",
+			u"inlineRubTarget", u"inlineNumberFormat", u"inlineDigitGrouping" }) {
+		const auto id = u"extera/"_s + QString::fromUtf16(key);
+		assert(Link(id) == inlinePrefix + QString::fromUtf16(key));
+		assert(Resolve(Link(id)).front() == id);
+	}
 	assert(Ids(QString()).isEmpty());
 	assert(!IsControl(u"notifications/badge"_s));
 }

@@ -429,7 +429,6 @@ private:
 	void setTabbedPanel(std::unique_ptr<TabbedPanel> panel);
 	void updateField();
 	void fieldChanged();
-	void updateMathGhost();
 	[[nodiscard]] bool suppressSendAction() const;
 	void fieldFocused();
 	void fieldResized();
@@ -1003,9 +1002,6 @@ private:
 	std::shared_ptr<Ui::ChatStyle> _fieldChatStyle;
 	bool _cmdStartShown = false;
 	object_ptr<Ui::InputField> _field;
-	base::unique_qptr<Ui::RpWidget> _mathGhost;
-	QString _mathGhostBase;
-	QString _mathGhostResult;
 	std::unique_ptr<HistoryView::Controls::RichDraftPreview> _richDraftPreview;
 	const std::unique_ptr<HistoryView::Controls::ComposeAiRewrite> _aiRewrite;
 	base::unique_qptr<Ui::RpWidget> _fieldDisabled;

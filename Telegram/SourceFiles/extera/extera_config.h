@@ -40,6 +40,10 @@ public:
 		return _chatHighlight;
 	}
 
+	[[nodiscard]] uint32 inlineRevision() const {
+		return _inlineHighlights ? _inlineRevision : 0;
+	}
+
 	[[nodiscard]] bool boolValue(const QString &key) const;
 	[[nodiscard]] int intValue(const QString &key) const;
 	[[nodiscard]] QString stringValue(const QString &key) const;
@@ -81,6 +85,8 @@ private:
 	bool _bubbleOtherThemes = false;
 	int _wallpaperDim = 0;
 	int _wallpaperTint = 0;
+	uint32 _inlineRevision = 1;
+	bool _inlineHighlights = false;
 	bool _loaded = false;
 
 };

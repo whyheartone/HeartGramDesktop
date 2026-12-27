@@ -8,6 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_message.h"
 
 #include "extera/extera_config.h"
+#include "extera/extera_inline.h"
+#include "extera/extera_inline_rates.h"
+#include "extera/extera_text.h"
 #include "window/themes/window_theme.h"
 
 #include "api/api_suggest_post.h"
@@ -62,6 +65,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
+#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
 #include "settings/sections/settings_premium.h"
@@ -596,6 +600,150 @@ struct Message::RightAction {
 	QPoint lastPoint;
 	std::unique_ptr<SecondRightAction> second;
 };
+
+struct Message::InlineValues {
+	std::vector<Extera::Inline::Hit> hits;
+	std::vector<ClickHandlerPtr> links;
+	std::vector<QRect> rects;
+	int width = 0;
+	qreal ratio = 0.;
+};
+
+Message::InlineValues *Message::inlineValues() const {
+	const auto revision = Extera::Config::Instance().inlineRevision();
+	if (_inlineRevision == revision) {
+		return _inlineValues.get();
+	}
+	_inlineValues.reset();
+	_inlineRevision = revision;
+	if (!revision || context() == Context::MediaEditor || text().length() < 2) {
+		return nullptr;
+	}
+	const auto content = text().toTextWithEntities();
+	if (content.text.size() > text().length()
+			|| std::none_of(content.text.begin(), content.text.end(), [](QChar ch) {
+				return ch.isDigit();
+			})) {
+		return nullptr;
+	}
+	auto excluded = std::vector<Extera::Inline::Range>();
+	for (const auto &entity : content.entities) {
+		switch (entity.type()) {
+		case EntityType::Bold:
+		case EntityType::Semibold:
+		case EntityType::Italic:
+		case EntityType::Underline:
+		case EntityType::StrikeOut:
+		case EntityType::Blockquote:
+			break;
+		default:
+			excluded.push_back({ entity.offset(), entity.offset() + entity.length() });
+			break;
+		}
+	}
+	std::sort(excluded.begin(), excluded.end(), [](const auto &a, const auto &b) {
+		return a.from < b.from;
+	});
+	auto hits = Extera::Inline::Find(
+		content.text,
+		Extera::Inline::Settings(history()->session()),
+		excluded);
+	if (hits.empty()) {
+		return nullptr;
+	}
+	_inlineValues = std::make_shared<InlineValues>();
+	_inlineValues->links.resize(hits.size());
+	_inlineValues->hits = std::move(hits);
+	return _inlineValues.get();
+}
+
+void Message::paintInlineValues(
+		QPainter &p,
+		QRect rect,
+		int width,
+		QColor color) const {
+	const auto values = inlineValues();
+	if (!values) {
+		return;
+	}
+	const auto ratio = p.device()->devicePixelRatioF();
+	if (values->width != width || values->ratio != ratio) {
+		auto ranges = std::vector<TextSelection>();
+		ranges.reserve(values->hits.size());
+		for (const auto &hit : values->hits) {
+			ranges.emplace_back(uint16(hit.range.from), uint16(hit.range.to));
+		}
+		values->rects = text().countHighlightRects(ranges, {
+			.position = {},
+			.geometry = Ui::Text::SimpleGeometry(width, 0, 0, false),
+			.ratio = ratio,
+		});
+		values->width = width;
+		values->ratio = ratio;
+	}
+	const auto pad = style::ConvertScale(2);
+	const auto radius = style::ConvertScale(5);
+	color.setAlpha(34);
+	p.save();
+	p.setClipRect(rect.adjusted(-pad, 0, pad, 0), Qt::IntersectClip);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(color);
+	for (const auto &part : values->rects) {
+		p.drawRoundedRect(
+			part.translated(rect.topLeft()).adjusted(-pad, 0, pad, 0),
+			radius,
+			radius);
+	}
+	p.restore();
+}
+
+ClickHandlerPtr Message::inlineLink(int symbol) const {
+	const auto values = _inlineValues.get();
+	if (!values) {
+		return nullptr;
+	}
+	for (auto i = size_t(0); i < values->hits.size(); ++i) {
+		const auto &hit = values->hits[i];
+		const auto &range = hit.range;
+		if (symbol < range.from || symbol >= range.to) {
+			continue;
+		}
+		auto &link = values->links[i];
+		if (!link) {
+			const auto raw = text().toString({
+				uint16(range.from),
+				uint16(range.to),
+			});
+			const auto weak = std::weak_ptr<InlineValues>(_inlineValues);
+			const auto revision = _inlineRevision;
+			link = std::make_shared<LambdaClickHandler>([=](ClickContext context) {
+				const auto window = context.other.value<ClickHandlerContext>().sessionWindow;
+				const auto controller = window.get();
+				if (!controller || weak.expired()
+						|| revision != Extera::Config::Instance().inlineRevision()) {
+					return;
+				}
+				const auto chat = controller->activeChatCurrent();
+				const auto stars = controller->session().appConfig().starsSellRate() / 100.;
+				const auto money = !hit.currency.isEmpty();
+				Extera::Inline::Resolve(hit, stars, [=](QString result) {
+					const auto strong = window.get();
+					if (!strong || weak.expired() || strong->activeChatCurrent() != chat
+							|| revision != Extera::Config::Instance().inlineRevision()) {
+						return;
+					}
+					const auto message = result.isEmpty()
+						? Extera::Text(u"Курс недоступен"_q, u"Rate unavailable"_q)
+						: (money ? u"≈ "_q : QString()) + result + u'\n' + raw;
+					strong->showToast(message);
+				});
+			});
+		}
+		return link;
+	}
+	return nullptr;
+}
 
 struct Message::LinkRipple {
 	std::unique_ptr<Ui::RippleAnimation> ripple;
@@ -3329,6 +3477,9 @@ void Message::paintText(
 			? delegate()->elementEmojiRepaint(this, p)
 			: nullptr,
 	};
+	if (!appearingClip) {
+		paintInlineValues(p, trect, textContext.availableWidth, stm->textPalette.linkFg->c);
+	}
 	text().draw(p, textContext);
 	if (needRippleMask && !ripplePath.isEmpty()) {
 		createLinkRippleMask(
@@ -5061,10 +5212,20 @@ bool Message::getStateText(
 		trect.setY(trect.y() + botTop->height);
 	}
 	if (base::in_range(point.y(), trect.y(), trect.y() + trect.height())) {
-		*outResult = TextState(item, text().getState(
+		auto lookup = request.forText();
+		using Flag = Ui::Text::StateRequest::Flag;
+		const auto inspect = (lookup.flags & Flag::LookupLink) && inlineValues();
+		if (inspect) {
+			lookup.flags |= Flag::LookupSymbol;
+		}
+		auto state = text().getState(
 			point - trect.topLeft(),
 			std::max(textRealWidth(), trect.width()),
-			request.forText()));
+			lookup);
+		if (inspect && !state.link && state.uponSymbol) {
+			state.link = inlineLink(state.symbol);
+		}
+		*outResult = TextState(item, state);
 		if (outResult->link
 			&& IsRippleLink(outResult->link)
 			&& !text().linkRangeFor(outResult->link).empty()) {
@@ -7153,6 +7314,8 @@ int Message::resizeContentGetHeight(int newWidth) {
 }
 
 void Message::invalidateTextDependentCache() {
+	_inlineRevision = 0;
+	_inlineValues.reset();
 	_bubbleTextualWidthMinimum = -1;
 	_bubbleTextualWidthCache = 0;
 	if (const auto rich = richpage()) {

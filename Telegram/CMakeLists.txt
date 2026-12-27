@@ -2377,6 +2377,13 @@ PRIVATE
     extera/extera_emoji.cpp
     extera/extera_emoji.h
     extera/extera_feed.cpp
+    extera/extera_inline.cpp
+    extera/extera_inline.h
+    extera/extera_inline_data.h
+    extera/extera_inline_rates.cpp
+    extera/extera_inline_rates.h
+    extera/extera_inline_values.cpp
+    extera/extera_inline_values.h
     extera/extera_navigation.cpp
     extera/extera_navigation.h
     extera/extera_streamer.cpp

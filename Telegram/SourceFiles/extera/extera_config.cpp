@@ -100,6 +100,16 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"disable_greeting_sticker"_q, false },
 		{ u"comma_after_mention"_q, false },
 		{ u"inline_math"_q, false },
+		{ u"inline_highlights"_q, false },
+		{ u"inlineMathResult"_q, false },
+		{ u"inlineCurrencyRates"_q, true },
+		{ u"inlineUnitConversion"_q, true },
+		{ u"inlineTimeZones"_q, true },
+		{ u"inlineTargetCurrency"_q, QString() },
+		{ u"inlineRubTarget"_q, u"USD"_q },
+		{ u"inlineMeasureSystem"_q, 0 },
+		{ u"inlineDigitGrouping"_q, false },
+		{ u"inlineNumberFormat"_q, 0 },
 		{ u"hide_send_as"_q, false },
 		{ u"remove_message_tail"_q, false },
 		{ u"edited_icon"_q, false },
@@ -271,6 +281,8 @@ void Config::setWorkingDir(const QString &path) {
 	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
 	refreshAppearance();
 	refreshChatHighlight();
+	_inlineHighlights = boolValue(u"inline_highlights"_q);
+	++_inlineRevision;
 	AyuUiSettings::setNoButtonBacking(boolValue(u"md3_no_backing"_q));
 	AyuUiSettings::setMaterialMenus(boolValue(u"md3_menus"_q));
 	AyuUiSettings::setMaterialDialogs(boolValue(u"md3_dialogs"_q));
@@ -380,6 +392,10 @@ void Config::set(const QString &key, QJsonValue value) {
 		if (!_appearanceTimer.isActive()) {
 			_appearanceTimer.callOnce(16);
 		}
+	} else if (key.startsWith(u"inline"_q)) {
+		_inlineHighlights = boolValue(u"inline_highlights"_q);
+		++_inlineRevision;
+		_appearanceTimer.callOnce(16);
 	} else if (key.startsWith(u"chat_highlight_"_q)) {
 		// Chat lists repaint their visible region from the change stream.
 		// Don't invalidate the whole window and its chat background.

@@ -194,12 +194,15 @@ private:
 };
 
 std::optional<QString> InlineMathPreview(const QString &text) {
-	if (!Bool(u"inline_math"_q) || !text.endsWith('=')) {
+	if (!text.endsWith(u'=') || !Bool(u"inline_math"_q)) {
 		return std::nullopt;
 	}
-	const auto body = text.left(text.size() - 1);
+	const auto body = QStringView(text).chopped(1);
 	auto start = body.size();
 	while (start > 0) {
+		if (body.size() - start > 256) {
+			return std::nullopt;
+		}
 		const auto ch = body[start - 1];
 		if (ch.isDigit() || ch.isSpace() || QString(u"+-*/^%().,"_q).contains(ch)
 			|| ch == QChar(0x00D7) || ch == QChar(0x00F7)
@@ -214,6 +217,9 @@ std::optional<QString> InlineMathPreview(const QString &text) {
 	// dropped by retrying from each later position.
 	auto value = std::optional<double>();
 	for (; start < body.size() && !value; ++start) {
+		if (start > 0 && !body[start - 1].isSpace() && body[start - 1].isLetterOrNumber()) {
+			continue;
+		}
 		const auto expression = body.mid(start).trimmed();
 		const auto hasOperator = std::any_of(
 			expression.begin(),
@@ -228,7 +234,7 @@ std::optional<QString> InlineMathPreview(const QString &text) {
 			|| expression.contains(u"sqrt"_q, Qt::CaseInsensitive)
 			|| expression.contains(u"cbrt"_q, Qt::CaseInsensitive);
 		if (hasOperator) {
-			value = MathParser(expression).parse();
+			value = MathParser(expression.toString()).parse();
 		}
 	}
 	if (!value || !std::isfinite(*value)) {

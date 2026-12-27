@@ -7,7 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_widget.h"
 
-#include "extera/extera_utils.h"
+#include "extera/extera_inline.h"
 
 #include "extera/extera_config.h"
 
@@ -592,11 +592,7 @@ HistoryWidget::HistoryWidget(
 	) | rpl::on_next([=] {
 		fieldChanged();
 	}, _field->lifetime());
-	QObject::connect(
-		_field->rawTextEdit(),
-		&QTextEdit::cursorPositionChanged,
-		_field,
-		[=] { updateMathGhost(); });
+	Extera::Inline::Attach(_field.data(), session());
 	Data::AmPremiumValue(&session()) | rpl::on_next([=] {
 		checkCharsLimitation();
 		updateAiButtonVisibility();
@@ -2564,58 +2560,7 @@ bool HistoryWidget::suppressSendAction() const {
 			_field->getLastText()));
 }
 
-void HistoryWidget::updateMathGhost() {
-	const auto edit = _field->rawTextEdit();
-	const auto atEnd = (edit->textCursor().position()
-		== edit->document()->characterCount() - 1);
-	if (_mathGhostResult.isEmpty() || !atEnd) {
-		_mathGhost = nullptr;
-		return;
-	}
-	const auto &font = _field->st().style.font;
-	if (!_mathGhost) {
-		_mathGhost = base::make_unique_q<Ui::RpWidget>(edit->viewport());
-		_mathGhost->setAttribute(Qt::WA_TransparentForMouseEvents);
-		const auto raw = _mathGhost.get();
-		raw->paintRequest() | rpl::on_next([=] {
-			auto p = QPainter(raw);
-			p.setFont(_field->st().style.font);
-			p.setPen(st::placeholderFg);
-			p.drawText(raw->rect(), Qt::AlignLeft | Qt::AlignVCenter, _mathGhostResult);
-		}, raw->lifetime());
-		raw->show();
-	}
-	const auto cursor = edit->cursorRect();
-	_mathGhost->setGeometry(
-		cursor.x() + cursor.width(),
-		cursor.y(),
-		font->width(_mathGhostResult) + font->spacew,
-		cursor.height());
-	_mathGhost->update();
-}
-
 void HistoryWidget::fieldChanged() {
-	const auto original = _field->getLastText();
-	if (!_mathGhostResult.isEmpty()
-		&& original == _mathGhostBase + ' ') {
-		const auto result = _mathGhostBase + _mathGhostResult + ' ';
-		InvokeQueued(_field, [=] {
-			if (_field->getLastText() != original) {
-				return;
-			}
-			_field->setTextWithTags(
-				TextWithTags{ result },
-				Ui::InputField::HistoryAction::MergeEntry);
-			_field->setCursorPosition(int(result.size()));
-		});
-	}
-	if (const auto math = Extera::InlineMathPreview(original)) {
-		_mathGhostBase = original;
-		_mathGhostResult = *math;
-	} else {
-		_mathGhostBase = _mathGhostResult = QString();
-	}
-	InvokeQueued(_field, [=] { updateMathGhost(); });
 	if (_stashHintManager) {
 		const auto save = bool(
 			_textUpdateEvents & TextUpdateEvent::SaveDraft);
