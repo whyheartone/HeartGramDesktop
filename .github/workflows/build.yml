@@ -184,20 +184,19 @@ jobs:
         run: |
           %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
 
+      # Only prune and publish after successful restore and preparation.
+      # On cancellation a partially extracted library can still have a valid key.
       - name: Free up some disk space.
-        if: always()
         shell: bash
         run: bash "$TBUILD/$REPO_NAME/Telegram/build/libraries_prune.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/python311/*' -o -path '*/tdesktop_rust/out/*'
 
       - name: Save ThirdParty cache.
-        if: always()
         uses: actions/cache/save@v6
         with:
           path: ${{ env.TBUILD }}\ThirdParty
           key: ${{ runner.OS }}-third-party-${{ env.CACHE_KEY }}-${{ github.run_id }}
 
       - name: Save libraries cache.
-        if: always()
         uses: actions/cache/save@v6
         with:
           path: |
@@ -210,7 +209,6 @@ jobs:
           key: ${{ runner.OS }}-libs-v4-${{ env.CACHE_KEY }}-${{ github.run_id }}
 
       - name: Save Qt cache.
-        if: always()
         uses: actions/cache/save@v6
         with:
           path: |
@@ -288,6 +286,7 @@ jobs:
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
 
       - name: HeartGram compile.
+        id: compile
         if: env.ONLY_CACHE == 'false'
         shell: pwsh
         run: |
@@ -299,7 +298,7 @@ jobs:
           exit $code
 
       - name: Save compiler cache.
-        if: always() && env.ONLY_CACHE == 'false'
+        if: "!cancelled() && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')"
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}\ccache

@@ -262,6 +262,19 @@ def checkCacheKey(stage):
         return 'NotFound'
     if not os.path.exists(key):
         return 'Stale'
+    if win and stage['name'] == 'tg_owt':
+        # A cancelled cache restore can leave the key but only part of WebRTC.
+        root = pathlib.Path(stage['directory']) / stage['name']
+        required = [
+            'src/api/peer_connection_interface.h',
+            'src/third_party/abseil-cpp/absl/base/config.h',
+            'src/third_party/libyuv/include/libyuv.h',
+            'out/Debug/tg_owt.lib',
+        ]
+        if 'skip-release' not in options:
+            required.append('out/Release/tg_owt.lib')
+        if not all((root / path).is_file() for path in required):
+            return 'Stale'
     with open(key, 'r') as file:
         return 'Good' if (file.read() == stage['key']) else 'Stale'
 
