@@ -470,14 +470,15 @@ rpl::producer<QString> Config::changes() const {
 QByteArray Config::exportJson() const {
 	const_cast<Config*>(this)->load();
 	auto portable = _values;
-	// Carry defaults too: importing "automatic" over a customised colour
-	// must clear that colour, rather than keep the old device's override.
+	// Carry defaults too so an automatic colour or currency and disabled
+	// highlights replace any custom settings on the receiving device.
 	const auto &defaults = Defaults();
 	for (auto i = defaults.constBegin(); i != defaults.constEnd(); ++i) {
 		const auto key = i.key();
 		if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
 				|| key.startsWith(u"wallpaper_"_q) || key.startsWith(u"md3_menu"_q)
-				|| key.startsWith(u"chat_highlight_"_q)) {
+				|| key.startsWith(u"chat_highlight_"_q)
+				|| key.startsWith(u"inline"_q)) {
 			portable.insert(key, value(key));
 		}
 	}

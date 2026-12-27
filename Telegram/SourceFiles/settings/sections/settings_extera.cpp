@@ -221,7 +221,8 @@ void AddToggle(
 	const auto withSubtitle = bool(subtitle);
 	const auto &subtitleSt = st::exteraButtonWithSubtitle;
 	const auto toggled = [&]() -> rpl::producer<bool> {
-		if (key == u"wallpaper_blur"_q || key == u"bubble_other_themes"_q) {
+		if (key == u"wallpaper_blur"_q || key == u"bubble_other_themes"_q
+				|| key.startsWith(u"inline"_q)) {
 			return Config().boolChanges(key);
 		}
 		return rpl::single(Extera::Bool(key));
