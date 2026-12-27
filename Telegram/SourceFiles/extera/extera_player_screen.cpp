@@ -3392,9 +3392,7 @@ void ResolveBackdrop(const QImage &samples, QImage &image) {
 		// nearest endpoint keeps each signed fractional weight within 16 bits.
 		const auto pair = [](const QRgba64 *p) {
 			const auto rgba = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-			const auto scaled = _mm_mulhi_epu16(rgba, _mm_set1_epi16(32641));
-			const auto low = _mm_shufflelo_epi16(scaled, _MM_SHUFFLE(3, 0, 1, 2));
-			return _mm_shufflehi_epi16(low, _MM_SHUFFLE(3, 0, 1, 2));
+			return _mm_mulhi_epu16(rgba, _mm_set1_epi16(32641));
 		};
 		const auto both = [](int a, int b) {
 			const auto left = short(a);
@@ -3404,33 +3402,47 @@ void ResolveBackdrop(const QImage &samples, QImage &image) {
 		const auto dither = [&](int i) {
 			return both(2 * thresholds[i] + 1, 2 * thresholds[i + 1] + 1);
 		};
+		// The same eight dither thresholds repeat across the scanline.
+		// Build their SIMD pairs once, outside the per-cell loop.
+		const auto d0 = dither(0);
+		const auto d2 = dither(2);
+		const auto d4 = dither(4);
+		const auto d6 = dither(6);
 		const auto dy = y % k;
 		const auto wy = _mm_set1_epi16(short((dy < 4 ? dy : dy - 8) * 8192));
-		for (auto x = 0; x < width; x += k) {
+		const auto draw = [&](int x, QRgb *dest) {
 			const auto a = pair(top + x / k);
 			const auto b = pair(bottom + x / k);
 			const auto v = _mm_add_epi16(
 				dy < 4 ? a : b,
 				_mm_mulhi_epi16(_mm_sub_epi16(b, a), wy));
-			const auto left = _mm_unpacklo_epi64(v, v);
-			const auto right = _mm_unpackhi_epi64(v, v);
+			// Change RGBA to BGRA once after interpolating both rows.
+			constexpr auto order = _MM_SHUFFLE(3, 0, 1, 2);
+			const auto low = _mm_shufflelo_epi16(v, order);
+			const auto swizzled = _mm_shufflehi_epi16(low, order);
+			const auto left = _mm_unpacklo_epi64(swizzled, swizzled);
+			const auto right = _mm_unpackhi_epi64(swizzled, swizzled);
 			const auto delta = _mm_sub_epi16(right, left);
-			const auto resolve = [&](int i) {
+			const auto resolve = [&](int i, __m128i threshold) {
 				const auto first = (i < 4 ? i : i - 8) * 8192;
 				const auto wx = both(first, first + 8192);
 				const auto base = i < 4 ? left : right;
 				const auto rgb = _mm_add_epi16(base, _mm_mulhi_epi16(delta, wx));
-				return _mm_srli_epi16(_mm_add_epi16(rgb, dither(i)), 7);
+				return _mm_srli_epi16(_mm_add_epi16(rgb, threshold), 7);
 			};
-			const auto lo = _mm_packus_epi16(resolve(0), resolve(2));
-			const auto hi = _mm_packus_epi16(resolve(4), resolve(6));
-			auto tail = std::array<QRgb, k>();
-			const auto dest = (x + k <= width) ? row + x : tail.data();
+			const auto lo = _mm_packus_epi16(resolve(0, d0), resolve(2, d2));
+			const auto hi = _mm_packus_epi16(resolve(4, d4), resolve(6, d6));
 			_mm_storeu_si128(reinterpret_cast<__m128i*>(dest), lo);
 			_mm_storeu_si128(reinterpret_cast<__m128i*>(dest + 4), hi);
-			if (dest == tail.data()) {
-				std::copy_n(dest, width - x, row + x);
-			}
+		};
+		auto x = 0;
+		for (; x + k <= width; x += k) {
+			draw(x, row + x);
+		}
+		if (x < width) {
+			auto tail = std::array<QRgb, k>();
+			draw(x, tail.data());
+			std::copy_n(tail.data(), width - x, row + x);
 		}
 #else
 		const auto vertical = [&](int x) {
