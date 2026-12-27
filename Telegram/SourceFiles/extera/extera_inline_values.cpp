@@ -341,19 +341,6 @@ QString Time(
 		: QString());
 }
 
-QString TimePreview(const QString &body, const Options &options) {
-	static const auto pattern = QRegularExpression(kBoundary
-		+ uR"(((?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\h?[ap]m)?|now|сейчас|зараз))"_s
-		+ uR"((?:\h*(?:(?:по|за)\h+)?((?!(?:to|in|в|у|во)\h)(?:)"_s
-		+ kOffset + uR"(|[\p{L}-]+(?:\h[\p{L}-]+){0,2}?)))?)"_s
-		+ uR"((?:\h+(?:to|in|в|у|во)\h+(.+))?$)"_s,
-		QRegularExpression::CaseInsensitiveOption);
-	const auto m = pattern.match(body);
-	return m.hasMatch()
-		? Time(m.captured(1), m.captured(2), m.captured(3), options)
-		: QString();
-}
-
 bool InsideLink(QStringView text, int start) {
 	const auto left = text.mid(std::max(0, start - 256), std::min(start, 256));
 	for (auto i = left.size(); i > 0; --i) {
@@ -365,6 +352,19 @@ bool InsideLink(QStringView text, int start) {
 		}
 	}
 	return false;
+}
+
+QString TimePreview(const QString &body, const Options &options) {
+	static const auto pattern = QRegularExpression(kBoundary
+		+ uR"(((?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\h?[ap]m)?|now|сейчас|зараз))"_s
+		+ uR"((?:\h*(?:(?:по|за)\h+)?((?!(?:to|in|в|у|во)\h)(?:)"_s
+		+ kOffset + uR"(|[\p{L}-]+(?:\h[\p{L}-]+){0,2}?)))?)"_s
+		+ uR"((?:\h+(?:to|in|в|у|во)\h+(.+))?$)"_s,
+		QRegularExpression::CaseInsensitiveOption);
+	const auto m = pattern.match(body);
+	return (m.hasMatch() && !InsideLink(body, int(m.capturedStart())))
+		? Time(m.captured(1), m.captured(2), m.captured(3), options)
+		: QString();
 }
 
 } // namespace

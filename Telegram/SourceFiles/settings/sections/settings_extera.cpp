@@ -39,6 +39,7 @@
 #include "ayu/features/project_badges/project_badges.h"
 #include "ayu/features/heartgram_lite.h"
 #include "lang/lang_keys.h"
+#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "data/data_session.h"
 #include "data/stickers/data_custom_emoji.h"
@@ -2259,10 +2260,13 @@ void BuildInlineValues(SectionBuilder &builder) {
 	builder.card([&] {
 		AddToggle(builder, u"inlineCurrencyRates"_q,
 			rpl::single(text("Курсы валют", "Exchange rates")));
+		const auto local = Extera::Inline::LocalCurrency(
+			builder.session()->appConfig().phoneCountryIso2());
 		AddCurrencyChoice(builder, u"inlineTargetCurrency"_q,
-			text("Основная валюта", "Display currency"), automatic, false);
+			text("Основная валюта", "Display currency"),
+			text("Авто (%1)", "Auto (%1)").arg(local), false);
 		AddCurrencyChoice(builder, u"inlineRubTarget"_q,
-			text("Для сумм в рублях", "When local currency is ₽"),
+			text("Если основная валюта ₽", "When ₽ is primary"),
 			text("Не пересчитывать", "Off"), true);
 		AddToggle(builder, u"inlineUnitConversion"_q,
 			rpl::single(text("Единицы измерения", "Unit conversion")));

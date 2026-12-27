@@ -71,6 +71,11 @@ void TestValues() {
 	message(u"0,125 BTC", u"1125000 ₽");
 	message(u"90 руб.", u"1 $");
 	message(u"100 ₽", u"1,11 $");
+	options.rubTarget.clear();
+	Check(Find(u"100 ₽", options).empty(), u"rubles fallback off");
+	preview(u"100 RUB =", {});
+	preview(u"90 ₽ в USD =", u"1 $");
+	options.rubTarget = u"USD"_s;
 	message(u"EUR 10", u"1125 ₽");
 	message(u"6,5 евро", u"731,25 ₽");
 	message(u"−12.5 €", u"-1406.25 ₽");
@@ -146,6 +151,10 @@ void TestValues() {
 	preview(u"18:00 =", {});
 	preview(u"12:60 UTC =", {});
 	preview(u"https://example.org/?price=5USD=", {});
+	preview(u"https://example.org/?t=12:45MSK=", {});
+	preview(u"09:30 МСК+2 =", u"04:30");
+	message(u"0,00000001 BTC", u"0,09 ₽");
+	message(u"0,00001 EUR", u"0,001125 ₽");
 	options.now.setDate(QDate(2026, 7, 21));
 	message(u"07:30 PDT", u"14:30");
 	options.imperial = true;
