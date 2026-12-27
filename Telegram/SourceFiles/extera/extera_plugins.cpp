@@ -470,19 +470,18 @@ bool TryWriteMedia(const MediaExport &data) {
 		return {};
 	}
 	auto result = QJsonObject{ { u"msg_id"_q, double(replyTo.bare) } };
-	auto data = std::make_shared<MediaExport>();
+	const auto photo = media->photo();
+	const auto document = photo ? nullptr : media->document();
 	auto ext = QString();
 	auto mediaId = uint64(0);
-	if (const auto photo = media->photo()) {
+	if (photo) {
 		mediaId = photo->id;
 		result.insert(u"type"_q, u"photo"_q);
 		result.insert(u"mime"_q, u"image/jpeg"_q);
 		result.insert(u"w"_q, photo->width());
 		result.insert(u"h"_q, photo->height());
 		ext = u"jpg"_q;
-		data->photo = photo->createMediaView();
-		data->photo->wanted(Data::PhotoSize::Large, Data::FileOrigin(item->fullId()));
-	} else if (const auto document = media->document()) {
+	} else if (document) {
 		mediaId = document->id;
 		const auto sticker = document->sticker();
 		const auto type = sticker
@@ -519,36 +518,49 @@ bool TryWriteMedia(const MediaExport &data) {
 			result.insert(u"too_big"_q, true);
 			return result;
 		}
-		data->documentData = document;
-		data->document = document->createMediaView();
-		document->save(Data::FileOrigin(item->fullId()), QString());
 	} else {
 		return {};
 	}
-	QDir().mkpath(MediaDir());
 	// Message IDs repeat across accounts and media can be replaced by edits.
-	data->path = MediaDir() + u"%1_%2_%3_%4.%5"_q
+	const auto path = MediaDir() + u"%1_%2_%3_%4.%5"_q
 		.arg(AccountIndex(&history->session()))
 		.arg(history->peer->id.value)
 		.arg(replyTo.bare)
 		.arg(mediaId)
 		.arg(ext);
-	result.insert(u"path"_q, data->path);
-	if (MediaExports().contains(data->path)
-		|| QFileInfo(data->path).size() > 0 || TryWriteMedia(*data)) {
+	result.insert(u"path"_q, path);
+	if (MediaExports().contains(path) || QFileInfo(path).size() > 0) {
 		return result;
 	}
-	const auto path = data->path;
+	QDir().mkpath(MediaDir());
+	const auto data = std::make_shared<MediaExport>();
+	data->path = path;
+	if (photo) {
+		data->photo = photo->createMediaView();
+		data->photo->wanted(Data::PhotoSize::Large, Data::FileOrigin(item->fullId()));
+	} else {
+		data->documentData = document;
+		data->document = document->createMediaView();
+		document->save(Data::FileOrigin(item->fullId()), QString());
+	}
+	if (TryWriteMedia(*data)) {
+		return result;
+	}
 	MediaExports()[path] = data;
-	const auto finish = [=] {
-		crl::on_main([=] {
-			data->lifetime.destroy();
-			MediaExports().remove(path);
+	// A completed export can release its decoded media immediately. An old
+	// timeout must not remove a later download of the same attachment.
+	const auto weak = std::weak_ptr<MediaExport>(data);
+	const auto finish = [weak] {
+		crl::on_main([weak] {
+			if (const auto pending = weak.lock()) {
+				pending->lifetime.destroy();
+				MediaExports().remove(pending->path);
+			}
 		});
 	};
 	history->session().downloaderTaskFinished(
-	) | rpl::on_next([=] {
-		if (TryWriteMedia(*data)) {
+	) | rpl::on_next([weak, finish] {
+		if (const auto pending = weak.lock(); pending && TryWriteMedia(*pending)) {
 			finish();
 		}
 	}, data->lifetime);
