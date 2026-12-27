@@ -7,6 +7,7 @@ import sys
 if sys.path and Path(sys.path[0]).resolve() == Path(__file__).resolve().parent:
     sys.path.pop(0)
 
+from queue import Queue
 import tempfile
 import threading
 import types
@@ -31,16 +32,28 @@ import extera_host as host
 PLUGIN = """
 __id__ = "hg_test"
 __name__ = "Test"
-from base_plugin import BasePlugin, HookResult
+from base_plugin import BasePlugin, HookResult, MenuItemData, MenuItemType
 from ui.settings import Switch, Text, Slider, EditText
-from client_utils import get_client
+from client_utils import get_client, run_on_queue, send_text
+from android_utils import run_on_ui_thread
 
 class Test(BasePlugin):
     def on_plugin_load(self):
         self.add_on_send_message_hook()
+        self.add_menu_item(MenuItemData(
+            MenuItemType.MESSAGE_CONTEXT_MENU, "Test", item_id="test_menu",
+            on_click=lambda ctx: self.post(int(ctx["dialog_id"]), "menu")))
         self.set_setting("loads", self.get_setting("loads", 0) + 1)
 
+    def post(self, peer, label):
+        def worker():
+            run_on_ui_thread(lambda: send_text(peer, label))
+        run_on_queue(worker)
+
     def on_send_message_hook(self, account, params):
+        if params.message == ".queue":
+            self.post(int(params.peer), str(account))
+            return HookResult(strategy="CANCEL")
         if params.message == ".test":
             reply = params.replyToMsg
             get_client(account).send_text(params.peer, reply.messageText, reply)
@@ -108,6 +121,41 @@ class HostTest(unittest.TestCase):
         self.assertEqual(result, {"strategy": "cancel"})
         self.assertEqual(SENT, [("text", -123, "hello", "[]", 42, 3, 40)])
 
+    def capture_ui(self):
+        queue = Queue()
+        native.run_on_main = lambda fn, delay: queue.put(fn)
+        self.addCleanup(delattr, native, "run_on_main")
+        call("set_safe_mode", enabled=False)
+        return queue
+
+    def test_queue_keeps_account_and_topic_after_cast_to_int(self):
+        ui = self.capture_ui()
+        for account, topic in [(0, 4), (2, 45)]:
+            result = call("send_hook", peer=-123, account=account, topic=topic, text=".queue")
+            self.assertEqual(result, {"strategy": "cancel"})
+        callbacks = [ui.get(timeout=3), ui.get(timeout=3)]
+        for callback in reversed(callbacks):
+            callback()
+        self.assertCountEqual(SENT, [
+            ("text", -123, "0", "[]", 0, 0, 4),
+            ("text", -123, "2", "[]", 0, 2, 45),
+        ])
+        client.send_text(-123, "outside")
+        self.assertEqual(SENT[-1][-2:], (-1, 0))
+
+    def test_menu_reply_and_queued_work_after_reload(self):
+        ui = self.capture_ui()
+        context = {"peer": -123, "account": 2, "message_id": 45, "topic": 12}
+        self.assertTrue(call("menu_click", id="test_menu", context=context))
+        ui.get(timeout=3)()
+        self.assertEqual(SENT, [("text", -123, "menu", "[]", 0, 2, 12)])
+        self.assertTrue(call("menu_click", id="test_menu", context=context))
+        callback = ui.get(timeout=3)
+        call("set_safe_mode", enabled=True)
+        call("set_safe_mode", enabled=False)
+        callback()
+        self.assertEqual(len(SENT), 1)
+
     def test_nested_settings_do_not_replace_parent(self):
         call("set_safe_mode", enabled=False)
         items = call("settings", id="hg_test")
@@ -151,11 +199,13 @@ class HostTest(unittest.TestCase):
         self.assertEqual(SENT[1][:6], ("file", -44, str(photo), 13, False, "test"))
         client.get_client(2).send_document(peer, str(photo), "doc", None, reply)
         self.assertEqual(SENT[2][:6], ("file", -44, str(photo), 81, True, "doc"))
+        client.send_document(-44, photo, "doc", None, reply, 2, 63)
+        self.assertEqual(SENT[3][-2:], (2, 63))
         with self.assertRaises(ValueError):
             client.get_client(3).send_photo(peer, str(photo))
         with self.assertRaises(TypeError):
             client.send_photo(peer, str(photo), peer=55)
-        self.assertEqual(len(SENT), 3)
+        self.assertEqual(len(SENT), 4)
 
     def test_legacy_and_mobile_text_signatures(self):
         peer = _compat.TLRPC.TL_peerChannel(channel_id=88)

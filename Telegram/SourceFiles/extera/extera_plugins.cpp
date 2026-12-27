@@ -981,16 +981,23 @@ bool IsTrustedSource(not_null<PeerData*> peer) {
 	return ranges::contains(trusted, bare);
 }
 
+QJsonObject ChatMenuContext(not_null<PeerData*> peer) {
+	return QJsonObject{
+		{ u"peer"_q, double(DialogId(peer)) },
+		{ u"account"_q, AccountIndex(&peer->session()) },
+	};
+}
+
 QJsonObject MenuContext(not_null<HistoryItem*> item) {
 	const auto history = item->history();
-	auto result = QJsonObject{
-		{ u"peer"_q, double(DialogId(history->peer)) },
-		{ u"account"_q, AccountIndex(&history->session()) },
-		{ u"message_id"_q, double(item->id.bare) },
-		{ u"message_text"_q, item->originalText().text },
-		{ u"out"_q, item->out() },
-		{ u"date"_q, double(item->date()) },
-	};
+	auto result = ChatMenuContext(history->peer);
+	result.insert(u"message_id"_q, double(item->id.bare));
+	result.insert(u"message_text"_q, item->originalText().text);
+	result.insert(u"out"_q, item->out());
+	result.insert(u"date"_q, double(item->date()));
+	if (history->isForum()) {
+		result.insert(u"topic"_q, double(item->topicRootId().bare));
+	}
 	if (const auto from = item->from()) {
 		result.insert(u"sender_id"_q, double(DialogId(from)));
 		result.insert(u"sender_name"_q, from->name());

@@ -1,3 +1,4 @@
+from contextvars import ContextVar, copy_context
 import html
 import importlib.abc
 import importlib.machinery
@@ -1001,6 +1002,30 @@ class DialogId(int):
         return value
 
 
+# A plugin may cast params.peer to a plain int before posting a queue task.
+# Bind each invocation separately, including simultaneous calls for one chat.
+_invocation = ContextVar("plugin_invocation", default=None)
+
+
+def call_plugin(record, dialog, fn, *args):
+    token = _invocation.set((record, record.instance, dialog))
+    try:
+        return fn(*args)
+    finally:
+        _invocation.reset(token)
+
+
+def bind_callback(fn):
+    context = copy_context()
+
+    def run():
+        origin = context.get(_invocation)
+        if origin and origin[0].instance is not origin[1]:
+            return  # Unloaded while the callback was queued.
+        return context.run(fn if callable(fn) else fn.run)
+    return run
+
+
 class SendMessageParams:
     def __init__(self, peer=None, message="", reply_to=0, reply_media=None,
                  reply_context=None, account=None, topic=0):
@@ -1227,6 +1252,15 @@ def _outgoing_text(text, parse_mode, entities):
 
 
 def _destination(peer, account, topic):
+    origin = _invocation.get()
+    if origin:
+        record, instance, dialog = origin
+        if record.instance is not instance:
+            raise RuntimeError("plugin unloaded before send")
+        if (not isinstance(peer, DialogId) and isinstance(dialog, DialogId)
+                and to_dialog_id(peer) == dialog
+                and (account is None or account == dialog.account)):
+            peer = dialog
     if isinstance(peer, DialogId):
         if account is not None and peer.account is not None and account != peer.account:
             raise ValueError("account does not match the message's peer")

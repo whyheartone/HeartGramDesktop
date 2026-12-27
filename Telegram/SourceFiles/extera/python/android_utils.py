@@ -9,7 +9,7 @@ def log(data: Any):
 
 
 def run_on_ui_thread(fn: Callable, delay: int = 0):
-    _extera.run_on_main(fn, int(delay or 0))
+    _extera.run_on_main(_compat.bind_callback(fn), int(delay or 0))
 
 
 def copy_to_clipboard(text: str) -> bool:

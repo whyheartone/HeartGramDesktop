@@ -34,11 +34,13 @@ def run_on_queue(fn: Callable, queue_name: str = PLUGINS_QUEUE, delay: int = 0,
                  delay_ms=None, *, queue=None):
     delay = max(0, int((delay if delay_ms is None else delay_ms) or 0))
 
+    callback = _compat.bind_callback(fn)
+
     def runner():
         if delay:
             time.sleep(delay / 1000)
         try:
-            (fn if callable(fn) else fn.run)()
+            callback()
         except Exception as e:
             _extera.log(f"run_on_queue task failed: {e}")
     threading.Thread(target=runner, daemon=True).start()
@@ -140,8 +142,9 @@ def send_photo(peer_id=None, path=None, caption=None, high_quality=False,
 
 
 def send_document(peer_id=None, path=None, caption=None, parse_mode=None,
-                  replyToMsg=None, account=None, **kwargs):
-    send_photo(peer_id, path, caption, True, parse_mode, replyToMsg, account, **kwargs)
+                  replyToMsg=None, account=None, replyToTopMsg=None, **kwargs):
+    send_photo(peer_id, path, caption, True, parse_mode, replyToMsg, account,
+               replyToTopMsg=replyToTopMsg, **kwargs)
 
 
 send_video = send_document

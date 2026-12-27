@@ -46,6 +46,7 @@ void Shutdown();
 void ClickMenuItem(const QString &id, QJsonObject context);
 
 [[nodiscard]] int64 DialogId(not_null<PeerData*> peer);
+[[nodiscard]] QJsonObject ChatMenuContext(not_null<PeerData*> peer);
 [[nodiscard]] QJsonObject MenuContext(not_null<HistoryItem*> item);
 [[nodiscard]] bool IsTrustedSource(not_null<PeerData*> peer);
 // Files a plugin sent as a GIF are not added to the saved GIFs.

@@ -320,6 +320,7 @@ def _send_hook(args):
         args.get("peer"), args.get("text", ""), args.get("reply_to", 0),
         context.get("reply_media") or args.get("reply_media") or None,
         context, account, args.get("topic", 0))
+    dialog = params.peer
     ordered = sorted(_send_hooks.items(), key=lambda x: -x[1])
     modified = False
     for plugin_id, _ in ordered:
@@ -327,7 +328,8 @@ def _send_hook(args):
         if not record or not record.instance:
             continue
         try:
-            result = record.instance.on_send_message_hook(account, params)
+            result = _compat.call_plugin(
+                record, dialog, record.instance.on_send_message_hook, account, params)
         except Exception:
             log(f"[{plugin_id}] send hook failed:\n{traceback.format_exc(limit=4)}")
             continue
@@ -399,10 +401,14 @@ def _menu_click(args):
     entry = _menu_items.get(args.get("id"))
     if not entry or not entry[1].on_click:
         return False
+    record = _records.get(entry[0])
+    if not record or not record.instance or _safe_mode:
+        return False
     context = dict(args.get("context") or {})
     context.setdefault("account", 0)
     if context.get("peer") is not None:
-        context["peer"] = _compat.DialogId(context["peer"], context.get("account"))
+        context["peer"] = _compat.DialogId(
+            context["peer"], context["account"], context.get("topic", 0))
     context.setdefault("dialog_id", context.get("peer"))
     if context.get("message_id") and "message" not in context:
         try:
@@ -410,7 +416,7 @@ def _menu_click(args):
         except Exception:
             log(f"[{entry[0]}] message object failed:\n{traceback.format_exc(limit=4)}")
     try:
-        entry[1].on_click(context)
+        _compat.call_plugin(record, context.get("peer"), entry[1].on_click, context)
     except Exception:
         log(f"[{entry[0]}] menu click failed:\n{traceback.format_exc(limit=4)}")
     return True

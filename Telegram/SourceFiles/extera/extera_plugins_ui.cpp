@@ -1743,13 +1743,11 @@ void AddChatMenuItems(
 	if (!Started()) {
 		return;
 	}
-	const auto dialog = DialogId(peer);
+	const auto context = ChatMenuContext(peer);
 	for (const auto &item : MenuItems(u"chat_action_menu"_q)) {
 		const auto id = item.id;
 		add(item.text, [=] {
-			ClickMenuItem(id, QJsonObject{
-				{ u"peer"_q, double(dialog) },
-			});
+			ClickMenuItem(id, context);
 		});
 	}
 }
