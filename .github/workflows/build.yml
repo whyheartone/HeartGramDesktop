@@ -304,8 +304,8 @@ jobs:
           path: ${{ runner.temp }}\ccache
           key: ${{ runner.OS }}-heartgram-win-ccache-${{ github.run_id }}
 
-      - name: Upload build log.
-        if: always() && env.ONLY_CACHE == 'false'
+      - name: Upload build log on compile failure.
+        if: always() && env.ONLY_CACHE == 'false' && steps.compile.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: build-log
@@ -323,11 +323,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v7
-        name: Upload artifact.
+        name: Upload portable HeartGram.exe.
         if: env.ONLY_CACHE == 'false'
         with:
-          name: HeartGram-windows-x64
           path: HeartGram.exe
+          archive: false
           if-no-files-found: error
           retention-days: 7
 
@@ -485,15 +485,17 @@ jobs:
       - name: Clone.
         uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
+          name: HeartGram.exe
           path: dist
-          merge-multiple: true
+          skip-decompress: true
 
       - name: Release.
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/HeartGram.exe
+          fail_on_unmatched_files: true
           body_path: RELEASE_NOTES.md
           prerelease: ${{ contains(github.ref_name, '-') }}
