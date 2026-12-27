@@ -42,6 +42,7 @@
 #include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/wrap/slide_wrap.h"
 #include "mainwindow.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
@@ -387,7 +388,7 @@ void ShowPlayerSettings(
 		};
 		add(u"player_cover_color"_q, Tr("Цвета обложки", "Cover colors"));
 		add(u"player_rhythm"_q, Tr("Фон в такт музыке", "Background to the beat"));
-		const auto control = [&](QString key, QString title) {
+		const auto control = [&](QString key, QString title, QString enabledBy = {}) {
 			auto row = Settings::MakeSliderWithLabel(
 				box, st::settingsScale, st::settingsScaleLabel, scale(8), scale(145), true);
 			const auto label = row.label;
@@ -401,8 +402,15 @@ void ShowPlayerSettings(
 			row.slider->setPseudoDiscrete(41, [](int i) { return i * 5; }, value,
 				[=](int v) { show(v); Extera::Config::Instance().setInt(key, v); },
 				[=](int v) { show(v); Extera::Config::Instance().setInt(key, v); });
-			box->addRow(std::move(row.widget),
-				style::margins(scale(16), scale(8), scale(16), scale(8)));
+			const auto padding = style::margins(scale(16), scale(8), scale(16), scale(8));
+			if (enabledBy.isEmpty()) {
+				box->addRow(std::move(row.widget), padding);
+			} else {
+				box->addRow(
+					object_ptr<Ui::SlideWrap<>>(box, std::move(row.widget), padding),
+					style::margins()
+				)->toggleOn(Extera::Config::Instance().boolChanges(enabledBy))->finishAnimating();
+			}
 		};
 		control(u"player_rhythm_beat"_q, Tr("Пульсация", "Pulse"));
 		control(u"player_rhythm_speed"_q, Tr("Скорость", "Motion speed"));
@@ -449,6 +457,8 @@ void ShowPlayerSettings(
 		add(u"player_lyrics_left"_q, Tr("Текст песни слева", "Lyrics on the left"));
 		add(u"player_queue_right"_q, Tr("Очередь справа", "Queue on the right"));
 		add(u"player_lyrics_soft_glow"_q, Tr("Мягкое свечение текста песни", "Soft lyric glow"));
+		control(u"player_lyrics_glow_strength"_q,
+			Tr("Сила свечения", "Glow strength"), u"player_lyrics_soft_glow"_q);
 		add(u"player_lyrics_google_sans"_q, Tr("Google Sans в тексте песни", "Google Sans for lyrics"));
 		add(u"player_google_sans"_q, Tr("Google Sans во всём плеере", "Google Sans throughout the player"));
 		add(u"player_change_pitch"_q, Tr("Менять тон", "Change pitch"));

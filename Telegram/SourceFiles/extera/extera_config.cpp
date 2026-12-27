@@ -195,6 +195,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"player_cover_color"_q, true },
 		{ u"player_line_progress"_q, true },
 		{ u"player_lyrics_soft_glow"_q, false },
+		{ u"player_lyrics_glow_strength"_q, 100 },
 		{ u"player_lyrics_left"_q, false },
 		{ u"player_queue_right"_q, true },
 		{ u"player_lyrics_google_sans"_q, false },
@@ -478,7 +479,10 @@ QByteArray Config::exportJson() const {
 		if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
 				|| key.startsWith(u"wallpaper_"_q) || key.startsWith(u"md3_menu"_q)
 				|| key.startsWith(u"chat_highlight_"_q)
-				|| key.startsWith(u"inline"_q)) {
+				|| key.startsWith(u"inline"_q)
+				|| key == u"player_line_progress"_q
+				|| key == u"player_lyrics_soft_glow"_q
+				|| key == u"player_lyrics_glow_strength"_q) {
 			portable.insert(key, value(key));
 		}
 	}

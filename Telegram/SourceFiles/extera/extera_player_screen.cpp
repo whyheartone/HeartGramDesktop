@@ -150,6 +150,146 @@ constexpr auto kRewindTick = crl::time(16);
 	return color;
 }
 
+// A soft halo needs only a small coverage map. For large fonts the raster
+// paint engine also retraces glyph outlines on each draw, so keep a separate
+// full-resolution mask for the active text in that case.
+struct LyricLayer {
+	QRectF rect;
+	QImage mask;
+	QImage tinted;
+	QColor solid;
+
+	void paint(QPainter &p, QPointF origin, const QBrush &brush) {
+		const auto target = rect.translated(origin);
+		const auto flat = (brush.style() == Qt::SolidPattern);
+		if (!flat || solid != brush.color()) {
+			solid = flat ? brush.color() : QColor();
+			auto tint = QPainter(&tinted);
+			const auto ratio = mask.width() / rect.width();
+			tint.scale(ratio, ratio);
+			tint.translate(-target.topLeft());
+			tint.setCompositionMode(QPainter::CompositionMode_Source);
+			tint.fillRect(target, brush);
+			tint.resetTransform();
+			tint.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+			tint.drawImage(0, 0, mask);
+		}
+		p.save();
+		p.setRenderHint(QPainter::SmoothPixmapTransform,
+			p.worldTransform().isScaling()
+			|| !qFuzzyCompare(p.device()->devicePixelRatioF(), mask.width() / rect.width()));
+		p.drawImage(target, tinted);
+		p.restore();
+	}
+};
+
+struct LyricRow {
+	LyricLayer glow;
+	LyricLayer ink;
+};
+
+[[nodiscard]] LyricLayer MakeLyricLayer(
+		const QTextLine &line,
+		int &budget,
+		std::optional<float64> nativeRatio = {}) {
+	const auto bounds = line.naturalTextRect();
+	if (bounds.isEmpty() || budget <= 0) {
+		return {};
+	}
+	const auto ratio = nativeRatio.value_or(std::min(1., 48. / bounds.height()));
+	const auto height = bounds.height() * ratio;
+	const auto core = std::max(1, int(std::round(height * 0.11)));
+	const auto halo = std::max(2, int(std::round(height * 0.32)));
+	const auto pad = nativeRatio ? core + 2 : core + halo + 3;
+	const auto pixels = QSize(
+		int(std::ceil(bounds.width() * ratio)) + 2 * pad,
+		int(std::ceil(height)) + 2 * pad);
+	if (int64(pixels.width()) * pixels.height() > budget) {
+		return {};
+	}
+	budget -= pixels.width() * pixels.height();
+	auto mask = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+	if (mask.isNull()) {
+		return {};
+	}
+	mask.fill(nativeRatio ? Qt::transparent : Qt::black);
+	{
+		auto p = QPainter(&mask);
+		p.setRenderHint(QPainter::TextAntialiasing);
+		p.setPen(Qt::white);
+		p.translate(pad, pad);
+		p.scale(ratio, ratio);
+		line.draw(&p, -bounds.topLeft());
+	}
+	auto tinted = QImage();
+	if (nativeRatio) {
+		tinted = QImage(pixels, mask.format());
+		if (tinted.isNull()) {
+			return {};
+		}
+	} else {
+		// StackBlur keeps the original alpha. Blend a tight core and a
+		// wide halo into one mask, leaving its colour free to follow the cover.
+		mask = Images::BlurLargeImage(std::move(mask), core);
+		tinted = Images::BlurLargeImage(mask.copy(), halo);
+		if (tinted.isNull()) {
+			return {};
+		}
+		for (auto y = 0; y != pixels.height(); ++y) {
+			const auto wide = reinterpret_cast<const QRgb*>(tinted.constScanLine(y));
+			const auto row = reinterpret_cast<QRgb*>(mask.scanLine(y));
+			for (auto x = 0; x != pixels.width(); ++x) {
+				const auto a = (2 * qGreen(row[x]) + 3 * qGreen(wide[x])) / 5;
+				row[x] = qRgba(0, 0, 0, a);
+			}
+		}
+	}
+	return {
+		QRectF(bounds.topLeft() - QPointF(pad, pad) / ratio, QSizeF(pixels) / ratio),
+		std::move(mask),
+		std::move(tinted),
+		QColor(),
+	};
+}
+
+void PaintLyricGlow(
+		QPainter &p,
+		LyricLayer &glow,
+		QPointF origin,
+		QColor color,
+		float64 opacity,
+		float64 strength,
+		std::optional<float64> edge,
+		int direction) {
+	if (glow.mask.isNull() || opacity < 0.005) {
+		return;
+	}
+	const auto radius = D(16.);
+	if (edge && (direction > 0
+			? *edge + radius <= glow.rect.left()
+			: *edge - radius >= glow.rect.right())) {
+		return;
+	}
+	color = Alpha(color, opacity);
+	if (edge && (direction > 0
+			? *edge - 6. * radius >= glow.rect.right()
+			: *edge + 6. * radius <= glow.rect.left())) {
+		glow.paint(p, origin, Alpha(color, strength * 0.38));
+	} else if (edge) {
+		// Follow the same sweep as the text, with a dim trail behind it.
+		const auto x = origin.x() + *edge;
+		const auto span = radius * direction;
+		auto gradient = QLinearGradient(x - span * 6., 0., x + span, 0.);
+		gradient.setColorAt(0., Alpha(color, strength * 0.38));
+		gradient.setColorAt(0.58, Alpha(color, strength * 0.72));
+		gradient.setColorAt(0.74, Alpha(color, strength * 0.82));
+		gradient.setColorAt(1., Alpha(color, 0.));
+		glow.paint(p, origin, gradient);
+	} else {
+		glow.paint(p, origin, Alpha(color, strength * 0.54));
+	}
+}
+
 [[nodiscard]] PlayerPalette MixPalette(
 		const PlayerPalette &a,
 		const PlayerPalette &b,
@@ -1232,9 +1372,10 @@ private:
 	std::vector<float64> _layoutTop;
 	std::vector<float64> _layoutHeight;
 	int _layoutWidth = 0;
-	QImage _glow;
-	int _glowIndex = -1;
-	bool _glowLight = false;
+	std::vector<LyricRow> _lyricRows;
+	int _lyricRowsIndex = -1;
+	float64 _lyricRowsRatio = 0.;
+	bool _lyricRowsGlow = false;
 	bool _layoutGoogleSans = false;
 	bool _raster = false;
 	bool _backgroundDirty = true;
@@ -1427,7 +1568,7 @@ Screen::Screen(
 		if (key == u"player_cover_color"_q) {
 			updateCoverColors();
 		}
-		if (key == u"player_line_progress"_q) {
+		if (key == u"player_line_progress"_q || key == u"player_lyrics_glow_strength"_q) {
 			update(stageRect().toAlignedRect());
 		}
 		if (key == u"player_background_fps"_q) {
@@ -1440,7 +1581,7 @@ Screen::Screen(
 		if (key == u"player_google_sans"_q || key == u"player_font"_q) {
 			_queueLayer = QPixmap();
 			_layoutWidth = 0;
-			_glowIndex = -1;
+			_lyricRowsIndex = -1;
 			update();
 		}
 		if (key == u"player_lyrics_left"_q || key == u"player_queue_right"_q) {
@@ -1452,8 +1593,8 @@ Screen::Screen(
 	Extera::Config::Instance().boolChanges(u"player_lyrics_soft_glow"_q)
 	| rpl::on_next([=](bool enabled) {
 		if (!enabled) {
-			_glow = QImage();
-			_glowIndex = -1;
+			_lyricRows.clear();
+			_lyricRowsIndex = -1;
 		}
 		update();
 	}, lifetime());
@@ -2073,6 +2214,8 @@ void Screen::loadTrack(const AudioMsgId &id) {
 	}
 	_lyrics.clear();
 	_layouts.clear();
+	_lyricRows.clear();
+	_lyricRowsIndex = -1;
 	_layoutWidth = 0;
 	_fadeUntil = 0;
 	_lineLevel.clear();
@@ -2466,7 +2609,8 @@ bool Screen::frame(crl::time now) {
 			update(stageRect().toAlignedRect());
 		} else if (_lyricsAlpha.value > 0.01 && _playing && _lyricIndex >= 0
 			&& (Extera::Bool(u"player_line_progress"_q)
-				|| Extera::Bool(u"player_lyrics_soft_glow"_q))) {
+				|| (Extera::Bool(u"player_lyrics_soft_glow"_q)
+					&& Extera::Int(u"player_lyrics_glow_strength"_q) > 0))) {
 			// Once scrolling settles, karaoke only changes the active phrase.
 			for (const auto &[index, rect] : _lineRects) {
 				if (index == _lyricIndex) {
@@ -4041,13 +4185,23 @@ void Screen::paintLyrics(
 	const auto scroll = _lyricScroll.value;
 
 	const auto progressMode = Extera::Bool(u"player_line_progress"_q);
-	const auto softGlow = !plain && Extera::Bool(u"player_lyrics_soft_glow"_q);
+	const auto glowStrength = (!plain && Extera::Bool(u"player_lyrics_soft_glow"_q))
+		? std::clamp(Extera::Int(u"player_lyrics_glow_strength"_q), 0, 200) / 100.
+		: 0.;
 	auto progress = 0.;
-	if (_lyricIndex >= 0 && _lyricIndex + 1 < int(_lyrics.size())) {
+	auto release = 1.;
+	if (!plain && _lyricIndex >= 0 && _lyricIndex < int(_lyrics.size())) {
 		const auto from = _lyrics[_lyricIndex].at;
-		const auto to = _lyrics[_lyricIndex + 1].at;
-		if (to > from) {
-			progress = Clamp01(float64(shownPosition() - from) / (to - from));
+		const auto last = (_lyricIndex + 1 == int(_lyrics.size()));
+		const auto end = last ? _length : _lyrics[_lyricIndex + 1].at;
+		// Avoid stretching the last lyric across a long instrumental outro.
+		const auto to = !last ? end
+			: (end > from) ? std::min(end, from + 4000)
+			: (from + 4000);
+		const auto position = shownPosition();
+		progress = (to > from) ? Clamp01(float64(position - from) / (to - from)) : 1.;
+		if (end > from) {
+			release = Smooth((end - position) / std::min(240., (end - from) * 0.25));
 		}
 	}
 
@@ -4071,10 +4225,10 @@ void Screen::paintLyrics(
 				stage.left(), top - D(16.), stage.width(), height + D(32.)).toAlignedRect())) {
 			continue;
 		}
-		const auto edge = std::min(
+		const auto edgeDistance = std::min(
 			(top + height / 2.) - stage.top(),
 			stage.bottom() - (top + height / 2.));
-		const auto edgeAlpha = Clamp01(edge / fade);
+		const auto edgeAlpha = Clamp01(edgeDistance / fade);
 		if (edgeAlpha <= 0.) {
 			continue;
 		}
@@ -4093,81 +4247,69 @@ void Screen::paintLyrics(
 		p.translate(center);
 		p.scale(scale, scale);
 		p.translate(-center);
-		if (active && softGlow) {
-			const auto light = PlayerLightTheme();
-			const auto envelope = (i + 1 < int(_lyrics.size())
-				&& _lyrics[i + 1].at > _lyrics[i].at)
-				? std::min({ progress / 0.15, 1., (1. - progress) / 0.35 })
-				: 1.;
-			const auto kScale = std::max(1., devicePixelRatioF());
-			const auto radius = std::clamp(int(std::ceil(D(12.) * kScale)), 1, 32);
-			const auto pad = 2 * radius + 1;
-			const auto bounds = layout.boundingRect().toAlignedRect();
-			const auto pixels = QSize(
-				int(std::ceil(bounds.width() * kScale)) + 2 * pad,
-				int(std::ceil(bounds.height() * kScale)) + 2 * pad);
-			if (envelope > 0.01 && !bounds.isEmpty()
-				&& int64(pixels.width()) * pixels.height() <= 1024 * 1024) {
-				if (_glowIndex != i || _glowLight != light || _glow.size() != pixels) {
-					_glowIndex = i;
-					_glowLight = light;
-					_glow = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
-					if (!_glow.isNull()) {
-						_glow.fill(Qt::black);
-						{
-							auto mask = QPainter(&_glow);
-							mask.setRenderHint(QPainter::TextAntialiasing);
-							mask.setPen(Qt::white);
-							mask.translate(pad, pad);
-							mask.scale(kScale, kScale);
-							layout.draw(&mask, -QPointF(bounds.topLeft()));
-						}
-						// BlurLargeImage preserves alpha. Blur white glyphs on black,
-						// then rebuild premultiplied pixels from the blurred coverage.
-						_glow = Images::BlurLargeImage(std::move(_glow), radius);
-						const auto rgb = c.text.rgb() & 0x00FFFFFFU;
-						for (auto y = 0; y < _glow.height(); ++y) {
-							auto row = reinterpret_cast<QRgb*>(_glow.scanLine(y));
-							for (auto x = 0; x < _glow.width(); ++x) {
-								const auto coverage = QRgb(qGreen(row[x]));
-								row[x] = qPremultiply(rgb | (coverage << 24));
-							}
-						}
-					}
+		const auto sweep = active && progressMode && !plain;
+		const auto glow = active && glowStrength > 0.;
+		const auto ratio = p.device()->devicePixelRatioF();
+		const auto cacheInk = active && !plain && layout.font().pixelSize() * ratio > 64.;
+		if ((glow || cacheInk) && (_lyricRowsIndex != i
+				|| _lyricRowsRatio != ratio || _lyricRowsGlow != glow)) {
+			_lyricRowsIndex = i;
+			_lyricRowsRatio = ratio;
+			_lyricRowsGlow = glow;
+			_lyricRows.clear();
+			auto budget = 1024 * 1024; // Two 32-bit images per layer, 8 MiB total.
+			for (auto l = 0; l != layout.lineCount(); ++l) {
+				const auto line = layout.lineAt(l);
+				auto &row = _lyricRows.emplace_back();
+				if (glow) {
+					row.glow = MakeLyricLayer(line, budget);
 				}
-				if (!_glow.isNull()) {
-					p.save();
-					p.setRenderHint(QPainter::SmoothPixmapTransform);
-					p.setOpacity(p.opacity() * opacity * Smooth(envelope) * 0.65);
-					const auto offset = QPointF(pad, pad) / kScale;
-					p.drawImage(QRectF(
-						origin + QPointF(bounds.topLeft()) - offset,
-						QSizeF(pixels) / kScale), _glow);
-					p.restore();
+				if (cacheInk) {
+					row.ink = MakeLyricLayer(line, budget, ratio);
 				}
 			}
 		}
-		if (active && progressMode && !plain && i + 1 < int(_lyrics.size())) {
-			auto total = 0.;
+		const auto direction = (sweep && layout.text().isRightToLeft()) ? -1 : 1;
+		const auto radius = D(16.);
+		auto total = 0.;
+		if (sweep) {
 			for (auto l = 0; l != layout.lineCount(); ++l) {
 				total += layout.lineAt(l).naturalTextWidth();
 			}
-			auto remain = progress * total;
-			for (auto l = 0; l != layout.lineCount(); ++l) {
-				const auto text = layout.lineAt(l);
-				const auto natural = text.naturalTextWidth();
-				const auto x = origin.x() + text.naturalTextRect().left() + remain;
-				auto gradient = QLinearGradient(x - D(17.), 0., x + D(17.), 0.);
-				gradient.setColorAt(0., Alpha(c.text, opacity));
-				gradient.setColorAt(1., Alpha(c.text, opacity * 0.48));
-				p.setPen(QPen(QBrush(gradient), 1.));
-				text.draw(&p, origin);
-				remain -= natural;
+		}
+		auto remain = Lerp(-radius, total + radius, progress);
+		for (auto l = 0; l != layout.lineCount(); ++l) {
+			const auto line = layout.lineAt(l);
+			const auto along = remain;
+			auto edge = std::optional<float64>();
+			if (sweep) {
+				const auto box = line.naturalTextRect();
+				edge = (direction > 0) ? box.left() + remain : box.right() - remain;
+				remain -= line.naturalTextWidth();
 			}
-		} else {
-			p.setPen(Alpha(c.text, opacity));
-			for (auto l = 0; l != layout.lineCount(); ++l) {
-				layout.lineAt(l).draw(&p, origin);
+			if (glow) {
+				const auto light = c.text.lightnessF() < 0.5;
+				PaintLyricGlow(p, _lyricRows[l].glow, origin,
+					Mix(c.text, c.accent, light ? 0.32 : 0.16),
+					opacity * focus * release * (light ? 0.60 : 1.),
+					glowStrength, edge, direction);
+			}
+			if (edge && along <= -radius) {
+				p.setPen(Alpha(c.text, opacity * Lerp(1., 0.48, focus)));
+			} else if (edge && along < line.naturalTextWidth() + radius) {
+				const auto x = origin.x() + *edge;
+				auto gradient = QLinearGradient(
+					x - direction * radius, 0., x + direction * radius, 0.);
+				gradient.setColorAt(0., Alpha(c.text, opacity));
+				gradient.setColorAt(1., Alpha(c.text, opacity * Lerp(1., 0.48, focus)));
+				p.setPen(QPen(QBrush(gradient), 1.));
+			} else {
+				p.setPen(Alpha(c.text, opacity));
+			}
+			if (cacheInk && !_lyricRows[l].ink.mask.isNull()) {
+				_lyricRows[l].ink.paint(p, origin, p.pen().brush());
+			} else {
+				line.draw(&p, origin);
 			}
 		}
 		p.restore();
@@ -4204,8 +4346,8 @@ void Screen::layoutLyrics(int width) {
 	const auto oldTop = (anchor >= 0) ? _layoutTop[anchor] : 0.;
 	_layoutGoogleSans = googleSans;
 	_layoutWidth = width;
-	_glow = QImage();
-	_glowIndex = -1;
+	_lyricRows.clear();
+	_lyricRowsIndex = -1;
 	_layouts.clear();
 	_layoutTop.clear();
 	_layoutHeight.clear();
