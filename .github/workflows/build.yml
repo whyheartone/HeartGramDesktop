@@ -358,17 +358,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Optional smaller download. The direct EXE stays the only release asset.
-      - uses: actions/upload-artifact@v7
-        name: Upload compressed copy for Actions.
-        if: env.ONLY_CACHE == 'false' && !startsWith(github.ref, 'refs/tags/')
-        with:
-          name: HeartGram-compact
-          path: HeartGram.exe
-          compression-level: 5
-          if-no-files-found: error
-          retention-days: 7
-
   linux:
     name: Linux x64
     if: inputs.linux == true
