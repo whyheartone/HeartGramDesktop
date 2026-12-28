@@ -20,11 +20,11 @@
 namespace AyuMessages {
 
 template<typename DerivedMessage>
-std::vector<AyuMessageBase> convertToBase(const std::vector<DerivedMessage> &messages) {
+std::vector<AyuMessageBase> convertToBase(std::vector<DerivedMessage> messages) {
 	std::vector<AyuMessageBase> based;
 	based.reserve(messages.size());
-	for (const auto &msg : messages) {
-		based.push_back(static_cast<AyuMessageBase>(msg));
+	for (auto &msg : messages) {
+		based.emplace_back(std::move(msg));
 	}
 	return based;
 }
@@ -95,12 +95,28 @@ void addEditedMessage(not_null<HistoryItem *> item) {
 	AyuDatabase::addEditedMessage(message);
 }
 
-std::vector<AyuMessageBase> getEditedMessages(not_null<HistoryItem*> item, ID minId, ID maxId, int totalLimit) {
-	const ID userId = item->history()->owner().session().userId().bare & PeerId::kChatTypeMask;
-	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
-	const auto msgId = item->id.bare;
+HistoryQuery historyQuery(not_null<PeerData*> peer, const HistoryItem *item, ID topicId) {
+	return {
+		.userId = ID(peer->session().userId().bare & PeerId::kChatTypeMask),
+		.dialogId = getDialogIdFromPeer(peer),
+		.topicId = topicId,
+		.messageId = item ? std::optional<ID>(item->id.bare) : std::nullopt,
+	};
+}
 
-	return convertToBase(AyuDatabase::getEditedMessages(userId, dialogId, msgId, minId, maxId, totalLimit));
+std::vector<AyuMessageBase> getHistoryMessages(
+		const HistoryQuery &query,
+		ID minId,
+		ID maxId,
+		int totalLimit,
+		const QString &searchQuery) {
+	if (query.messageId) {
+		return convertToBase(AyuDatabase::getEditedMessages(
+			query.userId, query.dialogId, *query.messageId, minId, maxId, totalLimit));
+	}
+	return convertToBase(AyuDatabase::getDeletedMessages(
+		query.userId, query.dialogId, query.topicId,
+		minId, maxId, totalLimit, searchQuery.toStdString()));
 }
 
 bool hasRevisions(not_null<HistoryItem*> item) {
@@ -124,9 +140,7 @@ void addDeletedMessage(not_null<HistoryItem*> item) {
 
 std::vector<AyuMessageBase>
 getDeletedMessages(not_null<PeerData*> peer, ID topicId, ID minId, ID maxId, int totalLimit, const QString &searchQuery) {
-	const ID userId = peer->session().userId().bare & PeerId::kChatTypeMask;
-	return convertToBase(
-		AyuDatabase::getDeletedMessages(userId, getDialogIdFromPeer(peer), topicId, minId, maxId, totalLimit, searchQuery.toStdString()));
+	return getHistoryMessages(historyQuery(peer, nullptr, topicId), minId, maxId, totalLimit, searchQuery);
 }
 
 bool hasDeletedMessages(not_null<PeerData*> peer, ID topicId) {

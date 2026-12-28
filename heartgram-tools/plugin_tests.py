@@ -114,6 +114,68 @@ class HostTest(unittest.TestCase):
         call("set_safe_mode", enabled=False)
         self.assertFalse(call("list")[0]["loaded"])
 
+    def test_safe_and_disabled_imports(self):
+        import importlib
+        for paused in (True, False):
+            with self.subTest(safe_mode=paused):
+                if not paused:
+                    call("set_enabled", id="hg_test", enabled=False)
+                    call("set_safe_mode", enabled=False)
+                with self.assertRaises(ModuleNotFoundError):
+                    importlib.import_module("hg_test")
+                self.assertIsNone(host.module_for("hg_test"))
+                self.assertFalse(call("list")[0]["loaded"])
+        call("set_enabled", id="hg_test", enabled=True)
+        self.assertIs(importlib.import_module("hg_test"), host.module_for("hg_test"))
+        self.assertEqual(host.get_setting("hg_test", "loads"), 1)
+
+    def test_disabled_plugin_cannot_run_under_filename_alias(self):
+        import importlib
+        self.shutdown()
+        self.addCleanup(sys.modules.pop, "renamed", None)
+        (self.plugins / "hg_test.plugin").rename(self.plugins / "renamed.plugin")
+        call("init", plugins=str(self.plugins), settings=str(self.root / "settings"),
+             safe_mode=True)
+        call("set_enabled", id="hg_test", enabled=False)
+        call("set_safe_mode", enabled=False)
+        with self.assertRaises(ModuleNotFoundError):
+            importlib.import_module("renamed")
+
+    def test_startup_indexes_dependencies_before_running_plugins(self):
+        self.shutdown()
+        settings = self.root / "settings"
+        (settings / "_state.json").write_text('{"hg_test": false}', encoding="utf-8")
+        for name in ("hg_shared", "hg_plain", "hg_utils", "hg_test"):
+            self.addCleanup(sys.modules.pop, name, None)
+        (self.plugins / "hg_plain.py").write_text("value = 1", encoding="utf-8")
+        (self.plugins / "hg_utils.plugin").write_text("value = 2", encoding="utf-8")
+        shared = PLUGIN.replace("hg_test", "hg_shared").replace("test_menu", "shared_menu")
+        (self.plugins / "hg_shared.plugin").write_text(shared, encoding="utf-8")
+        (self.plugins / "aaa.plugin").write_text("""
+__id__ = "hg_consumer"
+from base_plugin import BasePlugin
+import hg_plain, hg_utils, hg_shared
+try:
+    import hg_test
+except ModuleNotFoundError:
+    pass
+else:
+    raise RuntimeError("disabled dependency ran at startup")
+class Consumer(BasePlugin):
+    def on_plugin_load(self):
+        self.set_setting("total", hg_plain.value + hg_utils.value)
+""", encoding="utf-8")
+        from unittest.mock import patch
+        with patch.object(host, "_load_state", wraps=host._load_state) as read_state:
+            call("init", plugins=str(self.plugins), settings=str(settings), safe_mode=False)
+            plugins = {item["id"]: item for item in call("list")}
+            self.assertTrue(plugins["hg_consumer"]["loaded"], plugins["hg_consumer"]["error"])
+            self.assertEqual(host.get_setting("hg_consumer", "total"), 3)
+            self.assertTrue(plugins["hg_shared"]["loaded"])
+            self.assertIs(sys.modules["hg_shared"], host.module_for("hg_shared"))
+            self.assertNotIn("hg_test", sys.modules)
+            self.assertEqual(read_state.call_count, 1)
+
     def test_command_reply_topic_and_account(self):
         call("set_safe_mode", enabled=False)
         result = call("send_hook", peer=-123, account=3, topic=40, text=".test", reply_to=42,

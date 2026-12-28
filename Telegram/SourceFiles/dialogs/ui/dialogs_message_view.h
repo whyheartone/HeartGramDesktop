@@ -96,7 +96,8 @@ private:
 		QPainter &p,
 		const QRect &rect,
 		const PaintContext &context,
-		int width1) const;
+		int width1,
+		int miniWidth) const;
 
 	mutable const HistoryItem *_textCachedFor = nullptr;
 	mutable Text::String _senderCache;

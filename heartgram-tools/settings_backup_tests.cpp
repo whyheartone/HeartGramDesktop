@@ -1,0 +1,74 @@
+// Standalone Qt Core test: c++ -std=c++20 settings_backup_tests.cpp $(pkg-config --cflags --libs Qt6Core)
+#include "../Telegram/SourceFiles/extera/extera_settings_backup.h"
+
+#include <QtCore/QFile>
+#include <QtCore/QTemporaryDir>
+
+#include <cassert>
+#include <cstdio>
+
+int main() {
+	using namespace Extera::SettingsBackup;
+	using namespace Qt::StringLiterals;
+	const auto defaults = QJsonObject{
+		{ u"wallpaper_snow"_s, false },
+		{ u"md3_menus"_s, false },
+		{ u"md3_no_backing"_s, false },
+		{ u"md3_menu_backing"_s, true },
+		{ u"am_enabled"_s, false },
+		{ u"ta_duration"_s, 260 },
+		{ u"bubble_in_dim"_s, 0 },
+		{ u"bubble_out_dim"_s, 0 },
+		{ u"player_rhythm"_s, true },
+		{ u"player_font"_s, QString() },
+		{ u"plugins_safe_mode"_s, false },
+		{ u"ai_chat_key"_s, QString() },
+		{ u"wsproxy_secret"_s, QString() },
+		{ u"feed_hidden"_s, QString() },
+	};
+	const auto source = QJsonObject{
+		{ u"wallpaper_snow"_s, true },
+		{ u"player_font"_s, u"Test font"_s },
+		{ u"plugins_safe_mode"_s, true },
+		{ u"ai_chat_key"_s, u"local"_s },
+		{ u"wsproxy_secret"_s, u"local"_s },
+		{ u"feed_hidden"_s, u"123"_s },
+		{ u"private_extension"_s, u"local"_s },
+	};
+	const auto data = Export(defaults, source);
+	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
+	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
+	const auto result = Read(defaults, data);
+	assert(result.size() == 10);
+	assert(result.value(u"wallpaper_snow"_s).toBool());
+	assert(result.value(u"player_font"_s).toString() == u"Test font");
+	assert(result.value(u"am_enabled"_s) == QJsonValue(false));
+	assert(result.value(u"player_rhythm"_s) == QJsonValue(true));
+	assert(result.value(u"ta_duration"_s).toInt() == 260);
+	for (const auto invalid : {
+			"", "{", "[]", "{}", R"({"alien":42})", R"({"plugins_safe_mode":false})",
+			R"({"ai_chat_key":"local","wsproxy_secret":"local","feed_hidden":"123"})",
+			R"({"wallpaper_snow":true,"ta_duration":3.5})",
+			R"({"wallpaper_snow":"false"})", R"({"am_enabled":1})",
+			R"({"ta_duration":4294967296})", R"({"player_font":[]})" }) {
+		assert(Read(defaults, invalid).isEmpty());
+	}
+	const auto partial = Read(defaults,
+		R"({"wallpaper_snow":false,"unknown":true,"plugins_safe_mode":false})");
+	assert(partial.size() == 1 && partial.value(u"wallpaper_snow"_s) == QJsonValue(false));
+	const auto legacy = Read(defaults,
+		R"({"bubble_dim":25,"bubble_out_dim":10,"md3_menus":true,"md3_no_backing":true})");
+	assert(legacy.value(u"bubble_in_dim"_s).toInt() == 25);
+	assert(legacy.value(u"bubble_out_dim"_s).toInt() == 10);
+	assert(legacy.value(u"md3_menu_backing"_s) == QJsonValue(false));
+	auto dir = QTemporaryDir();
+	assert(dir.isValid());
+	const auto path = dir.filePath(u"settings.json"_s);
+	assert(!Write(dir.path(), data));
+	assert(Write(path, "{}"));
+	assert(Write(path, data));
+	auto file = QFile(path);
+	assert(file.open(QIODevice::ReadOnly));
+	assert(file.readAll() == data);
+	std::puts("Settings backup, validation, migration and save checks passed.");
+}

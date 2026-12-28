@@ -1,4 +1,5 @@
 #include "extera/extera_config.h"
+#include "extera/extera_settings_backup.h"
 
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_ui_settings.h"
@@ -229,25 +230,6 @@ constexpr auto kSaveDelay = crl::time(1000);
 	return result;
 }
 
-void MigrateAppearance(QJsonObject &values) {
-	values.remove(u"player_background_fps"_q);
-	if (values.contains(u"bubble_dim"_q)) {
-		const auto dim = values.take(u"bubble_dim"_q);
-		for (const auto &key : { u"bubble_in_dim"_q, u"bubble_out_dim"_q }) {
-			if (!values.contains(key)) {
-				values.insert(key, dim);
-			}
-		}
-	}
-	// The old button setting also removed the menu shell. Keep existing
-	// bare menus bare once, then let the two switches work independently.
-	if (!values.contains(u"md3_menu_backing"_q)
-			&& values.value(u"md3_menus"_q).toBool()
-			&& values.value(u"md3_no_backing"_q).toBool()) {
-		values.insert(u"md3_menu_backing"_q, false);
-	}
-}
-
 void QueueAppearanceUpdate() {
 	// Settings imports and sliders can change several keys in one event.
 	// Let Qt coalesce them into the next paint instead of arming a 16 ms timer.
@@ -353,7 +335,7 @@ void Config::load() {
 	const auto document = QJsonDocument::fromJson(file.readAll());
 	if (document.isObject()) {
 		_values = document.object();
-		MigrateAppearance(_values);
+		SettingsBackup::MigrateAppearance(_values);
 	}
 }
 
@@ -477,44 +459,17 @@ rpl::producer<QString> Config::changes() const {
 
 QByteArray Config::exportJson() const {
 	const_cast<Config*>(this)->load();
-	auto portable = _values;
-	// Carry defaults too so an automatic colour or currency and disabled
-	// highlights replace any custom settings on the receiving device.
-	const auto &defaults = Defaults();
-	for (auto i = defaults.constBegin(); i != defaults.constEnd(); ++i) {
-		const auto key = i.key();
-		if (key.startsWith(u"monet_"_q) || key.startsWith(u"bubble_"_q)
-				|| key.startsWith(u"wallpaper_"_q) || key.startsWith(u"md3_menu"_q)
-				|| key.startsWith(u"chat_highlight_"_q)
-				|| key.startsWith(u"inline"_q)
-				|| key == u"player_line_progress"_q
-				|| key == u"player_lyrics_soft_glow"_q
-				|| key == u"player_lyrics_glow_strength"_q) {
-			portable.insert(key, value(key));
-		}
-	}
-	// A settings transfer must not start plugins paused by the crash guard.
-	portable.remove(u"plugins_safe_mode"_q);
-	portable.remove(u"ai_chat_key"_q);
-	portable.remove(u"wsproxy_secret"_q);
-	portable.remove(u"wsproxy_registered_port"_q);
-	return QJsonDocument(portable).toJson(QJsonDocument::Indented);
+	return SettingsBackup::Export(Defaults(), _values);
 }
 
 bool Config::importJson(const QByteArray &data) {
-	const auto document = QJsonDocument::fromJson(data);
-	if (!document.isObject()) {
+	// Validate the whole file before emitting any live settings changes.
+	const auto imported = SettingsBackup::Read(Defaults(), data);
+	if (imported.isEmpty()) {
 		return false;
 	}
-	load();
-	auto imported = document.object();
-	MigrateAppearance(imported);
-	for (auto i = imported.begin(); i != imported.end(); ++i) {
-		if (Defaults().contains(i.key()) && i.key() != u"plugins_safe_mode"_q
-				&& i.key() != u"wsproxy_secret"_q
-				&& i.key() != u"wsproxy_registered_port"_q && i.key() != u"ai_chat_key"_q) {
-			set(i.key(), i.value());
-		}
+	for (auto i = imported.constBegin(); i != imported.constEnd(); ++i) {
+		set(i.key(), i.value());
 	}
 	return true;
 }

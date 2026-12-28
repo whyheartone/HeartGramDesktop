@@ -971,7 +971,8 @@ class _PluginFinder(importlib.abc.MetaPathFinder):
             return importlib.machinery.ModuleSpec(
                 fullname, _ExistingModule(module))
         candidate = os.path.join(plugins, fullname + ".plugin")
-        if not plugins or not os.path.isfile(candidate):
+        if (not plugins or not os.path.isfile(candidate)
+                or not extera_host.allow_source_import(fullname, candidate)):
             return None
         loader = importlib.machinery.SourceFileLoader(fullname, candidate)
         return importlib.util.spec_from_file_location(

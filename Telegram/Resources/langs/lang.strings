@@ -9752,6 +9752,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_extera_title" = "exDesktop Settings";
 "lng_extera_categories" = "Categories";
+"lng_extera_sources" = "Projects and credits";
 "lng_extera_links" = "Links";
 "lng_extera_general" = "General";
 "lng_extera_appearance" = "Appearance";
@@ -9888,10 +9889,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_extera_export" = "Export Settings";
 "lng_extera_import" = "Import Settings";
 "lng_extera_reset" = "Reset Settings";
-"lng_extera_reset_sure" = "All exDesktop settings will be restored to their default values.";
+"lng_extera_reset_sure" = "Reset extra HeartGram settings, including the AI key and proxy settings? Telegram settings will be kept.";
 "lng_extera_exported" = "Settings exported.";
 "lng_extera_imported" = "Settings imported.";
-"lng_extera_import_failed" = "The file does not contain exDesktop settings.";
+"lng_extera_import_failed" = "Could not import settings. Check the HeartGram file format.";
 "lng_extera_ai_chat" = "AI Chat";
 "lng_extera_ai_model" = "AI Chat Model";
 "lng_extera_ai_model_flash" = "Gemini 2.5 Flash";

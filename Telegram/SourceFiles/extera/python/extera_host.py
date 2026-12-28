@@ -152,16 +152,16 @@ def _clear_plugin(plugin_id):
 # Loading
 
 class Record:
-    def __init__(self, path, meta):
+    def __init__(self, path, meta, enabled=True):
         self.path = path
         self.meta = meta
         self.id = meta["id"]
+        self.enabled = enabled
         self.module = None
         self.instance = None
         self.error = None
 
     def info(self):
-        enabled = is_enabled(self.id)
         return {
             "id": self.id,
             "name": self.meta.get("name", self.id),
@@ -169,7 +169,7 @@ class Record:
             "author": self.meta.get("author", ""),
             "version": self.meta.get("version", ""),
             "icon": self.meta.get("icon", ""),
-            "enabled": enabled,
+            "enabled": self.enabled,
             "loaded": self.instance is not None,
             "error": self.error,
             "has_settings": self._has_settings(),
@@ -195,7 +195,8 @@ def _state_path():
 def _load_state():
     try:
         with open(_state_path(), encoding="utf-8") as f:
-            return json.load(f)
+            state = json.load(f)
+            return state if isinstance(state, dict) else {}
     except Exception:
         return {}
 
@@ -210,13 +211,15 @@ def _save_state(state):
 
 
 def is_enabled(plugin_id):
-    return bool(_load_state().get(plugin_id, True))
+    record = _records.get(plugin_id)
+    return record.enabled if record else bool(_load_state().get(plugin_id, True))
 
 
 def _set_enabled_state(plugin_id, enabled):
     state = _load_state()
     state[plugin_id] = bool(enabled)
     _save_state(state)
+    _records[plugin_id].enabled = bool(enabled)
 
 
 def _instantiate(record):
@@ -245,10 +248,20 @@ def _instantiate(record):
     record.instance = instance
 
 
+def allow_source_import(name, path):
+    # A standalone library can also have the .plugin suffix. Do not retry
+    # a disabled plugin as such a library, even under a different filename.
+    if _safe_mode or (name in _records and not _records[name].enabled):
+        return False
+    candidate = os.path.normcase(path)
+    return not any(not r.enabled and os.path.normcase(r.path) == candidate
+                   for r in _records.values())
+
+
 def module_for(plugin_id):
     """The loaded module of another plugin (import zwylib), created on demand."""
     record = _records.get(plugin_id)
-    if _safe_mode or record is None:
+    if _safe_mode or record is None or not record.enabled:
         return None
     if record.module is None:
         try:
@@ -293,6 +306,8 @@ def _deactivate(record):
 
 
 def load_all():
+    # Resolve imports by metadata even if a dependency sorts after its consumer.
+    state = _load_state()
     for name in sorted(os.listdir(PLUGINS_DIR)) if os.path.isdir(PLUGINS_DIR) else []:
         if not name.endswith(".plugin"):
             continue
@@ -302,10 +317,12 @@ def load_all():
         except Exception as e:
             log(f"bad plugin file {name}: {e}")
             continue
-        record = Record(path, meta)
+        record = Record(path, meta, bool(state.get(meta["id"], True)))
         _records[record.id] = record
-        if is_enabled(record.id) and not _safe_mode:
-            _activate(record)
+    if not _safe_mode:
+        for record in list(_records.values()):
+            if record.enabled:
+                _activate(record)
 
 
 # Dispatch
@@ -461,7 +478,7 @@ def _set_safe_mode(args):
         for record in list(_records.values()):
             if paused:
                 _deactivate(record)
-            elif is_enabled(record.id):
+            elif record.enabled:
                 _activate(record)
     return True
 

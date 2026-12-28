@@ -28,11 +28,12 @@ namespace AyuMessages {
 void addEditedMessage(not_null<HistoryItem*> item) {
 }
 
-std::vector<AyuMessageBase> getEditedMessages(
-		not_null<HistoryItem*> item,
-		ID minId,
-		ID maxId,
-		int totalLimit) {
+HistoryQuery historyQuery(not_null<PeerData*>, const HistoryItem *, ID) {
+	return {};
+}
+
+std::vector<AyuMessageBase> getHistoryMessages(
+		const HistoryQuery &, ID, ID, int, const QString &) {
 	return {};
 }
 

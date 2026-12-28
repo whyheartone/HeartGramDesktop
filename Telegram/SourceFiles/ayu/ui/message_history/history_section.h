@@ -9,6 +9,7 @@
 #include "window/section_widget.h"
 #include "window/section_memento.h"
 #include "ayu/ui/message_history/history_item.h"
+#include "ayu/data/messages_storage.h"
 #include "mtproto/sender.h"
 // don't reformat includes above
 
@@ -35,8 +36,7 @@ public:
 		QWidget *parent,
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
-		HistoryItem *item,
-		ID topicId);
+		AyuMessages::HistoryQuery source);
 
 	not_null<PeerData*> channel() const;
 	Dialogs::RowDescriptor activeChat() const override;
@@ -78,8 +78,7 @@ private:
 	QPointer<InnerWidget> _inner;
 	object_ptr<FixedBar> _fixedBar;
 	object_ptr<Ui::PlainShadow> _fixedBarShadow;
-	HistoryItem *_item;
-	ID _topicId;
+	const AyuMessages::HistoryQuery _source;
 
 };
 
@@ -89,9 +88,15 @@ public:
 	using Element = HistoryView::Element;
 
 	SectionMemento(not_null<PeerData*> peer, HistoryItem *item, ID topicId)
-		: _peer(peer),
-		  _item(item),
-		  _topicId(topicId) {
+		: SectionMemento(peer, AyuMessages::historyQuery(peer, item, topicId)) {
+	}
+
+	SectionMemento(not_null<PeerData*> peer, AyuMessages::HistoryQuery source)
+		: _peer(peer), _source(source) {
+	}
+
+	bool matches(not_null<PeerData*> peer, const AyuMessages::HistoryQuery &source) const {
+		return _peer == peer && _source == source;
 	}
 
 	object_ptr<Window::SectionWidget> createWidget(
@@ -149,8 +154,7 @@ public:
 
 private:
 	not_null<PeerData*> _peer;
-	HistoryItem *_item;
-	ID _topicId;
+	const AyuMessages::HistoryQuery _source;
 	int _scrollTop = 0;
 	std::vector<OwnedItem> _items;
 	std::set<uint64> _messageIds;

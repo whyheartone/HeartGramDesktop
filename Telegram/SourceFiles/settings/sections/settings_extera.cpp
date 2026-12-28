@@ -8,13 +8,13 @@
 #include "ui/effects/snowflakes.h"
 #include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_theme_colors.h"
+#include "extera/extera_settings_backup.h"
 #include "settings/sections/settings_chat.h"
 #include <QtGui/QPainterPath>
 #include "settings/sections/settings_extera.h"
 
 #include "core/application.h"
 #include "core/file_utilities.h"
-#include "core/version.h"
 #include "ui/style/style_core_font.h"
 #include "core/core_settings.h"
 #include "ui/boxes/choose_language_box.h"
@@ -52,6 +52,7 @@
 #include "ayu/ui/settings/settings_chats.h"
 #include "ayu/ui/settings/settings_general.h"
 #include "ayu/ui/settings/settings_main.h"
+#include "ayu/ui/settings/settings_other.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/boxes/font_selector.h"
 #include "settings/settings_builder.h"
@@ -226,6 +227,7 @@ void AddToggle(
 	const auto &subtitleSt = st::exteraButtonWithSubtitle;
 	const auto toggled = [&]() -> rpl::producer<bool> {
 		if (key.startsWith(u"wallpaper_"_q) || key == u"bubble_other_themes"_q
+				|| key.startsWith(u"wsproxy_"_q)
 				|| key.startsWith(u"inline"_q)) {
 			return Config().boolChanges(key);
 		}
@@ -1205,43 +1207,6 @@ void ShowAppIconBox(not_null<Window::SessionController*> controller) {
 
 void AddAbout(SectionBuilder &builder, rpl::producer<QString> text) {
 	builder.addAbout(std::move(text));
-}
-
-void AddHeader(SectionBuilder &builder) {
-	builder.addControl({
-		.factory = [=](not_null<Ui::VerticalLayout*> container) {
-			auto result = object_ptr<Ui::VerticalLayout>(container);
-			const auto raw = result.data();
-			const auto size = st::exteraHeaderLogoSize;
-			const auto logo = raw->add(
-				object_ptr<Ui::FixedHeightWidget>(raw, size),
-				st::exteraHeaderLogoPadding);
-			logo->paintRequest(
-			) | rpl::on_next([=] {
-				auto p = QPainter(logo);
-				auto hq = PainterHighQualityEnabler(p);
-				const auto left = (logo->width() - size) / 2;
-				p.drawImage(
-					QRect(left, 0, size, size),
-					Window::Logo());
-			}, logo->lifetime());
-			raw->add(
-				object_ptr<Ui::FlatLabel>(
-					raw,
-					rpl::single(AppName.utf16()),
-					st::exteraHeaderTitle),
-				st::exteraHeaderTitlePadding,
-				style::al_top);
-			raw->add(
-				object_ptr<Ui::FlatLabel>(
-					raw,
-					rpl::single(QString::fromLatin1(AppVersionStr)),
-					st::exteraHeaderVersion),
-				st::exteraHeaderVersionPadding,
-				style::al_top);
-			return result;
-		},
-	});
 }
 
 // General
@@ -2842,6 +2807,8 @@ void BuildNavigation(SectionBuilder &builder) {
 
 // Other
 
+[[nodiscard]] Type SourcesId();
+
 void BuildOther(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 
@@ -2868,17 +2835,11 @@ void BuildOther(SectionBuilder &builder) {
 			u"@whyheartone"_q,
 			u"https://t.me/whyheartone"_q,
 			{ &st::exteraIconDeveloper });
-		if (!HeartGram::IsLite()) {
-			AddLink(
-				builder,
-				u"credit_ayugram"_q,
-				rpl::single(Extera::Text(
-					u"Основа: AyuGram Desktop"_q,
-					u"Based on AyuGram Desktop"_q)),
-				u"Radolyn Labs"_q,
-				u"https://t.me/ayugram"_q,
-				{ &st::exteraIconChannel });
-		}
+		builder.addSectionButton({
+			.title = tr::lng_extera_sources(),
+			.targetSection = SourcesId(),
+			.icon = { &st::menuIconChannel },
+		});
 		builder.addButton({
 			.id = u"extera/show_welcome"_q,
 			.title = rpl::single(Extera::Text(
@@ -2939,13 +2900,19 @@ void BuildOther(SectionBuilder &builder) {
 					tr::lng_extera_export(tr::now),
 					u"JSON (*.json)"_q,
 					u"heartgram-settings.json"_q,
-					[=](QString &&path) {
-						auto file = QFile(path);
-						if (file.open(QIODevice::WriteOnly)) {
-							file.write(Config().exportJson());
-							controller->showToast(
-								tr::lng_extera_exported(tr::now));
+					[weak = base::make_weak(controller)](QString &&path) {
+						const auto window = weak.get();
+						if (!window || path.isEmpty()) {
+							return;
 						}
+						const auto saved = Extera::SettingsBackup::Write(
+							path,
+							Config().exportJson());
+						window->showToast(saved
+							? tr::lng_extera_exported(tr::now)
+							: Extera::Text(
+								u"Не удалось сохранить настройки. Проверьте путь и свободное место."_q,
+								u"Could not save settings. Check the destination and free space."_q));
 					});
 			},
 		});
@@ -2958,7 +2925,11 @@ void BuildOther(SectionBuilder &builder) {
 					Core::App().getFileDialogParent(),
 					tr::lng_extera_import(tr::now),
 					u"JSON (*.json)"_q,
-					[=](FileDialog::OpenResult &&result) {
+					[weak = base::make_weak(controller)](FileDialog::OpenResult &&result) {
+						const auto window = weak.get();
+						if (!window || (result.paths.isEmpty() && result.remoteContent.isEmpty())) {
+							return;
+						}
 						auto data = result.remoteContent;
 						if (data.isEmpty() && !result.paths.isEmpty()) {
 							auto file = QFile(result.paths.front());
@@ -2966,7 +2937,7 @@ void BuildOther(SectionBuilder &builder) {
 								data = file.readAll();
 							}
 						}
-						controller->showToast(Config().importJson(data)
+						window->showToast(Config().importJson(data)
 							? tr::lng_extera_imported(tr::now)
 							: tr::lng_extera_import_failed(tr::now));
 					});
@@ -2989,14 +2960,14 @@ void BuildOther(SectionBuilder &builder) {
 			},
 		});
 	});
+	builder.addAbout(rpl::single(Extera::Text(
+		u"Ключ ИИ, секрет прокси и списки чатов для ленты и режима стримера остаются на устройстве."_q,
+		u"The AI key, proxy secret and chat lists for the feed and streamer mode stay on this device."_q)));
 }
 
-// Main
-
-void BuildMain(SectionBuilder &builder) {
-	const auto showOther = builder.showOther();
-
-	AddHeader(builder);
+// Keep the original project links addressable without indexing a second
+// settings hierarchy alongside HeartGram's merged pages.
+void BuildSources(SectionBuilder &builder) {
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_unofficial_title());
 	builder.card([&] {
@@ -3008,48 +2979,19 @@ void BuildMain(SectionBuilder &builder) {
 	});
 	builder.addDivider();
 	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_categories());
-	builder.card([&] {
-		const auto category = [&](
-				Type target,
-				rpl::producer<QString> title,
-				const style::icon *icon) {
-			builder.addSectionButton({
-				.title = std::move(title),
-				.targetSection = target,
-				.icon = { icon },
-			});
-		};
-		category(
-			ExteraGeneralId(),
-			tr::lng_extera_general(),
-			&st::exteraIconGeneral);
-		category(
-			ExteraAppearanceId(),
-			tr::lng_extera_appearance(),
-			&st::exteraIconAppearance);
-		category(
-			ExteraNavigationId(),
-			tr::lng_extera_nav_title(),
-			&st::menuIconReorder);
-		category(
-			ExteraChatsId(),
-			tr::lng_extera_chats(),
-			&st::exteraIconChats);
-		category(
-			ExteraPluginsId(),
-			tr::lng_extera_plugins(),
-			&st::exteraIconPlugins);
-		category(
-			ExteraOtherId(),
-			tr::lng_extera_other(),
-			&st::exteraIconOther);
-	});
-	builder.addDivider();
-
-	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_links());
 	builder.card([&] {
+		if (!HeartGram::IsLite()) {
+			AddLink(
+				builder,
+				u"credit_ayugram"_q,
+				rpl::single(Extera::Text(
+					u"Основа: AyuGram Desktop"_q,
+					u"Based on AyuGram Desktop"_q)),
+				u"Radolyn Labs"_q,
+				u"https://t.me/ayugram"_q,
+				{ &st::exteraIconChannel });
+		}
 		AddLink(
 			builder,
 			u"channel"_q,
@@ -3092,12 +3034,8 @@ public:
 
 };
 
-using ExteraMain = ExteraSection<0>;
-using ExteraGeneral = ExteraSection<1>;
-using ExteraAppearance = ExteraSection<2>;
-using ExteraChats = ExteraSection<3>;
+using HeartGramSources = ExteraSection<0>;
 using ExteraPlugins = ExteraSection<4>;
-using ExteraOther = ExteraSection<5>;
 using ExteraPluginsEngine = ExteraSection<6>;
 using ExteraNavigation = ExteraSection<7>;
 using ExteraAiChat = ExteraSection<8>;
@@ -3109,33 +3047,16 @@ using HeartGramChatMedia = ExteraSection<13>;
 using HeartGramChatList = ExteraSection<14>;
 using HeartGramTranslation = ExteraSection<15>;
 
-const auto kMainMeta = BuildHelper({
-	.id = ExteraMain::Id(),
-	.parentId = MainId(),
-	.title = &tr::lng_extera_title,
-	.icon = &st::exteraIconLogo,
-}, BuildMain);
+Type SourcesId() {
+	return HeartGramSources::Id();
+}
 
-const auto kGeneralMeta = BuildHelper({
-	.id = ExteraGeneral::Id(),
-	.parentId = AyuMainId(),
-	.title = &tr::lng_extera_general,
-	.icon = &st::exteraIconGeneral,
-}, BuildGeneral);
-
-const auto kAppearanceMeta = BuildHelper({
-	.id = ExteraAppearance::Id(),
-	.parentId = AyuMainId(),
-	.title = &tr::lng_extera_appearance,
-	.icon = &st::exteraIconAppearance,
-}, BuildAppearance);
-
-const auto kChatsMeta = BuildHelper({
-	.id = ExteraChats::Id(),
-	.parentId = AyuMainId(),
-	.title = &tr::lng_extera_chats,
-	.icon = &st::exteraIconChats,
-}, BuildChats);
+const auto kSourcesMeta = BuildHelper({
+	.id = SourcesId(),
+	.parentId = AyuOtherId(),
+	.title = &tr::lng_extera_sources,
+	.icon = &st::menuIconChannel,
+}, BuildSources);
 
 const auto kPluginsMeta = BuildHelper({
 	.id = ExteraPlugins::Id(),
@@ -3143,13 +3064,6 @@ const auto kPluginsMeta = BuildHelper({
 	.title = &tr::lng_extera_plugins,
 	.icon = &st::exteraIconPlugins,
 }, BuildPlugins);
-
-const auto kOtherMeta = BuildHelper({
-	.id = ExteraOther::Id(),
-	.parentId = AyuMainId(),
-	.title = &tr::lng_extera_other,
-	.icon = &st::exteraIconOther,
-}, BuildOther);
 
 const auto kPluginsEngineMeta = BuildHelper({
 	.id = ExteraPluginsEngine::Id(),
@@ -3258,12 +3172,8 @@ void AddChatGroups(SectionBuilder &builder) {
 
 [[nodiscard]] const BuildHelper &Meta(int index) {
 	switch (index) {
-	case 0: return kMainMeta;
-	case 1: return kGeneralMeta;
-	case 2: return kAppearanceMeta;
-	case 3: return kChatsMeta;
+	case 0: return kSourcesMeta;
 	case 4: return kPluginsMeta;
-	case 5: return kOtherMeta;
 	case 6: return kPluginsEngineMeta;
 	case 7: return kNavigationMeta;
 	case 8: return kAiChatMeta;
@@ -3280,12 +3190,8 @@ void AddChatGroups(SectionBuilder &builder) {
 
 [[nodiscard]] rpl::producer<QString> Title(int index) {
 	switch (index) {
-	case 0: return tr::lng_extera_title();
-	case 1: return tr::lng_extera_general();
-	case 2: return tr::lng_extera_appearance();
-	case 3: return tr::lng_extera_chats();
+	case 0: return tr::lng_extera_sources();
 	case 4: return tr::lng_extera_plugins();
-	case 5: return tr::lng_extera_other();
 	case 6: return tr::lng_extera_plugins_engine_title();
 	case 7: return tr::lng_extera_nav_title();
 	case 8: return tr::lng_extera_ai_chat();
@@ -3426,20 +3332,22 @@ void BuildExteraOther(Builder::SectionBuilder &builder) {
 	BuildOther(builder);
 }
 
+// Section links (including the old extera/ aliases) open the same pages
+// as the menu and the search index.
 Type ExteraId() {
-	return ExteraMain::Id();
+	return AyuMainId();
 }
 
 Type ExteraGeneralId() {
-	return ExteraGeneral::Id();
+	return AyuGeneralId();
 }
 
 Type ExteraAppearanceId() {
-	return ExteraAppearance::Id();
+	return AyuAppearanceId();
 }
 
 Type ExteraChatsId() {
-	return ExteraChats::Id();
+	return AyuChatsId();
 }
 
 Type ExteraPluginsId() {
@@ -3447,7 +3355,7 @@ Type ExteraPluginsId() {
 }
 
 Type ExteraOtherId() {
-	return ExteraOther::Id();
+	return AyuOtherId();
 }
 
 Type ExteraPluginsEngineId() {

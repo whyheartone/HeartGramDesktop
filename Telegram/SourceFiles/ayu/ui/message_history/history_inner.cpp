@@ -245,13 +245,11 @@ InnerWidget::InnerWidget(
 	QWidget *parent,
 	not_null<Window::SessionController*> controller,
 	not_null<PeerData*> peer,
-	HistoryItem *item,
-	ID topicId)
+	AyuMessages::HistoryQuery source)
 	: RpWidget(parent),
 	  _controller(controller),
 	  _peer(peer),
-	  _item(item),
-	  _topicId(topicId),
+	  _source(source),
 	  _history(peer->owner().history(peer)),
 	  _api(&_peer->session().mtp()),
 	  _pathGradient(
@@ -657,7 +655,8 @@ HistoryView::GramReadLine *InnerWidget::elementGramReadLine() {
 }
 
 void InnerWidget::saveState(not_null<SectionMemento*> memento) {
-	if (!_item) {
+	invalidateLoads();
+	if (!_source.messageId) {
 		memento->setItems({}, {}, false, true);
 		memento->setSearchQuery(base::take(_searchQuery));
 		_items.clear();
@@ -682,7 +681,8 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 }
 
 void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
-	if (!_item) {
+	invalidateLoads();
+	if (!_source.messageId) {
 		_items.clear();
 		_messageIds.clear();
 		_itemsByData.clear();
@@ -711,13 +711,11 @@ void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
 }
 
 void InnerWidget::applySearch(const QString &query) {
-	if (_item) {
+	if (_source.messageId) {
 		return;
 	}
 	if (_searchQuery != query) {
-		++_loadRequestNum;
-		_loadingUp = false;
-		_loadingDown = false;
+		invalidateLoads();
 
 		_searchQuery = query;
 		_upLoaded = false;
@@ -731,6 +729,11 @@ void InnerWidget::applySearch(const QString &query) {
 		updateSize();
 		preloadMore(Direction::Up);
 	}
+}
+
+void InnerWidget::invalidateLoads() {
+	++_loadGeneration;
+	_loadingUp = _loadingDown = false;
 }
 
 void InnerWidget::preloadMore(Direction direction) {
@@ -747,37 +750,22 @@ void InnerWidget::preloadMore(Direction direction) {
 	const auto minId = (direction == Direction::Up) ? 0 : _maxId;
 	const auto perPage = _items.empty() ? kMessagesFirstPage : kMessagesPerPage;
 
-	const auto reqNum = ++_loadRequestNum;
-
-	const auto item = _item;
-	const auto peer = _peer;
-	const auto topicId = _topicId;
+	// Loading in one direction must not invalidate an in-flight page in the other.
+	const auto generation = _loadGeneration;
+	const auto source = _source;
 	const auto searchQuery = _searchQuery;
-
 	const auto weak = base::make_weak(this);
 
 	crl::async([=] {
-		std::vector<AyuMessageBase> messages;
-		if (item) { // viewing edited history
-			messages = AyuMessages::getEditedMessages(item, minId, maxId, perPage);
-		} else { // viewing deleted messages
-			messages = AyuMessages::getDeletedMessages(peer, topicId, minId, maxId, perPage, searchQuery);
-		}
-
-		crl::on_main([=, messages = std::move(messages)]() mutable
-		{
-			if (!weak) {
+		auto messages = AyuMessages::getHistoryMessages(
+			source, minId, maxId, perPage, searchQuery);
+		crl::on_main([=, messages = std::move(messages)] {
+			const auto self = weak.get();
+			if (!self || generation != self->_loadGeneration) {
 				return;
 			}
-
-			if (reqNum != _loadRequestNum) {
-				return;
-			}
-
-			auto &loadingFlagRef = (direction == Direction::Up) ? _loadingUp : _loadingDown;
-			loadingFlagRef = false;
-
-			addMessages(direction, messages);
+			(direction == Direction::Up ? self->_loadingUp : self->_loadingDown) = false;
+			self->addMessages(direction, messages);
 		});
 	});
 }
@@ -800,7 +788,7 @@ void InnerWidget::addMessages(Direction direction, const std::vector<AyuMessageB
 	addToItems.reserve(oldItemsCount + messages.size() * 2);
 
 	for (const auto &message : messages) {
-		const auto id = _item
+		const auto id = _source.messageId
 							? message.fakeId // viewing edited history
 							: message.messageId; // viewing deleted messages
 		if (_messageIds.find(id) != _messageIds.end()) {

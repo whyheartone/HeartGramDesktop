@@ -171,15 +171,14 @@ void MessageView::prepare(
 		Data::SavedMessages *monoforum,
 		Fn<void()> customEmojiRepaint,
 		ToPreviewOptions options) {
-	_miniSender = nullptr;
-	if (Extera::Bool(u"sender_mini_avatars"_q)) {
-		const auto peer = item->history()->peer;
-		if (peer->isChat() || peer->isMegagroup()) {
-			if (const auto from = item->from(); from && from != peer) {
-				_miniSender = from;
-			}
-		}
-	}
+	// Cache the sender independently of the preference. The same preview
+	// can survive a settings change without being prepared again.
+	const auto peer = item->history()->peer;
+	_miniSender = (!options.hideSender
+		&& (peer->isChat() || peer->isMegagroup())
+		&& item->from() != peer)
+		? item->from().get()
+		: nullptr;
 	if (!forum && !monoforum) {
 		_topics = nullptr;
 	} else if (!_topics
@@ -467,8 +466,15 @@ void MessageView::paint(
 	auto rect = geometry;
 	const auto checkJump = withTopic && !context.active;
 	const auto jump1 = checkJump ? _topics->jumpToTopicWidth() : 0;
+	const auto avatarSpace = st::dialogsMiniPreview + st::dialogsMiniPreviewRight;
+	const auto available = rect.width() - (jump1 ? st::forumDialogJumpArrowSkip : 0);
+	const auto miniWidth = (_miniSender
+		&& available > avatarSpace
+		&& Extera::Bool(u"sender_mini_avatars"_q))
+		? avatarSpace
+		: 0;
 	if (jump1) {
-		paintJumpToLast(p, rect, context, jump1);
+		paintJumpToLast(p, rect, context, jump1, miniWidth);
 	} else if (_topics) {
 		_topics->clearTopicJumpGeometry();
 	}
@@ -485,7 +491,7 @@ void MessageView::paint(
 	}
 	const auto pausedSpoiler = context.paused
 		|| On(PowerSaving::kChatSpoiler);
-	if (_miniSender) {
+	if (miniWidth) {
 		const auto size = st::dialogsMiniPreview;
 		_miniSender->paintUserpic(
 			p,
@@ -493,8 +499,7 @@ void MessageView::paint(
 			rect.x(),
 			rect.y() + (st::dialogsTextFont->height - size) / 2,
 			size);
-		const auto shift = size + st::dialogsMiniPreviewRight;
-		rect.setLeft(rect.x() + shift);
+		rect.setLeft(rect.x() + miniWidth);
 	}
 	if (!_senderCache.isEmpty()) {
 		_senderCache.draw(p, {
@@ -597,12 +602,13 @@ void MessageView::paintJumpToLast(
 		QPainter &p,
 		const QRect &rect,
 		const PaintContext &context,
-		int width1) const {
+		int width1,
+		int miniWidth) const {
 	if (!context.topicJumpCache) {
 		_topics->clearTopicJumpGeometry();
 		return;
 	}
-	const auto width2 = countWidth() + st::forumDialogJumpArrowSkip;
+	const auto width2 = miniWidth + countWidth() + st::forumDialogJumpArrowSkip;
 	const auto geometry = FillJumpToLastBg(p, {
 		.st = context.st,
 		.corners = (context.selected

@@ -402,6 +402,7 @@ InnerWidget::InnerWidget(
 	) | rpl::filter([](const QString &key) {
 		return key.startsWith(u"chat_highlight_"_q)
 			|| key == u"md3_chat_list"_q
+			|| key == u"sender_mini_avatars"_q
 			|| key.startsWith(u"md3_tile_"_q);
 	}) | rpl::on_next([=](const QString &key) {
 		const auto highlight = key.startsWith(u"chat_highlight_"_q);

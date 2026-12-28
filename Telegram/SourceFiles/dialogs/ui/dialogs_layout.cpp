@@ -634,11 +634,12 @@ public:
 		}
 		_shift = style::ConvertScale(kTileContentShift);
 		const auto geometry = QRect(0, 0, outer.width, height);
+		const auto tileColor = TileColor(outer);
 		const auto bg = outer.active
 			? ActiveRowBackground()->c
 			: outer.selected
 			? st::dialogsBgOver->c
-			: TileColor(outer);
+			: tileColor;
 		p.fillRect(geometry, outer.currentBg);
 		_path = TilePath(geometry, outer, style::ConvertScale(kTileSide));
 		{
@@ -648,7 +649,7 @@ public:
 		p.translate(_shift, 0);
 		_path.translate(-_shift, 0);
 		context.width -= 2 * _shift;
-		context.currentBg = QBrush(TileColor(outer));
+		context.currentBg = QBrush(tileColor);
 		context.tilePath = &_path;
 		_applied = true;
 	}

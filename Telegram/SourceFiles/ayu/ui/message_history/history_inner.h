@@ -52,8 +52,7 @@ public:
 		QWidget *parent,
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer,
-		HistoryItem *item,
-		ID topicId);
+		AyuMessages::HistoryQuery source);
 
 	[[nodiscard]] Main::Session &session() const;
 
@@ -223,6 +222,7 @@ private:
 	TextForMimeData getSelectedText() const;
 
 	void updateVisibleTopItem();
+	void invalidateLoads();
 	void preloadMore(Direction direction);
 	void itemsAdded(Direction direction, int addedCount);
 	void updateSize();
@@ -266,8 +266,7 @@ private:
 
 	const not_null<Window::SessionController*> _controller;
 	const not_null<PeerData*> _peer;
-	HistoryItem *_item;
-	ID _topicId;
+	const AyuMessages::HistoryQuery _source;
 	const not_null<History*> _history;
 	MTP::Sender _api;
 
@@ -307,7 +306,7 @@ private:
 	bool _downLoaded = true;
 	bool _loadingUp = false;
 	bool _loadingDown = false;
-	int _loadRequestNum = 0;
+	uint64 _loadGeneration = 0;
 	Ui::Text::String _emptyText;
 	QString _searchQuery;
 
