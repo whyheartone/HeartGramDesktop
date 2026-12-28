@@ -1106,6 +1106,7 @@ private:
 	Tgw::ScrollFlight _scrollToFlight;
 	Extera::AnimatedMessages::Controller _entrance;
 	Ui::Animations::Basic _entranceAnimation;
+	QRect _entranceRect;
 	Ui::Animations::Simple _scrollToAnimation;
 	bool _scrollToBottomAnimation = false;
 	Fn<bool()> _overrideInitialScroll;

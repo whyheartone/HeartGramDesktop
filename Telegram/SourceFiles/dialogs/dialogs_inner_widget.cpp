@@ -400,16 +400,31 @@ InnerWidget::InnerWidget(
 
 	Extera::Config::Instance().changes(
 	) | rpl::filter([](const QString &key) {
-		return key.startsWith(u"chat_highlight_"_q);
-	}) | rpl::on_next([=] {
-		// Native update coalesces rapid slider changes and clips large lists.
-		if (isVisible() && _visibleBottom > _visibleTop) {
+		return key.startsWith(u"chat_highlight_"_q)
+			|| key == u"md3_chat_list"_q
+			|| key.startsWith(u"md3_tile_"_q);
+	}) | rpl::on_next([=](const QString &key) {
+		const auto highlight = key.startsWith(u"chat_highlight_"_q);
+		if (!highlight) {
+			_rowsScrollCache.clear();
+			_cachedRows.clear();
+		}
+		if (!isVisible()) {
+			return;
+		}
+		const auto active = _controller->activeChatEntryCurrent();
+		if (highlight && _state == WidgetState::Default && active.key.history()
+				&& !communityModeShown() && _shownList->getRow(active.key)) {
+			updateDialogRow(active);
+		} else if (_visibleBottom > _visibleTop) {
 			update(0, _visibleTop, width(), _visibleBottom - _visibleTop);
 		}
 	}, lifetime());
 
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
+		_rowsScrollCache.clear();
+		_cachedRows.clear();
 		_topicJumpCache = nullptr;
 		_chatsFilterTags.clear();
 		_rightButtons.clear();
@@ -1275,6 +1290,9 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		// We translate painter down, but it'll be cropped below rect.
 		p.fillRect(rect(), context.currentBg);
 	});
+	const auto tiles = Extera::Bool(u"md3_chat_list"_q)
+		&& (_state == WidgetState::Default)
+		&& !communityModeShown();
 	const auto paintRow = [&](
 			not_null<Row*> row,
 			bool selected,
@@ -1314,9 +1332,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		}
 
 		context.st = (forum || monoforum) ? &st::forumDialogRow : _st.get();
-		context.tiles = Extera::Bool(u"md3_chat_list"_q)
-			&& (_state == WidgetState::Default)
-			&& !communityModeShown();
+		context.tiles = tiles;
 		if (context.tiles) {
 			const auto &all = _shownList->all();
 			const auto pinned = row->entry()->isPinnedDialog(_filterId);
@@ -1339,6 +1355,15 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			: _chatPreviewRow.key
 			? (row->key() == _chatPreviewRow.key)
 			: selected;
+		// Tile content has a horizontal inset. Leave animated overlays on
+		// their normal paint path, where the inset and clip are applied.
+		const auto staticTile = [&] {
+			if (videoUserpic || !row->entry()->chatListPeerBadge().emojiStatusRect().isEmpty()) {
+				return false;
+			}
+			const auto thread = row->thread();
+			return !thread || !thread->lastItemDialogsView().hasAnimatedContent();
+		};
 		const auto cacheAllowed = _rowsScrollCache.scrolling()
 			&& (!videoUserpic || !context.narrow)
 			&& !active
@@ -1347,8 +1372,16 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			&& !context.rightButton
 			&& !expanding
 			&& !childListShown.shown
-			&& !context.tiles
-			&& (fullWidth > 0);
+			&& (fullWidth > 0)
+			&& (!tiles || staticTile());
+		if (cacheAllowed && tiles) {
+			const auto i = _cachedRows.find(cacheKey);
+			if (i != end(_cachedRows)
+					&& (i->second.tileFirst != context.tileFirst
+						|| i->second.tileLast != context.tileLast)) {
+				invalidateCachedRow(cacheKey);
+			}
+		}
 		if (cacheAllowed && _rowsScrollCache.hasFresh(cacheKey, cacheSize)) {
 			context.topicsExpanded = 0.;
 			context.active = false;
@@ -1458,6 +1491,8 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 					auto q = QPainter(&image);
 					Ui::RowPainter::Paint(q, row, nullptr, context);
 					auto cached = CachedRow();
+					cached.tileFirst = context.tileFirst;
+					cached.tileLast = context.tileLast;
 					cached.badge = badge.emojiStatusRect();
 					cached.preview = (view && view->hasAnimatedContent())
 						? view->lastPaintGeometry()
@@ -1467,12 +1502,17 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 						? history->peer->userpicUniqueKey(
 							row->userpicView())
 						: std::pair<uint64, uint64>();
-					if (!cached.badge.isEmpty()) {
+					if (!tiles && !cached.badge.isEmpty()) {
 						q.fillRect(cached.badge, st::dialogsBg);
 					}
 					_cachedRows[cacheKey] = std::move(cached);
 				});
-			paintCachedRowOverlays(p, row, cacheKey, context);
+			if (tiles && !staticTile()) {
+				// Animated content may only become known on its first paint.
+				invalidateCachedRow(cacheKey);
+			} else {
+				paintCachedRowOverlays(p, row, cacheKey, context);
+			}
 		} else {
 			Ui::RowPainter::Paint(p, row, videoUserpic, context);
 		}

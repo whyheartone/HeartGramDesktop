@@ -462,8 +462,8 @@ HistoryInner::HistoryInner(
 		// lives until the animations end, not until one paint misses them.
 		if (!_entrance.running()) {
 			_extraSnapshots.clear();
+			update(_extraAnimatedRect);
 			_extraAnimatedRect = QRect();
-			update();
 			return false;
 		}
 		update(_extraAnimatedRect);

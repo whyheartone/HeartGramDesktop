@@ -186,7 +186,6 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"player_rhythm_light"_q, 100 },
 		{ u"player_live_gradient"_q, false },
 		{ u"player_gpu"_q, true },
-		{ u"player_background_fps"_q, 0 },
 		{ u"player_font"_q, QString() },
 		{ u"separate_volumes"_q, true },
 		{ u"voice_volume"_q, 90 },
@@ -230,6 +229,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 }
 
 void MigrateAppearance(QJsonObject &values) {
+	values.remove(u"player_background_fps"_q);
 	if (values.contains(u"bubble_dim"_q)) {
 		const auto dim = values.take(u"bubble_dim"_q);
 		for (const auto &key : { u"bubble_in_dim"_q, u"bubble_out_dim"_q }) {
@@ -247,18 +247,26 @@ void MigrateAppearance(QJsonObject &values) {
 	}
 }
 
-void RepaintAll() {
-	for (const auto top : QApplication::topLevelWidgets()) {
-		if (!top->isVisible()) {
-			continue;
-		}
-		top->update();
-		for (const auto child : top->findChildren<QWidget*>()) {
-			if (child->isVisible()) {
-				child->update();
+void QueueAppearanceUpdate() {
+	// Settings imports and sliders can change several keys in one event.
+	// Let Qt coalesce them into the next paint instead of arming a 16 ms timer.
+	static auto pending = false;
+	if (pending || !qApp) {
+		return;
+	}
+	pending = true;
+	QMetaObject::invokeMethod(qApp, [] {
+		pending = false;
+		for (const auto widget : QApplication::allWidgets()) {
+			// A parent's repaint already covers its translucent children.
+			if (widget->isVisible() && (widget->isWindow()
+					|| widget->testAttribute(Qt::WA_OpaquePaintEvent)
+					|| widget->autoFillBackground()
+					|| widget->testAttribute(Qt::WA_StyledBackground))) {
+				widget->update();
 			}
 		}
-	}
+	}, Qt::QueuedConnection);
 }
 
 } // namespace
@@ -269,8 +277,7 @@ Config &Config::Instance() {
 }
 
 Config::Config()
-: _saveTimer([=] { saveNow(); })
-, _appearanceTimer([] { RepaintAll(); }) {
+: _saveTimer([=] { saveNow(); }) {
 }
 
 void Config::setWorkingDir(const QString &path) {
@@ -390,19 +397,17 @@ void Config::set(const QString &key, QJsonValue value) {
 			|| key.startsWith(u"md3_menu_"_q) || key == u"weak_device_mode"_q
 			|| key == u"am_reduce_motion"_q) {
 		refreshAppearance();
-		if (!_appearanceTimer.isActive()) {
-			_appearanceTimer.callOnce(16);
-		}
+		QueueAppearanceUpdate();
 	} else if (key.startsWith(u"inline"_q)) {
 		_inlineHighlights = boolValue(u"inline_highlights"_q);
 		++_inlineRevision;
-		_appearanceTimer.callOnce(16);
+		QueueAppearanceUpdate();
 	} else if (key.startsWith(u"chat_highlight_"_q)) {
 		// Chat lists repaint their visible region from the change stream.
 		// Don't invalidate the whole window and its chat background.
 		refreshChatHighlight();
-	} else if (key.startsWith(u"md3_"_q)) {
-		RepaintAll();
+	} else if (key.startsWith(u"md3_"_q) && !key.startsWith(u"md3_tile_"_q)) {
+		QueueAppearanceUpdate();
 	}
 	_changes.fire_copy(key);
 }

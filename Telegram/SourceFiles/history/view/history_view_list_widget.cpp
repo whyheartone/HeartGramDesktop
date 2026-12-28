@@ -632,8 +632,12 @@ ListWidget::ListWidget(
 		[=] { return window()->isActiveWindow(); }) {
 	setAttribute(Qt::WA_AcceptTouchEvents);
 	_entranceAnimation.init([=](crl::time) {
-		update();
-		return _entrance.running();
+		const auto running = _entrance.running();
+		update(_entranceRect);
+		if (!running) {
+			_entranceRect = QRect();
+		}
+		return running;
 	});
 	session->data().itemIdChanged() | rpl::on_next([=](Data::Session::IdChange change) {
 		_entrance.rekey(FullMsgId(change.newId.peer, change.oldId), change.newId);
@@ -3758,6 +3762,11 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 				const auto split = frames.date ? band : 0;
 				draw(frames.message, split, height - split);
 				draw(frames.date, 0, split);
+				// Include both the normal row and its travel while revealing.
+				// Preserve earlier bounds across partial paints until the last tick.
+				const auto margin = frames.direct ? height : std::max(height, width());
+				_entranceRect = _entranceRect.united(
+					QRect(0, top - margin, width(), height + 2 * margin));
 				if (!_entranceAnimation.animating()) {
 					_entranceAnimation.start();
 				}

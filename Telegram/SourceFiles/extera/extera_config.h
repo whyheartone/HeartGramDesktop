@@ -78,7 +78,6 @@ private:
 	QJsonObject _values;
 	rpl::event_stream<QString> _changes;
 	base::Timer _saveTimer;
-	base::Timer _appearanceTimer;
 	BubbleAppearance _incoming;
 	BubbleAppearance _outgoing;
 	ChatHighlightAppearance _chatHighlight;

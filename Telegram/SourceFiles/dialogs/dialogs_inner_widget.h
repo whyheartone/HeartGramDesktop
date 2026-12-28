@@ -346,6 +346,8 @@ private:
 		QRect badge;
 		QImage band;
 		std::pair<uint64, uint64> userpic;
+		bool tileFirst = false;
+		bool tileLast = false;
 		bool bandDirty = true;
 		bool video = false;
 	};

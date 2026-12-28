@@ -39,7 +39,6 @@
 #include "ui/effects/animation_value.h"
 #include "ui/rp_widget.h"
 #include "ui/text/format_values.h"
-#include "ui/ui_frame_requester.h"
 #include "ui/ui_utility.h"
 #ifdef Q_OS_WIN
 #include "ui/platform/win/ui_window_title_win.h"
@@ -56,10 +55,10 @@
 
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
+#include <QtGui/QCursor>
 #include <QtGui/QOpenGLFunctions>
 #include <QtGui/QPaintEvent>
 #include <QtGui/QScreen>
-#include <QtGui/QWindow>
 #include <QtGui/QVector4D>
 #include <QOpenGLBuffer>
 #include <QOpenGLShaderProgram>
@@ -711,9 +710,12 @@ void SpeedPanel::mouseMoveEvent(QMouseEvent *e) {
 		return;
 	}
 	const auto part = hitTest(QPointF(e->pos())).part;
-	setCursor((part == Part::Slider || part == Part::Chip || part == Part::Row)
+	const auto shape = (part == Part::Slider || part == Part::Chip || part == Part::Row)
 		? style::cur_pointer
-		: style::cur_default);
+		: style::cur_default;
+	if (cursor().shape() != shape) {
+		setCursor(shape);
+	}
 }
 
 void SpeedPanel::mouseReleaseEvent(QMouseEvent *e) {
@@ -1233,7 +1235,7 @@ private:
 	void setCover(const PlayerCover &cover);
 	void updateCoverColors();
 	void refreshQueue();
-	[[nodiscard]] float64 transitionOpacity() const;
+	void setTransitionOpacity(float64 value);
 	void paintContent(QPainter &p, const QRegion &region);
 	void createTitleTint();
 #ifdef Q_OS_WIN
@@ -1245,7 +1247,6 @@ private:
 	void updateLyricIndex(bool animated);
 	void updateControlTargets();
 	void ensureFrames();
-	bool requestDisplayFrame();
 	bool frame(crl::time now);
 	void pressed(Id id, QPoint point);
 	void released(Id id, QPoint point, bool inside);
@@ -1272,6 +1273,8 @@ private:
 	[[nodiscard]] QRectF seekRect() const;
 	[[nodiscard]] QRect progressRect() const;
 	[[nodiscard]] QRectF coverRect() const;
+	[[nodiscard]] QRect coverBounds() const;
+	void updateControl(Id id);
 	[[nodiscard]] float64 seekProgressAt(float64 x) const;
 	[[nodiscard]] int queueRowAt(QPoint point) const;
 	[[nodiscard]] QRectF queueThumb() const;
@@ -1321,6 +1324,7 @@ private:
 	PlayerPalette _to;
 	Ui::Animations::Simple _colorAnimation;
 	Ui::Animations::Simple _showAnimation;
+	float64 _transitionOpacity = 0.;
 	base::unique_qptr<Ui::RpWidget> _titleTint;
 #ifdef Q_OS_WIN
 	QPointer<PlayerCaptionStyle> _captionStyle;
@@ -1330,17 +1334,6 @@ private:
 	Ui::Animations::Basic _frames;
 	bool _shown = false;
 	bool _closing = false;
-	bool _displayPending = false;
-	Ui::FrameRequester _display = Ui::FrameRequester([=] {
-		if (!_displayPending) {
-			return;
-		}
-		const auto again = frame(crl::now());
-		_displayPending = false;
-		if (again && !requestDisplayFrame()) {
-			_frames.start();
-		}
-	});
 	crl::time _lastFrame = 0;
 
 	std::array<Spring, kIds> _press;
@@ -1390,7 +1383,9 @@ private:
 	int _coverScaledSize = 0;
 	crl::time _positionAt = 0;
 	crl::time _rhythmLast = 0;
-	float64 _nextMotion = 0.;
+	float64 _rasterCost = 0.;
+	int _rasterSkip = 0;
+	int _rasterStride = 1;
 	float64 _rhythmAngle = 0.;
 	float64 _presence = 0.;
 	float64 _energy = 0.;
@@ -1493,7 +1488,7 @@ Screen::Screen(
 	if (now - _lastSeekApplied > 250) {
 		applySeek(_rewindProgress);
 	}
-	update();
+	update(progressRect());
 })
 , _holdTimer([=] {
 	if (_down == Id::Previous || _down == Id::Next) {
@@ -1571,10 +1566,6 @@ Screen::Screen(
 		if (key == u"player_line_progress"_q || key == u"player_lyrics_glow_strength"_q) {
 			update(stageRect().toAlignedRect());
 		}
-		if (key == u"player_background_fps"_q) {
-			_nextMotion = 0.;
-			ensureFrames();
-		}
 		if (key == u"player_lyrics"_q && _id.audio() && _lyricsLoader) {
 			loadTrack(_id);
 		}
@@ -1605,7 +1596,7 @@ Screen::Screen(
 	}, lifetime());
 
 	_frames.init([=](crl::time now) {
-		return frame(now) && !requestDisplayFrame();
+		return frame(now);
 	});
 
 	_lyricsLoader = std::make_unique<LyricsLoader>([=](
@@ -1653,7 +1644,10 @@ Screen::Screen(
 		AudioMsgId::Type::Song
 	) | rpl::on_next([=] {
 		refreshQueue();
-		update();
+		update(0, 0, width(), _g.headerBottom);
+		if (_queueAlpha.value > 0.01) {
+			update(stageRect().toAlignedRect());
+		}
 	}, lifetime());
 	rpl::merge(
 		Core::App().settings().playerOrderModeValue() | rpl::to_empty,
@@ -1671,7 +1665,8 @@ Screen::Screen(
 		_selectContainer[int(Id::Repeat)].to(
 			_selectShape[int(Id::Repeat)].target);
 		ensureFrames();
-		update();
+		updateControl(Id::Shuffle);
+		updateControl(Id::Repeat);
 	}, lifetime());
 
 	applyState(instance->getState(AudioMsgId::Type::Song));
@@ -1705,21 +1700,23 @@ Screen::Screen(
 	if (!anim::Disabled()) {
 		_transition = parent->grab();
 	}
-	_showAnimation.start([=] {
-		if (_showAnimation.value(1.) >= 1.) {
-			_transition = QPixmap();
-		}
-		update();
-		if (_titleTint) {
-			_titleTint->update();
-		}
-	}, 0., 1., kShowDuration, anim::easeOutCubic);
 	_previousFocus = QApplication::focusWidget();
+	// Creating the graphics surface may recreate the native window. Wait
+	// until the surface and caption are both ready before starting the fade.
+	_transitionOpacity = _transition.isNull() ? 1. : 0.;
 	createBackdrop();
 	createTitleTint();
 	show();
 	raise();
 	setFocus();
+	if (!_transition.isNull()) {
+		_showAnimation.start([=](float64 shown) {
+			setTransitionOpacity(shown);
+			if (shown >= 1.) {
+				_transition = QPixmap();
+			}
+		}, 0., 1., kShowDuration, anim::easeOutCubic);
+	}
 }
 
 Screen::~Screen() {
@@ -1729,10 +1726,13 @@ Screen::~Screen() {
 #endif
 }
 
-float64 Screen::transitionOpacity() const {
-	// Use complementary fixed-point opacities for the chat and title tint.
-	const auto value = Clamp01(_showAnimation.value(_closing ? 0. : 1.));
-	return std::round(value * 256.) / 256.;
+void Screen::setTransitionOpacity(float64 value) {
+	// Latch one value for both siblings, including the first and last paint.
+	_transitionOpacity = std::round(Clamp01(value) * 256.) / 256.;
+	if (_titleTint) {
+		_titleTint->update();
+	}
+	update();
 }
 
 void Screen::createTitleTint() {
@@ -1743,6 +1743,7 @@ void Screen::createTitleTint() {
 	_titleTint.reset(Ui::CreateChild<Ui::RpWidget>(title));
 	const auto tint = _titleTint.get();
 	tint->setAttribute(Qt::WA_TransparentForMouseEvents);
+	tint->setGeometry(title->rect());
 	title->sizeValue(
 	) | rpl::on_next([=](QSize size) {
 		tint->setGeometry(QRect(QPoint(), size));
@@ -1750,7 +1751,7 @@ void Screen::createTitleTint() {
 	tint->paintRequest(
 	) | rpl::on_next([=] {
 		auto p = QPainter(tint);
-		p.setOpacity(transitionOpacity());
+		p.setOpacity(_transitionOpacity);
 #ifdef Q_OS_WIN
 		if (!_captionEdge.isNull()) {
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -1761,13 +1762,12 @@ void Screen::createTitleTint() {
 		p.fillRect(tint->rect(), pal().background);
 	}, tint->lifetime());
 	tint->lower();
-	tint->show();
 #ifdef Q_OS_WIN
 	title->shownValue() | rpl::on_next([=](bool shown) {
-		if (shown) {
-			updateCaptionStyle();
+		if (shown && _shown) {
 			updateBackdrop();
-		} else {
+			updateCaptionStyle();
+		} else if (!shown) {
 			restoreCaptionStyle();
 		}
 	}, tint->lifetime());
@@ -1851,9 +1851,9 @@ void Screen::close() {
 		return;
 	}
 	stopRewind();
-	const auto from = transitionOpacity();
+	const auto from = _transitionOpacity;
+	_showAnimation.stop();
 	_closing = true;
-	_displayPending = false;
 	_frames.stop();
 	if (!_shown || anim::Disabled() || from < 0.05) {
 		finishClose();
@@ -1877,15 +1877,13 @@ void Screen::close() {
 		paintBackdropCpu(p);
 		paintContent(p, QRegion(rect()));
 	}
+	_colorAnimation.stop();
 	if (_backdrop) {
 		_backdrop->rpWidget()->hide();
 	}
-	_showAnimation.start([=] {
-		update();
-		if (_titleTint) {
-			_titleTint->update();
-		}
-		if (!_showAnimation.animating()) {
+	_showAnimation.start([=](float64 shown) {
+		setTransitionOpacity(shown);
+		if (shown <= 0.) {
 			finishClose();
 		}
 	}, from, 0., crl::time(230 * from), anim::easeOutCubic);
@@ -1897,9 +1895,6 @@ void Screen::finishClose() {
 	// Without this the focus chain hands the focus to the chats search
 	// field, which then opens the search.
 	const auto previous = _previousFocus;
-	if (_backdrop) {
-		_backdrop->rpWidget()->hide();
-	}
 	hide();
 	if (previous && previous->isVisible()) {
 		previous->setFocus();
@@ -1914,16 +1909,22 @@ void Screen::showEvent(QShowEvent *e) {
 	if (_titleTint && !_closing) {
 		_titleTint->show();
 	}
+	_lastFrame = _rhythmLast = crl::now();
+	updateBackdrop();
 #ifdef Q_OS_WIN
 	updateCaptionStyle();
 #endif
-	_lastFrame = _rhythmLast = crl::now();
-	updateBackdrop();
+	if (_backdrop && !_closing) {
+		_backdrop->rpWidget()->show();
+	}
 	ensureFrames();
 }
 
 void Screen::hideEvent(QHideEvent *e) {
-	_shown = _displayPending = false;
+	_shown = false;
+	if (_backdrop) {
+		_backdrop->rpWidget()->hide();
+	}
 	if (_titleTint) {
 		_titleTint->hide();
 	}
@@ -1970,10 +1971,16 @@ void Screen::createBackdrop(bool forceRaster) {
 	_raster = (backend == Ui::GL::Backend::Raster);
 	const auto widget = _backdrop->rpWidget();
 	widget->setAttribute(Qt::WA_TransparentForMouseEvents);
-	widget->setAttribute(Qt::WA_OpaquePaintEvent, _raster);
+	// Both shaders write alpha 1 everywhere, including the fallback clear.
+	// Keep the chat and its animated stickers out of backdrop repaints.
+	widget->setAttribute(Qt::WA_OpaquePaintEvent);
 	widget->setGeometry(geometry());
 	widget->stackUnder(this);
-	widget->show();
+	// A replacement surface may arrive after the initial show event.
+	if (_shown && !_closing) {
+		widget->show();
+		updateBackdrop();
+	}
 }
 
 void Screen::updateBackdrop(bool baseChanged) {
@@ -2068,7 +2075,7 @@ BackdropState Screen::backdropState(QSize pixelSize) {
 }
 
 void Screen::computeGeometry() {
-	_queueLayer = QPixmap();
+	const auto oldStage = stageRect().toAlignedRect();
 	auto &g = _g;
 	const auto w = width();
 	const auto h = height();
@@ -2134,6 +2141,12 @@ void Screen::computeGeometry() {
 	}
 	g.compactCoverSize = S(50);
 	g.textWidth = g.paneWidth - S(20) * 2 - S(48);
+	const auto stage = stageRect().toAlignedRect();
+	if (oldStage.size() != stage.size()) {
+		_queueLayer = QPixmap();
+	} else if (!_equalizerRect.isEmpty()) {
+		_equalizerRect.translate(stage.topLeft() - oldStage.topLeft());
+	}
 	update();
 }
 
@@ -2189,11 +2202,16 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 	ensureFrames();
 	const auto speedChanged = (_lastSpeed != speed);
 	_lastSpeed = speed;
-	if (wasPlaying != _playing || wasLoading != _loading || speedChanged) {
-		update();
-	} else {
-		// Track, cover and control changes invalidate their own regions.
-		update(progressRect());
+	update(progressRect());
+	if (speedChanged) {
+		updateControl(Id::Speed);
+	}
+	if (wasPlaying != _playing || wasLoading != _loading) {
+		updateControl(Id::Play);
+		update(coverBounds());
+		if (_queueAlpha.value > 0.01) {
+			update(stageRect().toAlignedRect());
+		}
 	}
 }
 
@@ -2260,6 +2278,9 @@ void Screen::setCover(const PlayerCover &cover) {
 }
 
 void Screen::updateCoverColors() {
+	if (_closing) {
+		return;
+	}
 	const auto light = PlayerLightTheme();
 	const auto next = (_hasCover && Extera::Bool(u"player_cover_color"_q))
 		? MakePalette(_coverSeed, light)
@@ -2267,25 +2288,25 @@ void Screen::updateCoverColors() {
 	_from = pal();
 	_colorAnimation.stop();
 	_to = next;
-	const auto repaint = [=] {
+	const auto refresh = [=] {
 		_queueLayer = QPixmap();
 		updateBackdrop();
-		update();
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+		updateCaptionStyle();
+#else
 		if (_titleTint) {
 			_titleTint->update();
 		}
 #endif
+		update();
 	};
-#ifdef Q_OS_WIN
-	_colorAnimation.start([=] {
-		repaint();
-		updateCaptionStyle();
-	}, 0., 1., kColorDuration);
-#else
-	_colorAnimation.start(repaint, 0., 1., kColorDuration);
-#endif
-	repaint();
+	if (!_shown || !_transition.isNull()) {
+		// The opening transition already blends the cover and caption.
+		_from = next;
+	} else {
+		_colorAnimation.start(refresh, 0., 1., kColorDuration);
+	}
+	refresh();
 }
 
 void Screen::refreshQueue() {
@@ -2449,29 +2470,12 @@ void Screen::updateControlTargets() {
 	ensureFrames();
 }
 
-// Follow Qt's per-window presentation requests on fast displays. Do not
-// change the global animation timer, poll the audio thread or spin when hidden.
-bool Screen::requestDisplayFrame() {
-	if (!_shown || _closing || anim::Disabled()) {
-		return false;
-	}
-	const auto handle = window()->windowHandle();
-	if (!handle || !handle->isExposed() || !handle->screen()
-		|| handle->screen()->refreshRate() <= 120.
-		|| Extera::Bool(u"weak_device_mode"_q)) {
-		return false;
-	}
-	_displayPending = true;
-	_display.request(handle);
-	return true;
-}
-
 void Screen::ensureFrames() {
-	if (_shown && !_closing && !_frames.animating() && !_displayPending) {
+	// Use the same refresh ticker as Telegram's other animations, including
+	// the window title, instead of requesting a second stream of Qt updates.
+	if (_shown && !_closing && !_frames.animating()) {
 		_lastFrame = crl::now();
-		if (!requestDisplayFrame()) {
-			_frames.start();
-		}
+		_frames.start();
 	}
 }
 
@@ -2491,18 +2495,15 @@ bool Screen::frame(crl::time now) {
 	const auto step = [&](Spring &spring) {
 		running |= stepOne(spring);
 	};
+	auto buttons = false;
 	for (auto i = 0; i != kIds; ++i) {
-		if (i == int(Id::Previous) || i == int(Id::Play) || i == int(Id::Next)) {
-			transport |= stepOne(_press[i]);
-		} else {
-			step(_press[i]);
+		auto changed = stepOne(_press[i]);
+		changed |= stepOne(_selectShape[i]);
+		changed |= stepOne(_selectContainer[i]);
+		if (changed) {
+			buttons = true;
+			updateControl(Id(i));
 		}
-	}
-	for (auto &spring : _selectShape) {
-		step(spring);
-	}
-	for (auto &spring : _selectContainer) {
-		step(spring);
 	}
 	for (auto &spring : _widths) {
 		transport |= stepOne(spring);
@@ -2511,20 +2512,23 @@ bool Screen::frame(crl::time now) {
 		transport |= stepOne(spring);
 	}
 	step(_mode);
-	if (stepOne(_panelShift) && _g.landscape) {
+	const auto movingPanel = stepOne(_panelShift) && _g.landscape;
+	if (movingPanel) {
 		computeGeometry();
 		updateBackdrop();
 		running = true;
 	}
 	step(_lyricsAlpha);
 	step(_queueAlpha);
-	const auto oldPause = _pause.value;
-	const auto cover = stepOne(_pause);
+	const auto oldCover = (_pause.running || _drag.running)
+		? coverBounds()
+		: QRect();
+	auto cover = stepOne(_pause);
 	const auto oldProgress = progressRect();
 	auto progress = stepOne(_amplitude);
 	progress |= stepOne(_handle);
 	progress |= stepOne(_bubble);
-	step(_drag);
+	cover |= stepOne(_drag);
 	transport |= stepOne(_playIcon);
 	const auto queueMoving = stepOne(_queueScroll);
 	if (queueMoving) {
@@ -2574,32 +2578,38 @@ bool Screen::frame(crl::time now) {
 	const auto spinner = !_hasCover && _coverLoading && !anim::Disabled();
 	const auto loading = _loading && !_playing && !anim::Disabled();
 	const auto rhythm = rhythmActive() || (_presence > 0.003) || liveActive();
-	// Budget full-window updates separately from input, lyrics and progress.
-	// Carry fractional time forward so 60 fps does not become 48 on 144 Hz.
-	// crl::time is in whole milliseconds, including at the refresh limit.
-	if (rhythm && now + 1. >= _nextMotion) {
-		const auto limit = Extera::Int(u"player_background_fps"_q);
-		const auto fps = (limit == 0) ? (_raster ? 30 : 60) : limit;
-		const auto period = (fps > 0) ? 1000. / fps : 0.;
-		_nextMotion = ((_nextMotion + period + 1. <= now)
-			? now
-			: _nextMotion) + period;
-		updateBackdrop(false);
+	// Only the software gradient may skip ticks. Leave room for controls
+	// and input when resolving the previous full-size image was expensive.
+	if (rhythm && !movingPanel && !_colorAnimation.animating()) {
+		if (_raster && _rasterSkip > 0) {
+			--_rasterSkip;
+		} else {
+			updateBackdrop(false);
+			if (_raster) {
+				// Around 40% of one display interval, with hysteresis so
+				// small variations do not alternate the cadence every frame.
+				const auto display = screen();
+				const auto hz = display ? display->refreshRate() : 0.;
+				const auto load = _rasterCost * hz / 1000.;
+				if (load > 0.45 * _rasterStride && _rasterStride < 8) {
+					++_rasterStride;
+				} else if (load < 0.35 * (_rasterStride - 1)) {
+					--_rasterStride;
+				}
+				_rasterSkip = _rasterStride - 1;
+			}
+		}
 	}
-	if (running || spinner || ((transport || cover || progress || scrolling)
-		&& (_drag.value != 0. || _showAnimation.value(1.) < 1.))) {
+	if (running) {
 		update();
 	} else {
 		if (transport) {
-			update(QRectF(0, _g.transportTop - S(2), width(), S(72) + S(4)).toAlignedRect());
+			updateControl(Id::Play);
 		} else if (loading) {
 			update(controlRect(1).toAlignedRect());
 		}
-		if (cover) {
-			auto bounds = coverRect();
-			const auto scale = std::max({ 1., oldPause, _pause.value });
-			const auto margin = (scale - 1.) * bounds.width() / 2. + S(2);
-			update(bounds.adjusted(-margin, -margin, margin, margin).toAlignedRect());
+		if (cover || spinner) {
+			update(oldCover.united(coverBounds()));
 		}
 		if (progress || waving || _seeking || _rewindDirection) {
 			update(oldProgress.united(progressRect()));
@@ -2624,7 +2634,7 @@ bool Screen::frame(crl::time now) {
 			update(_equalizerRect.toAlignedRect());
 		}
 	}
-	return running || scrolling || transport || cover || progress
+	return running || buttons || scrolling || transport || cover || progress
 		|| waving || lines || spinner || loading
 		|| rhythm || _seeking || _rewindDirection;
 }
@@ -2674,6 +2684,46 @@ QRectF Screen::coverRect() const {
 	const auto top = Lerp(_g.coverTop, _g.titleTop, k);
 	const auto size = Lerp(_g.coverSize, _g.compactCoverSize, k);
 	return QRectF(left, top, size, size);
+}
+
+QRect Screen::coverBounds() const {
+	// Include the original position, drag offset and spring overshoot.
+	const auto cover = coverRect();
+	const auto pad = std::max(0., _pause.value - 1.) * cover.width() / 2. + D(2.);
+	return cover.united(cover.translated(_drag.value, 0.))
+		.adjusted(-pad, -pad, pad, pad).toAlignedRect();
+}
+
+void Screen::updateControl(Id id) {
+	switch (id) {
+	case Id::Previous:
+	case Id::Play:
+	case Id::Next:
+		update(_g.paneLeft, _g.transportTop - S(2), _g.paneWidth, S(76));
+		return;
+	case Id::Lyrics:
+	case Id::Queue:
+	case Id::Speed:
+		// The two mode buttons change width together.
+		update(_g.paneLeft, _g.toolbarTop - S(2), _g.paneWidth, S(60));
+		return;
+	case Id::Duration:
+	case Id::Seek:
+		update(progressRect());
+		return;
+	case Id::QueueSort:
+		update(stageRect().toAlignedRect());
+		return;
+	case Id::Collapse:
+	case Id::More:
+	case Id::Profile:
+	case Id::Shuffle:
+	case Id::Repeat:
+		update(rectOf(id).adjusted(-S(2), -S(2), S(2), S(2)).toAlignedRect());
+		return;
+	default:
+		return;
+	}
 }
 
 QRectF Screen::controlRect(int index) const {
@@ -2908,7 +2958,7 @@ void Screen::pressed(Id id, QPoint point) {
 		_downRow = queueRowAt(point);
 	}
 	ensureFrames();
-	update();
+	updateControl(id);
 }
 
 void Screen::mouseMoveEvent(QMouseEvent *e) {
@@ -2919,11 +2969,7 @@ void Screen::mouseMoveEvent(QMouseEvent *e) {
 	const auto point = e->pos();
 	if (_down == Id::Seek && _seeking) {
 		_seekValue = seekProgressAt(point.x());
-		if (_showAnimation.value(1.) < 1.) {
-			update();
-		} else {
-			update(progressRect());
-		}
+		update(progressRect());
 		return;
 	} else if (_down == Id::Cover) {
 		const auto delta = point.x() - _dragStartX;
@@ -2938,8 +2984,9 @@ void Screen::mouseMoveEvent(QMouseEvent *e) {
 					value);
 			};
 			const auto canDrag = _queue.items.size() > 1;
+			const auto old = coverBounds();
 			_drag.jump(canDrag ? delta : rubber(delta));
-			update();
+			update(old.united(coverBounds()));
 		}
 		return;
 	}
@@ -2948,7 +2995,10 @@ void Screen::mouseMoveEvent(QMouseEvent *e) {
 		&& id != Id::Cover
 		&& id != Id::LyricsArea)
 		|| (id == Id::LyricsArea && lyricLineAt(point) >= 0);
-	setCursor(pointer ? style::cur_pointer : style::cur_default);
+	const auto shape = pointer ? style::cur_pointer : style::cur_default;
+	if (cursor().shape() != shape) {
+		setCursor(shape);
+	}
 }
 
 void Screen::mouseReleaseEvent(QMouseEvent *e) {
@@ -3025,7 +3075,7 @@ void Screen::released(Id id, QPoint point, bool inside) {
 		}
 	}
 	ensureFrames();
-	update();
+	updateControl(id);
 }
 
 void Screen::seekToProgress(float64 progress) {
@@ -3046,7 +3096,10 @@ void Screen::applySeek(float64 progress) {
 		updateLyricIndex(false);
 	}
 	_lastSeekApplied = crl::now();
-	update();
+	update(progressRect());
+	if (_modeValue == 1) {
+		update(stageRect().toAlignedRect());
+	}
 }
 
 void Screen::startRewind(int direction) {
@@ -3081,11 +3134,11 @@ void Screen::click(Id id) {
 	case Id::Profile: toggleSaved(); break;
 	case Id::Duration: _showRemaining = !_showRemaining; break;
 	case Id::Previous:
-		_prevIcon->animate([=] { update(); }, 0, _prevIcon->framesCount() - 1);
+		_prevIcon->animate([=] { updateControl(Id::Previous); }, 0, _prevIcon->framesCount() - 1);
 		instance->previous(type);
 		break;
 	case Id::Next:
-		_nextIcon->animate([=] { update(); }, 0, _nextIcon->framesCount() - 1);
+		_nextIcon->animate([=] { updateControl(Id::Next); }, 0, _nextIcon->framesCount() - 1);
 		instance->next(type);
 		break;
 	case Id::Play: instance->playPause(type); break;
@@ -3123,7 +3176,6 @@ void Screen::click(Id id) {
 		break;
 	default: break;
 	}
-	update();
 }
 
 void Screen::longPress(Id id) {
@@ -3288,11 +3340,11 @@ void Screen::keyPressEvent(QKeyEvent *e) {
 		if (key == Qt::Key_Backspace && !_search.isEmpty()) {
 			_search.chop(1);
 			_queueScroll.jump(0.);
-			update();
+			update(stageRect().toAlignedRect());
 			return;
 		} else if (key == Qt::Key_Escape && !_search.isEmpty()) {
 			_search = QString();
-			update();
+			update(stageRect().toAlignedRect());
 			return;
 		}
 		const auto text = e->text();
@@ -3302,7 +3354,7 @@ void Screen::keyPressEvent(QKeyEvent *e) {
 			&& !(key == Qt::Key_Space && _search.isEmpty())) {
 			_search += text;
 			_queueScroll.jump(0.);
-			update();
+			update(stageRect().toAlignedRect());
 			return;
 		}
 	}
@@ -3369,7 +3421,7 @@ void Screen::paintButtonShape(
 void Screen::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
-	const auto shown = transitionOpacity();
+	const auto shown = _transitionOpacity;
 	if (!_closing) {
 		p.save();
 		paintContent(p, e->region());
@@ -3404,19 +3456,19 @@ void Screen::paintContent(QPainter &p, const QRegion &region) {
 			paintQueue(p, c, Clamp01(_queueAlpha.value) * mode, region);
 		}
 	}
-	if (_pause.running || _drag.value != 0. || dirty(coverRect())) {
+	if (region.intersects(coverBounds())) {
 		paintCover(p, c);
 	}
-	if (dirty(QRectF(0, _g.titleTop, width(), S(56)))) {
+	if (dirty(QRectF(_g.paneLeft, _g.titleTop, _g.paneWidth, S(56)))) {
 		paintInfo(p, c);
 	}
 	if (dirty(progressRect())) {
 		paintSeek(p, c);
 	}
-	if (dirty(QRectF(0, _g.transportTop, width(), S(72)))) {
+	if (dirty(QRectF(_g.paneLeft, _g.transportTop, _g.paneWidth, S(72)))) {
 		paintTransport(p, c);
 	}
-	if (dirty(QRectF(0, _g.toolbarTop, width(), S(56)))) {
+	if (dirty(QRectF(_g.paneLeft, _g.toolbarTop, _g.paneWidth, S(56)))) {
 		paintToolbar(p, c);
 	}
 }
@@ -3626,6 +3678,7 @@ void Screen::paintBackdropCpu(QPainter &p) {
 		_backgroundDirty = _baseDirty = true;
 	}
 	if (_backgroundDirty) {
+		const auto started = crl::now();
 		const auto state = backdropState(pixels);
 		constexpr auto k = kGradientStep;
 		const auto grid = QSize(
@@ -3661,6 +3714,8 @@ void Screen::paintBackdropCpu(QPainter &p) {
 			}
 		}
 		_backgroundDirty = false;
+		const auto cost = float64(crl::now() - started);
+		_rasterCost = (_rasterCost > 0.) ? Lerp(_rasterCost, cost, 0.125) : cost;
 	}
 	_background.setDevicePixelRatio(dpr);
 	p.drawImage(0, 0, _background);
@@ -4426,8 +4481,8 @@ void Screen::paintQueue(
 	p.setOpacity(p.opacity() * alpha);
 	p.translate(0, (1. - Clamp01(_queueAlpha.value)) * D(16.));
 
-	// The animated backdrop can expose every row. Cache only the visible
-	// page at rest, leaving the equalizer out of the cached pixels.
+	// The cache is stage-local. Slide the whole page while the panel opens
+	// and keep the live equalizer out of its pixels.
 	const auto dpr = p.device()->devicePixelRatioF();
 	const auto pixels = stage.size() * dpr;
 	if (!_queueLayer.isNull() && (_queueLayer.size() != pixels
@@ -4435,7 +4490,7 @@ void Screen::paintQueue(
 		_queueLayer = QPixmap();
 	}
 	if (_queueLayer.isNull() && _queueGrab < 0. && !_queueScroll.running
-		&& !_panelShift.running && !_mode.running && !_colorAnimation.animating()
+		&& !_colorAnimation.animating()
 		&& !stage.isEmpty()) {
 		_queueLayer = QPixmap(pixels);
 		if (!_queueLayer.isNull()) {
