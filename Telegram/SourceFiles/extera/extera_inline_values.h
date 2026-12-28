@@ -45,6 +45,7 @@ struct Hit {
 	QStringView text,
 	const Options &options,
 	std::span<const Range> excluded = {});
+[[nodiscard]] QString Insertion(QStringView text, QString value);
 [[nodiscard]] std::optional<Hit> Preview(
 	QStringView text,
 	const Options &options);

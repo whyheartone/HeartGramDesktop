@@ -78,8 +78,6 @@ void BuildStickersAndEmoji(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		},
 		.toggledWhenAll = false,
 	});
-
-	ayu.addSectionDivider();
 }
 
 void BuildGroupsAndChannels(SectionBuilder &builder, AyuSectionBuilder &ayu) {
@@ -471,22 +469,31 @@ const auto kMeta = BuildHelper({
 	auto ayu = AyuSectionBuilder(builder);
 	const auto previewState = std::make_shared<PreviewState>();
 
+	BuildExteraChats(builder);
 	builder.addSkip();
-	BuildStickersAndEmoji(builder, ayu);
 	BuildGroupsAndChannels(builder, ayu);
 	BuildMarks(builder, ayu, previewState);
 	BuildWideMessagesMultiplier(builder, ayu, previewState);
-	BuildContextMenuElements(builder, ayu);
-	BuildMessageFieldElements(builder, ayu);
-	BuildMessageFieldPopups(builder, ayu);
-	builder.addSkip();
-	builder.addDivider();
-	builder.addSkip();
-	BuildExteraChats(builder);
 	builder.addSkip();
 });
 
 } // namespace
+
+void BuildAyuStickers(SectionBuilder &builder) {
+	auto ayu = AyuSectionBuilder(builder);
+	BuildStickersAndEmoji(builder, ayu);
+}
+
+void BuildAyuContextMenu(SectionBuilder &builder) {
+	auto ayu = AyuSectionBuilder(builder);
+	BuildContextMenuElements(builder, ayu);
+}
+
+void BuildAyuInput(SectionBuilder &builder) {
+	auto ayu = AyuSectionBuilder(builder);
+	BuildMessageFieldElements(builder, ayu);
+	BuildMessageFieldPopups(builder, ayu);
+}
 
 rpl::producer<QString> AyuChats::title() {
 	return tr::ayu_CategoryChats();

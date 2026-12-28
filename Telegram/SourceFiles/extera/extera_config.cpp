@@ -55,6 +55,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"wallpaper_dim"_q, 0 },
 		{ u"wallpaper_tint"_q, 0 },
 		{ u"wallpaper_blur"_q, false },
+		{ u"wallpaper_snow"_q, false },
 		{ u"chat_highlight_tint"_q, QString() },
 		{ u"chat_highlight_brightness"_q, 0 },
 		{ u"chat_highlight_strength"_q, 60 },
@@ -315,6 +316,7 @@ void Config::refreshAppearance() {
 	_incoming = read(false);
 	_outgoing = read(true);
 	_bubbleOtherThemes = boolValue(u"bubble_other_themes"_q);
+	_wallpaperSnow = boolValue(u"wallpaper_snow"_q);
 	_wallpaperDim = std::clamp(intValue(u"wallpaper_dim"_q), 0, 100);
 	_wallpaperTint = std::clamp(intValue(u"wallpaper_tint"_q), 0, 40);
 	AyuUiSettings::setMenuBacking(boolValue(u"md3_menu_backing"_q));

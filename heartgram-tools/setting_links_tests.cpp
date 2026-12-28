@@ -22,6 +22,13 @@ using namespace Qt::StringLiterals;
 
 void TestRows() {
 	const auto prefix = u"https://t.me/HeartGramSettings/settings?r="_s;
+	for (const auto key : {
+			u"wallpaper_snow", u"typing_animation", u"message_menu",
+			u"sticker_size", u"folder_title_style", u"translate_chats" }) {
+		const auto id = u"extera/"_s + QString::fromUtf16(key);
+		assert(Resolve(Link(id)).contains(id));
+		assert(Resolve(prefix + u"heartgram%2F"_s + QString::fromUtf16(key)).contains(id));
+	}
 	const auto mode = u"extera/monet_mode"_s;
 	const auto seed = u"extera/monet_seed"_s;
 	assert(Link(mode) == prefix + u"monet_mode"_s);

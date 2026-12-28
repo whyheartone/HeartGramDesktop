@@ -22,6 +22,12 @@ void Check(bool ok, QStringView label) {
 }
 
 void TestValues() {
+	Check(Insertion(u"123+32=", u"155"_s) == u"155", u"compact expression");
+	Check(Insertion(u"123 + 32 =", u"155"_s) == u" 155", u"spaced expression");
+	Check(Insertion(u"10 mi\u00a0=", u"16 km"_s) == u" 16 km", u"conversion spacing");
+	Check(Insertion(u"10 USD\t=", u"900"_s) == u" 900", u"tab before equals");
+	Check(Insertion(u"abc\n=", u"42"_s) == u"42", u"new line is not padding");
+	Check(Insertion(u"2 + 3 =", {}).isEmpty(), u"missing result");
 	auto options = Options{
 		.currency = u"RUB"_s,
 		.rubTarget = u"USD"_s,

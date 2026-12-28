@@ -453,6 +453,17 @@ std::vector<Hit> Find(
 	return result;
 }
 
+QString Insertion(QStringView text, QString value) {
+	// Match Android's MathExpression.insertTextFor for both math and conversions.
+	if (text.size() >= 2 && text.endsWith(u'=') && !value.isEmpty()) {
+		const auto before = text[text.size() - 2];
+		if (before == u' ' || before == u'\t' || before == QChar(0x00A0)) {
+			value.prepend(u' ');
+		}
+	}
+	return value;
+}
+
 std::optional<Hit> Preview(QStringView text, const Options &options) {
 	if (!text.endsWith(u'=')) {
 		return std::nullopt;

@@ -49,16 +49,14 @@ void BuildLogo(SectionBuilder &builder) {
 	builder.add([](const WidgetContext &ctx) -> SectionBuilder::WidgetToAdd {
 		auto logo = object_ptr<Ui::RpWidget>(ctx.container);
 		const auto logoRaw = logo.data();
-		logoRaw->resize(
-			QSize(st::settingsCloudPasswordIconSize,
-				st::settingsCloudPasswordIconSize));
-		logoRaw->setNaturalWidth(st::settingsCloudPasswordIconSize);
+		const auto size = style::ConvertScale(56);
+		logoRaw->resize(QSize(size, size));
+		logoRaw->setNaturalWidth(size);
 		logoRaw->paintRequest(
 		) | rpl::on_next([=] {
 			auto p = QPainter(logoRaw);
 			const auto image = AyuAssets::currentAppLogoPad();
 			if (!image.isNull()) {
-				const auto size = st::settingsCloudPasswordIconSize;
 				const auto scaled = image.scaled(
 					size * style::DevicePixelRatio(),
 					size * style::DevicePixelRatio(),
@@ -81,20 +79,6 @@ void BuildVersionInfo(SectionBuilder &builder) {
 					+ QString::fromLatin1(AppVersionStr)
 					+ QString(" (%1)").arg(Extera::kBuild)),
 				st::boxTitle),
-			.align = style::al_top,
-		};
-	});
-
-	builder.addSkip();
-
-	builder.add([](const WidgetContext &ctx) -> SectionBuilder::WidgetToAdd {
-		return {
-			.widget = object_ptr<Ui::FlatLabel>(
-				ctx.container,
-				rpl::single(Extera::Text(
-					u"Неофициальный клиент Telegram с новыми возможностями"_q,
-					u"Unofficial Telegram client with new features"_q)),
-				st::centeredBoxLabel),
 			.align = style::al_top,
 		};
 	});
@@ -167,14 +151,35 @@ void BuildUpdates(SectionBuilder &builder) {
 
 void BuildCategories(SectionBuilder &builder) {
 	builder.addSkip();
+	builder.addDivider();
 	builder.addSkip();
-	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Приложение"_q, u"Application"_q)));
+	builder.addSectionButton({
+		.title = tr::ayu_CategoryGeneral(),
+		.targetSection = AyuGeneral::Id(),
+		.icon = { &st::menuIconShowAll },
+	});
+	builder.addSectionButton({
+		.title = tr::ayu_CategoryChats(),
+		.targetSection = AyuChats::Id(),
+		.icon = { &st::menuIconChatBubble },
+	});
+	builder.addSectionButton({
+		.title = tr::ayu_CategoryAppearance(),
+		.targetSection = AyuAppearance::Id(),
+		.icon = { &st::menuIconPalette },
+	});
+	builder.addSectionButton({
+		.title = tr::lng_extera_nav_title(),
+		.targetSection = ExteraNavigationId(),
+		.icon = { &st::menuIconReorder },
+	});
 	builder.addSkip();
 	builder.addDivider();
 	builder.addSkip();
-
-	builder.addSubsectionTitle(tr::ayu_CategoriesHeader());
-
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Инструменты"_q, u"Tools"_q)));
 	if (!HeartGram::IsLite()) {
 		builder.addSectionButton({
 			.title = rpl::single(Extera::Text(u"Призрак и шпион"_q, u"Ghost & Spy"_q)),
@@ -187,22 +192,7 @@ void BuildCategories(SectionBuilder &builder) {
 			.icon = { &st::menuIconTagFilter },
 		});
 	}
-	builder.addSectionButton({
-		.title = tr::ayu_CategoryGeneral(),
-		.targetSection = AyuGeneral::Id(),
-		.icon = { &st::menuIconShowAll },
-	});
-	builder.addSectionButton({
-		.title = tr::ayu_CategoryAppearance(),
-		.targetSection = AyuAppearance::Id(),
-		.icon = { &st::menuIconPalette },
-	});
-	builder.addSectionButton({
-		.title = tr::ayu_CategoryChats(),
-		.targetSection = AyuChats::Id(),
-		.icon = { &st::menuIconChatBubble },
-	});
-	BuildExteraCategories(builder);
+	AddExteraPlugins(builder);
 	builder.addSectionButton({
 		.title = tr::ayu_CategoryOther(),
 		.targetSection = AyuOther::Id(),
@@ -260,8 +250,8 @@ const auto kMeta = BuildHelper({
 	BuildLogo(builder);
 	builder.addSkip();
 	BuildVersionInfo(builder);
-	BuildUpdates(builder);
 	BuildCategories(builder);
+	BuildUpdates(builder);
 	BuildLinks(builder);
 });
 

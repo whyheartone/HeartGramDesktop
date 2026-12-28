@@ -9756,6 +9756,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_extera_general" = "General";
 "lng_extera_appearance" = "Appearance";
 "lng_extera_chats" = "Chats";
+"lng_extera_group_input" = "Input and highlights";
+"lng_extera_group_motion" = "Animations";
+"lng_extera_group_menu" = "Menu and gestures";
+"lng_extera_group_media" = "Media and stickers";
+"lng_extera_group_list" = "Chat list and folders";
 "lng_extera_plugins" = "Plugins";
 "lng_extera_other" = "Other";
 "lng_extera_channel" = "Channel";

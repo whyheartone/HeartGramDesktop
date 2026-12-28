@@ -101,7 +101,7 @@ private:
 
 	void display(QString result) {
 		if (!result.isEmpty()) {
-			_result = std::move(result);
+			_result = Insertion(_field->getLastText(), std::move(result));
 			QTimer::singleShot(0, this, [=] { position(); });
 		}
 	}
@@ -157,7 +157,8 @@ private:
 					&& isVisible() && !_result.isEmpty() && !_edit->isReadOnly()
 					&& atEnd() && _field->getLastText().endsWith(u'=')) {
 				auto cursor = _edit->textCursor();
-				cursor.insertText(u' ' + _result + u' ');
+				const auto insertion = _result;
+				cursor.insertText(insertion);
 				_edit->setTextCursor(cursor);
 				return true;
 			}

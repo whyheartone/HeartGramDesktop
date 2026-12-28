@@ -44,6 +44,7 @@ class Session;
 namespace Ui {
 class LayerWidget;
 class ChatTheme;
+class WallpaperSnow;
 } // namespace Ui
 
 namespace Window {
@@ -86,7 +87,9 @@ public:
 	virtual bool processChosenSticker(ChatHelpers::FileChosen &&chosen);
 
 private:
+	friend class SectionWidget;
 	const not_null<SessionController*> _controller;
+	Ui::WallpaperSnow *_wallpaperSnow = nullptr;
 
 };
 

@@ -10,6 +10,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/random.h"
 #include "ui/effects/animation_value_f.h"
 #include "ui/painter.h"
+#include "ui/power_saving.h"
+
+#include <QtWidgets/QWidget>
+#include <cmath>
 
 #include <QtCore/QtMath>
 
@@ -72,6 +76,79 @@ namespace {
 }
 
 } // namespace
+
+WallpaperSnow::WallpaperSnow(not_null<QWidget*> host)
+: _host(host)
+, _animation([this](crl::time now) {
+	// Stop requesting frames when another layer covers the chat.
+	if (!_painted || !_host->isVisible() || _host->window()->isMinimized()) {
+		return false;
+	}
+	_painted = false;
+	_elapsed += std::clamp<crl::time>(now - _last, 0, 50);
+	_last = now;
+	const auto previous = _area;
+	layout();
+	_host->update(previous.united(_area));
+	return true;
+}) {
+}
+
+void WallpaperSnow::layout() {
+	const auto w = _host->width();
+	const auto h = _host->height();
+	const auto unit = style::ConvertScaleExact(1.);
+	const auto count = std::clamp(int(w * double(h) / (24000. * unit * unit)), 8, 48);
+	const auto t = _elapsed / 1000.;
+	_flakes.resize(count);
+	_area = QRegion();
+	for (auto i = 0; i != count; ++i) {
+		// Stable, independent phases keep the first frame populated.
+		const auto seed = (i + 1) * 2654435761U;
+		const auto depth = ((seed >> 8) & 255) / 255.;
+		const auto side = unit * ((i % 5) ? (2. + depth * 3.) : (9. + depth * 4.));
+		const auto x = w * ((seed >> 16) / 65536.)
+			+ unit * 12. * std::sin(i + t * (0.6 + depth * 0.4));
+		const auto span = h + side;
+		const auto y = std::fmod(span * ((seed & 255) / 256.)
+			+ t * unit * (18. + depth * 28.), span);
+		auto &rect = _flakes[i];
+		rect = QRectF(x - side / 2., y - side, side, side);
+		_area += rect.toAlignedRect().adjusted(-1, -1, 1, 1);
+	}
+}
+
+void WallpaperSnow::paint(QPainter &p, bool paused) {
+	if (_sprite.isNull()) {
+		_sprite = PrepareSnowflake(QColor(246, 250, 255));
+	}
+	if (!_animation.animating()) {
+		layout();
+	}
+	if (paused || anim::Disabled()
+			|| PowerSaving::On(PowerSaving::kChatBackground)) {
+		_animation.stop();
+	} else if (!_animation.animating()) {
+		_last = crl::now();
+		_animation.start();
+	}
+	_painted = true;
+	p.save();
+	p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(246, 250, 255));
+	const auto opacity = p.opacity();
+	for (auto i = 0; i != int(_flakes.size()); ++i) {
+		const auto &rect = _flakes[i];
+		p.setOpacity(opacity * (0.32 + (i % 4) * 0.11));
+		if (i % 5) {
+			p.drawEllipse(rect);
+		} else {
+			p.drawImage(rect, _sprite);
+		}
+	}
+	p.restore();
+}
 
 Snowflakes::Snowflakes(Fn<void(const QRect &r)> updateCallback)
 : _lifeLength({ 300 * 2, 100 * 2 })

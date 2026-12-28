@@ -264,8 +264,6 @@ void BuildChatFolders(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.getter = &AyuSettings::hideAllChatsFolder,
 		.setter = &AyuSettings::setHideAllChatsFolder,
 	});
-
-	ayu.addSectionDivider();
 }
 
 void BuildTrayElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
@@ -299,10 +297,11 @@ const auto kMeta = BuildHelper({
 	auto ayu = AyuSectionBuilder(builder);
 
 	builder.addSkip();
+	AddHeartGramChatList(builder);
+	ayu.addSectionDivider();
 	BuildAppIcon(builder, ayu);
 	BuildAvatarCorners(builder, ayu);
 	BuildAppearance(builder, ayu);
-	BuildChatFolders(builder, ayu);
 	BuildTrayElements(builder, ayu);
 	builder.addSkip();
 	BuildExteraAppearance(builder);
@@ -310,6 +309,11 @@ const auto kMeta = BuildHelper({
 });
 
 } // namespace
+
+void BuildAyuFolders(SectionBuilder &builder) {
+	auto ayu = AyuSectionBuilder(builder);
+	BuildChatFolders(builder, ayu);
+}
 
 rpl::producer<QString> AyuAppearance::title() {
 	return tr::ayu_CategoryAppearance();

@@ -8,6 +8,11 @@ void ApplyRussian(Fn<void(const QByteArray&, const QByteArray&)> apply) {
 		const char16_t *value;
 	};
 	static const Entry entries[] = {
+		{ "lng_extera_group_input", u"\u0412\u0432\u043e\u0434 \u0438 \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0430" },
+		{ "lng_extera_group_motion", u"\u0410\u043d\u0438\u043c\u0430\u0446\u0438\u0438" },
+		{ "lng_extera_group_menu", u"\u041c\u0435\u043d\u044e \u0438 \u0436\u0435\u0441\u0442\u044b" },
+		{ "lng_extera_group_media", u"\u041c\u0435\u0434\u0438\u0430 \u0438 \u0441\u0442\u0438\u043a\u0435\u0440\u044b" },
+		{ "lng_extera_group_list", u"\u0421\u043f\u0438\u0441\u043e\u043a \u0447\u0430\u0442\u043e\u0432 \u0438 \u043f\u0430\u043f\u043a\u0438" },
 		{ "lng_extera_title", u"\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 exteraGram" },
 		{ "lng_extera_categories", u"\u041A\u0430\u0442\u0435\u0433\u043E\u0440\u0438\u0438" },
 		{ "lng_extera_links", u"\u0421\u0441\u044B\u043B\u043A\u0438" },

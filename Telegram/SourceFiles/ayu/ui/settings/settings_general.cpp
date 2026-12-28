@@ -36,8 +36,6 @@ using namespace AyuBuilder;
 namespace {
 
 void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
-	builder.addSubsectionTitle(tr::lng_translate_settings_subtitle());
-
 	auto *settings = &AyuSettings::getInstance();
 
 	const auto options = std::vector{
@@ -159,7 +157,7 @@ void BuildShowPeerId(SectionBuilder &builder) {
 void BuildQoLToggles(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	auto *settings = &AyuSettings::getInstance();
 
-	BuildTranslator(builder, ayu);
+	AddHeartGramTranslation(builder);
 	ayu.addSectionDivider();
 
 	builder.addSubsectionTitle(tr::ayu_CategoryGeneral());
@@ -324,6 +322,11 @@ const auto kMeta = BuildHelper({
 });
 
 } // namespace
+
+void BuildAyuTranslator(SectionBuilder &builder) {
+	auto ayu = AyuSectionBuilder(builder);
+	BuildTranslator(builder, ayu);
+}
 
 rpl::producer<QString> AyuGeneral::title() {
 	return tr::ayu_CategoryGeneral();

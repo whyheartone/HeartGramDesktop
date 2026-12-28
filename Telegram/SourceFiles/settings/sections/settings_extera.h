@@ -8,9 +8,14 @@ namespace Builder {
 class SectionBuilder;
 } // namespace Builder
 
-// Adds exteraGram's categories (General, Appearance, Navigation, Chats,
-// Plugins, Other) to another page: HeartGram shows everything in one place.
-void BuildExteraCategories(Builder::SectionBuilder &builder);
+void AddExteraPlugins(Builder::SectionBuilder &builder);
+void AddHeartGramChatList(Builder::SectionBuilder &builder);
+void AddHeartGramTranslation(Builder::SectionBuilder &builder);
+void BuildAyuStickers(Builder::SectionBuilder &builder);
+void BuildAyuContextMenu(Builder::SectionBuilder &builder);
+void BuildAyuInput(Builder::SectionBuilder &builder);
+void BuildAyuFolders(Builder::SectionBuilder &builder);
+void BuildAyuTranslator(Builder::SectionBuilder &builder);
 
 // Content of exteraGram's pages, appended to AyuGram's pages of the same name
 // (HeartGram has one General / Appearance / Chats / Other page, not two).

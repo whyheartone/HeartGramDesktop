@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/section_widget.h"
+#include "ui/effects/snowflakes.h"
+#include "ui/power_saving.h"
 #include "extera/extera_config.h"
 #include "extera/extera_theme_colors.h"
 
@@ -391,6 +393,25 @@ void SectionWidget::PaintBackground(
 	}
 	const auto fill = QSize(widget->width(), fillHeight);
 	PaintBackground(p, theme, fill, clip, paused);
+	if (!Extera::Config::Instance().wallpaperSnow()) {
+		return;
+	}
+	if (const auto section = dynamic_cast<AbstractSectionWidget*>(widget.get())) {
+		auto &snow = section->_wallpaperSnow;
+		if (!snow) {
+			snow = section->lifetime().make_state<Ui::WallpaperSnow>(section);
+			rpl::merge(
+				section->controller()->gifPauseLevelChanged(),
+				PowerSaving::Changes()
+			) | rpl::on_next([=] {
+				if (Extera::Config::Instance().wallpaperSnow()) {
+					section->update();
+				}
+			}, section->lifetime());
+		}
+		p.translate(0, -fromy);
+		snow->paint(p, paused || Extera::Bool(u"weak_device_mode"_q));
+	}
 }
 
 void SectionWidget::PaintBackground(

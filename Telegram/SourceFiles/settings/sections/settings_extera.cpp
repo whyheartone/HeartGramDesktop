@@ -5,6 +5,7 @@
 #include "window/themes/window_theme.h"
 #include "window/section_widget.h"
 #include "ui/chat/chat_theme.h"
+#include "ui/effects/snowflakes.h"
 #include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_theme_colors.h"
 #include "settings/sections/settings_chat.h"
@@ -47,6 +48,9 @@
 #include "window/window_controller.h"
 #include "main/main_session_settings.h"
 #include "settings/sections/settings_main.h"
+#include "ayu/ui/settings/settings_appearance.h"
+#include "ayu/ui/settings/settings_chats.h"
+#include "ayu/ui/settings/settings_general.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/boxes/font_selector.h"
@@ -221,7 +225,7 @@ void AddToggle(
 	const auto withSubtitle = bool(subtitle);
 	const auto &subtitleSt = st::exteraButtonWithSubtitle;
 	const auto toggled = [&]() -> rpl::producer<bool> {
-		if (key == u"wallpaper_blur"_q || key == u"bubble_other_themes"_q
+		if (key.startsWith(u"wallpaper_"_q) || key == u"bubble_other_themes"_q
 				|| key.startsWith(u"inline"_q)) {
 			return Config().boolChanges(key);
 		}
@@ -1329,12 +1333,15 @@ void AddStreamerRow(SectionBuilder &builder) {
 	}, toggle->lifetime());
 }
 
-void BuildGeneral(SectionBuilder &builder) {
+void BuildTranslation(SectionBuilder &builder) {
+	builder.addSkip();
+	BuildAyuTranslator(builder);
 	const auto controller = builder.controller();
 	const auto settings = &Core::App().settings();
 
 	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_translate_messages());
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Языки и кнопки"_q, u"Languages and controls"_q)));
 	builder.card([&] {
 		AddCoreToggle(
 			builder,
@@ -1391,9 +1398,14 @@ void BuildGeneral(SectionBuilder &builder) {
 		});
 	});
 	AddAbout(builder, tr::lng_extera_translate_about());
+}
+
+void BuildGeneral(SectionBuilder &builder) {
+	const auto controller = builder.controller();
 
 	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_general());
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Формат чисел"_q, u"Number format"_q)));
 	builder.card([&] {
 		AddToggle(
 			builder,
@@ -1412,7 +1424,6 @@ void BuildGeneral(SectionBuilder &builder) {
 			u"filter_zalgo"_q,
 			tr::lng_extera_filter_zalgo());
 	});
-	AddAbout(builder, tr::lng_extera_filter_zalgo_about());
 
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_speed_boost());
@@ -1721,6 +1732,9 @@ void BindThemeSample(
 	}
 	const auto monet = (kind == SampleKind::Monet);
 	const auto chatHighlight = (kind == SampleKind::ChatHighlight);
+	const auto snow = (kind == SampleKind::Wallpaper)
+		? raw->lifetime().make_state<Ui::WallpaperSnow>(raw)
+		: nullptr;
 	// Never resize the active chat's wallpaper cache for a small preview.
 	const auto theme = (monet || chatHighlight) ? std::shared_ptr<Ui::ChatTheme>()
 		: std::shared_ptr<Ui::ChatTheme>(Window::Theme::DefaultChatThemeOn(raw->lifetime()));
@@ -1765,7 +1779,10 @@ void BindThemeSample(
 		if (theme) {
 			Window::SectionWidget::PaintBackground(p, theme.get(), frame.size(), frame, true);
 		}
-		if (kind == SampleKind::Wallpaper) {
+		if (snow) {
+			if (Config().wallpaperSnow()) {
+				snow->paint(p, Extera::Bool(u"weak_device_mode"_q));
+			}
 			return;
 		}
 		const auto pad = style::ConvertScale(10);
@@ -2027,17 +2044,21 @@ void BuildThemeEditor(SectionBuilder &builder) {
 		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40 }, {}, percent);
 		AddToggle(builder, u"wallpaper_blur"_q, rpl::single(Extera::Text(
 			u"Размыть фоновое фото"_q, u"Blur default background photo"_q)));
+		AddToggle(builder, u"wallpaper_snow"_q, rpl::single(Extera::Text(
+			u"Снег на обоях"_q, u"Snow on wallpaper"_q)));
 		AddThemeReset(builder, u"wallpaper_reset"_q,
 			Extera::Text(u"Сбросить эффекты обоев"_q, u"Reset wallpaper effects"_q),
-			{ u"wallpaper_dim"_q, u"wallpaper_tint"_q, u"wallpaper_blur"_q });
+			{
+				u"wallpaper_dim"_q, u"wallpaper_tint"_q,
+				u"wallpaper_blur"_q, u"wallpaper_snow"_q,
+			});
 	});
 	AddAbout(builder, rpl::single(Extera::Text(
 		u"Эффекты видны только на этом устройстве. Размытие применяется к общему фоновому фото, не к узорам."_q,
 		u"Local effects only. Blur applies to the default wallpaper photo, not to patterns."_q)));
 }
 
-void BuildAppearance(SectionBuilder &builder) {
-	const auto controller = builder.controller();
+void BuildChatList(SectionBuilder &builder) {
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_chat_list());
 	builder.card([&] {
@@ -2077,6 +2098,35 @@ void BuildAppearance(SectionBuilder &builder) {
 		});
 	});
 	builder.addSkip();
+	BuildAyuFolders(builder);
+	builder.card([&] {
+		AddChoice(
+			builder,
+			u"folder_title_style"_q,
+			tr::lng_extera_folder_title,
+			{
+				&tr::lng_extera_folder_title_both,
+				&tr::lng_extera_folder_title_text,
+				&tr::lng_extera_folder_title_icons,
+			});
+		AddChoice(
+			builder,
+			u"folder_counter"_q,
+			tr::lng_extera_folder_counter,
+			{
+				&tr::lng_extera_counter_all,
+				&tr::lng_extera_counter_unmuted,
+			});
+		AddToggle(
+			builder,
+			u"hide_all_chats"_q,
+			tr::lng_extera_hide_all_chats());
+	});
+}
+
+void BuildAppearance(SectionBuilder &builder) {
+	const auto controller = builder.controller();
+	builder.addSkip();
 	builder.addSubsectionTitle(rpl::single(Extera::Text(
 		u"Эффекты"_q, u"Effects"_q)));
 	builder.card([&] {
@@ -2110,33 +2160,7 @@ void BuildAppearance(SectionBuilder &builder) {
 	});
 
 	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_folders());
-	builder.card([&] {
-		AddChoice(
-			builder,
-			u"folder_title_style"_q,
-			tr::lng_extera_folder_title,
-			{
-				&tr::lng_extera_folder_title_both,
-				&tr::lng_extera_folder_title_text,
-				&tr::lng_extera_folder_title_icons,
-			});
-		AddChoice(
-			builder,
-			u"folder_counter"_q,
-			tr::lng_extera_folder_counter,
-			{
-				&tr::lng_extera_counter_all,
-				&tr::lng_extera_counter_unmuted,
-			});
-		AddToggle(
-			builder,
-			u"hide_all_chats"_q,
-			tr::lng_extera_hide_all_chats());
-	});
-
-	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_appearance());
+	builder.addSubsectionTitle(rpl::single(Extera::Text(u"Шрифты"_q, u"Fonts"_q)));
 	builder.card([&] {
 		const auto settings = &Core::App().settings();
 		AddCoreToggle(
@@ -2290,17 +2314,9 @@ void BuildInlineValues(SectionBuilder &builder) {
 	});
 }
 
-void BuildChats(SectionBuilder &builder) {
-	const auto actions = std::vector<const Phrase*>{
-		&tr::lng_extera_action_reply,
-		&tr::lng_extera_action_reaction,
-		&tr::lng_extera_action_edit,
-		&tr::lng_extera_action_copy,
-		&tr::lng_extera_action_forward,
-		&tr::lng_extera_action_none,
-	};
-
+void BuildChatMedia(SectionBuilder &builder) {
 	builder.addSkip();
+	BuildAyuStickers(builder);
 	builder.card([&] {
 		auto sizes = std::vector<int>();
 		for (auto i = 4; i <= 20; ++i) {
@@ -2330,159 +2346,6 @@ void BuildChats(SectionBuilder &builder) {
 			});
 	});
 	builder.addDivider();
-
-	builder.addSkip();
-	builder.card([&] {
-		builder.addSectionButton({
-			.title = tr::lng_extera_ai_chat(),
-			.targetSection = ExteraAiChatId(),
-			.icon = { &st::menuIconBotCommands },
-		});
-	});
-	AddAbout(builder, tr::lng_extera_ai_settings_about());
-
-	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_gestures());
-	builder.card([&] {
-		AddChoice(
-			builder,
-			u"double_click_incoming"_q,
-			tr::lng_extera_double_click_incoming,
-			actions);
-		AddChoice(
-			builder,
-			u"double_click_outgoing"_q,
-			tr::lng_extera_double_click_outgoing,
-			actions);
-	});
-	AddAbout(builder, tr::lng_extera_double_tap_about());
-
-	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_chats_section());
-	builder.card([&] {
-		AddChoice(
-			builder,
-			u"bottom_button"_q,
-			tr::lng_extera_bottom_button,
-			{
-				&tr::lng_extera_bottom_mute,
-				&tr::lng_extera_bottom_discuss,
-				&tr::lng_extera_bottom_hidden,
-			});
-		AddSwitchGroup(
-			builder,
-			u"wide_posts_group"_q,
-			tr::lng_extera_wide_posts,
-			{
-				{ u"feed_wide_posts"_q, &tr::lng_extera_wide_feed },
-				{ u"wide_posts"_q, &tr::lng_extera_wide_channels },
-			});
-		AddToggle(
-			builder,
-			u"disable_telegram_ai"_q,
-			tr::lng_extera_disable_ai());
-		AddToggle(
-			builder,
-			u"disable_greeting_sticker"_q,
-			tr::lng_extera_disable_greeting());
-		AddToggle(
-			builder,
-			u"comma_after_mention"_q,
-			tr::lng_extera_comma_mention());
-		AddToggle(
-			builder,
-			u"hide_send_as"_q,
-			tr::lng_extera_hide_send_as());
-	});
-	AddAbout(builder, tr::lng_extera_hide_send_as_about());
-	BuildInlineValues(builder);
-
-	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_messages());
-	builder.card([&] {
-		AddToggle(
-			builder,
-			u"remove_message_tail"_q,
-			tr::lng_extera_remove_tail());
-		AddToggle(
-			builder,
-			u"edited_icon"_q,
-			tr::lng_extera_edited_icon());
-		AddToggle(
-			builder,
-			u"typing_animation"_q,
-			rpl::single(Extera::Text(
-				u"Анимация ввода текста"_q,
-				u"Typing animation"_q)));
-		AddSlider(builder, u"ta_duration"_q, [] {
-			return rpl::single(Extera::Text(u"Длительность появления букв"_q, u"Letter duration"_q));
-		}, { 160, 260, 380, 520 }, {}, [](int value) {
-			return QString::number(value) + Extera::Text(u" мс"_q, u" ms"_q);
-		});
-		AddSlider(builder, u"ta_character"_q, [] {
-			return rpl::single(Extera::Text(u"Появление букв"_q, u"Letter animation"_q));
-		}, { 0, 1, 2, 3 }, {}, [](int value) {
-			switch (value) {
-			case 1: return Extera::Text(u"Снизу"_q, u"From below"_q);
-			case 2: return Extera::Text(u"Сверху"_q, u"From above"_q);
-			case 3: return Extera::Text(u"С перелётом"_q, u"Overshoot"_q);
-			default: return Extera::Text(u"Плавно"_q, u"Fade"_q);
-			}
-		});
-		AddToggle(
-			builder,
-			u"online_indicator"_q,
-			tr::lng_extera_online_indicator());
-		AddToggle(
-			builder,
-			u"forward_count"_q,
-			tr::lng_extera_forward_count());
-		AddToggle(
-			builder,
-			u"hide_share_button"_q,
-			tr::lng_extera_hide_share());
-		AddToggle(
-			builder,
-			u"reply_full_quote"_q,
-			rpl::single(Extera::Text(u"Цитировать весь текст"_q, u"Quote the full text"_q)),
-			{ u"quote"_q, u"reply"_q, u"ответ"_q, u"цитата"_q },
-			rpl::single(Extera::Text(
-				u"При ответе на короткое сообщение цитировать его целиком. Если выделен фрагмент, цитировать только его."_q,
-				u"Quote the full text when replying to short messages. Selecting a passage quotes just that part."_q)));
-		AddToggle(
-			builder,
-			u"poll_results_before_voting"_q,
-			tr::lng_extera_poll_results(),
-			{ u"poll"_q },
-			rpl::single(Extera::Text(
-				u"Проценты и число голосов по вариантам, если Telegram их показывает. В открытых опросах доступна кнопка списка участников. Ваш голос не отправляется."_q,
-				u"Show percentages and counts per option when available. Public polls also have a voter list button. No vote is sent."_q)),
-			true);
-		AddSwitchGroup(
-			builder,
-			u"message_menu"_q,
-			tr::lng_extera_message_menu,
-			{
-				{ u"menu_repeat"_q, &tr::lng_extera_menu_repeat },
-			});
-		AddToggle(
-			builder,
-			u"menu_quick_row"_q,
-			tr::lng_extera_quick_actions(),
-			{ u"menu"_q },
-			tr::lng_extera_quick_actions_about_toggle(),
-			true);
-		const auto controller = builder.controller();
-		builder.addButton({
-			.id = u"extera/menu_quick_items"_q,
-			.title = tr::lng_extera_quick_actions_buttons(),
-			.st = &st::settingsButtonNoIcon,
-			.onClick = [=] { ShowQuickActionsBox(controller); },
-			.keywords = { u"menu"_q },
-		});
-	});
-	builder.addDivider();
-
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_photos());
 	builder.card([&] {
@@ -2528,8 +2391,189 @@ void BuildChats(SectionBuilder &builder) {
 				QString::fromUtf8("Отдельная громкость для голосовых и кружков"),
 				QString::fromUtf8("Separate volume for voice messages and round videos"))));
 	});
+}
+
+void BuildChatMenu(SectionBuilder &builder) {
+	const auto actions = std::vector<const Phrase*>{
+		&tr::lng_extera_action_reply,
+		&tr::lng_extera_action_reaction,
+		&tr::lng_extera_action_edit,
+		&tr::lng_extera_action_copy,
+		&tr::lng_extera_action_forward,
+		&tr::lng_extera_action_none,
+	};
+
+	builder.addSkip();
+	builder.addSubsectionTitle(tr::lng_extera_gestures());
+	builder.card([&] {
+		AddChoice(
+			builder,
+			u"double_click_incoming"_q,
+			tr::lng_extera_double_click_incoming,
+			actions);
+		AddChoice(
+			builder,
+			u"double_click_outgoing"_q,
+			tr::lng_extera_double_click_outgoing,
+			actions);
+	});
+	AddAbout(builder, tr::lng_extera_double_tap_about());
+	builder.addSkip();
+	builder.addSubsectionTitle(tr::lng_extera_message_menu());
+	builder.card([&] {
+		AddSwitchGroup(
+			builder,
+			u"message_menu"_q,
+			tr::lng_extera_message_menu,
+			{
+				{ u"menu_repeat"_q, &tr::lng_extera_menu_repeat },
+			});
+		AddToggle(
+			builder,
+			u"menu_quick_row"_q,
+			tr::lng_extera_quick_actions(),
+			{ u"menu"_q },
+			tr::lng_extera_quick_actions_about_toggle(),
+			true);
+		const auto controller = builder.controller();
+		builder.addButton({
+			.id = u"extera/menu_quick_items"_q,
+			.title = tr::lng_extera_quick_actions_buttons(),
+			.st = &st::settingsButtonNoIcon,
+			.onClick = [=] { ShowQuickActionsBox(controller); },
+			.keywords = { u"menu"_q },
+		});
+	});
+	builder.addSkip();
+	BuildAyuContextMenu(builder);
+}
+
+void BuildChatInput(SectionBuilder &builder) {
+	BuildInlineValues(builder);
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Набор текста"_q, u"Typing"_q)));
+	builder.card([&] {
+		AddToggle(
+			builder,
+			u"comma_after_mention"_q,
+			tr::lng_extera_comma_mention());
+		AddToggle(
+			builder,
+			u"hide_send_as"_q,
+			tr::lng_extera_hide_send_as());
+	});
+	AddAbout(builder, tr::lng_extera_hide_send_as_about());
+	builder.addSkip();
+	BuildAyuInput(builder);
+}
+
+void BuildChatMotion(SectionBuilder &builder) {
+	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Набор текста"_q, u"Typing"_q)));
+	builder.card([&] {
+		AddToggle(
+			builder,
+			u"typing_animation"_q,
+			rpl::single(Extera::Text(
+				u"Анимация ввода текста"_q,
+				u"Typing animation"_q)));
+		AddSlider(builder, u"ta_duration"_q, [] {
+			return rpl::single(Extera::Text(u"Длительность появления букв"_q, u"Letter duration"_q));
+		}, { 160, 260, 380, 520 }, {}, [](int value) {
+			return QString::number(value) + Extera::Text(u" мс"_q, u" ms"_q);
+		});
+		AddSlider(builder, u"ta_character"_q, [] {
+			return rpl::single(Extera::Text(u"Появление букв"_q, u"Letter animation"_q));
+		}, { 0, 1, 2, 3 }, {}, [](int value) {
+			switch (value) {
+			case 1: return Extera::Text(u"Снизу"_q, u"From below"_q);
+			case 2: return Extera::Text(u"Сверху"_q, u"From above"_q);
+			case 3: return Extera::Text(u"С перелётом"_q, u"Overshoot"_q);
+			default: return Extera::Text(u"Плавно"_q, u"Fade"_q);
+			}
+		});
+	});
 	BuildAnimatedMessages(builder);
 }
+
+void AddChatGroups(SectionBuilder &builder);
+
+void BuildChats(SectionBuilder &builder) {
+	AddChatGroups(builder);
+	builder.addSkip();
+	builder.addSubsectionTitle(tr::lng_extera_chats_section());
+	builder.card([&] {
+		AddChoice(
+			builder,
+			u"bottom_button"_q,
+			tr::lng_extera_bottom_button,
+			{
+				&tr::lng_extera_bottom_mute,
+				&tr::lng_extera_bottom_discuss,
+				&tr::lng_extera_bottom_hidden,
+			});
+		AddSwitchGroup(
+			builder,
+			u"wide_posts_group"_q,
+			tr::lng_extera_wide_posts,
+			{
+				{ u"feed_wide_posts"_q, &tr::lng_extera_wide_feed },
+				{ u"wide_posts"_q, &tr::lng_extera_wide_channels },
+			});
+		AddToggle(
+			builder,
+			u"disable_telegram_ai"_q,
+			tr::lng_extera_disable_ai());
+		AddToggle(
+			builder,
+			u"disable_greeting_sticker"_q,
+			tr::lng_extera_disable_greeting());
+	});
+	builder.addSkip();
+	builder.addSubsectionTitle(tr::lng_extera_messages());
+	builder.card([&] {
+		AddToggle(
+			builder,
+			u"remove_message_tail"_q,
+			tr::lng_extera_remove_tail());
+		AddToggle(
+			builder,
+			u"edited_icon"_q,
+			tr::lng_extera_edited_icon());
+		AddToggle(
+			builder,
+			u"online_indicator"_q,
+			tr::lng_extera_online_indicator());
+		AddToggle(
+			builder,
+			u"forward_count"_q,
+			tr::lng_extera_forward_count());
+		AddToggle(
+			builder,
+			u"hide_share_button"_q,
+			tr::lng_extera_hide_share());
+		AddToggle(
+			builder,
+			u"reply_full_quote"_q,
+			rpl::single(Extera::Text(u"Цитировать весь текст"_q, u"Quote the full text"_q)),
+			{ u"quote"_q, u"reply"_q, u"ответ"_q, u"цитата"_q },
+			rpl::single(Extera::Text(
+				u"При ответе на короткое сообщение цитировать его целиком. Если выделен фрагмент, цитировать только его."_q,
+				u"Quote the full text when replying to short messages. Selecting a passage quotes just that part."_q)));
+		AddToggle(
+			builder,
+			u"poll_results_before_voting"_q,
+			tr::lng_extera_poll_results(),
+			{ u"poll"_q },
+			rpl::single(Extera::Text(
+				u"Проценты и число голосов по вариантам, если Telegram их показывает. В открытых опросах доступна кнопка списка участников. Ваш голос не отправляется."_q,
+				u"Show percentages and counts per option when available. Public polls also have a voter list button. No vote is sent."_q)),
+			true);
+	});
+}
+
 
 // Plugins
 
@@ -3058,6 +3102,12 @@ using ExteraPluginsEngine = ExteraSection<6>;
 using ExteraNavigation = ExteraSection<7>;
 using ExteraAiChat = ExteraSection<8>;
 using HeartGramThemeEditor = ExteraSection<9>;
+using HeartGramChatInput = ExteraSection<10>;
+using HeartGramChatMotion = ExteraSection<11>;
+using HeartGramChatMenu = ExteraSection<12>;
+using HeartGramChatMedia = ExteraSection<13>;
+using HeartGramChatList = ExteraSection<14>;
+using HeartGramTranslation = ExteraSection<15>;
 
 const auto kMainMeta = BuildHelper({
 	.id = ExteraMain::Id(),
@@ -3117,7 +3167,7 @@ const auto kNavigationMeta = BuildHelper({
 
 const auto kAiChatMeta = BuildHelper({
 	.id = ExteraAiChat::Id(),
-	.parentId = ExteraChats::Id(),
+	.parentId = AyuChatsId(),
 	.title = &tr::lng_extera_ai_chat,
 	.icon = &st::menuIconBotCommands,
 }, BuildAiChat);
@@ -3128,6 +3178,79 @@ const auto kThemeEditorMeta = BuildHelper({
 	.title = u"Monet"_q,
 	.icon = &st::menuIconPalette,
 }, BuildThemeEditor);
+
+const auto kChatInputMeta = BuildHelper({
+	.id = HeartGramChatInput::Id(),
+	.parentId = AyuChatsId(),
+	.title = &tr::lng_extera_group_input,
+	.icon = &st::menuIconEdit,
+}, BuildChatInput);
+
+const auto kChatMotionMeta = BuildHelper({
+	.id = HeartGramChatMotion::Id(),
+	.parentId = AyuChatsId(),
+	.title = &tr::lng_extera_group_motion,
+	.icon = &st::menuIconBoosts,
+}, BuildChatMotion);
+
+const auto kChatMenuMeta = BuildHelper({
+	.id = HeartGramChatMenu::Id(),
+	.parentId = AyuChatsId(),
+	.title = &tr::lng_extera_group_menu,
+	.icon = &st::menuIconManage,
+}, BuildChatMenu);
+
+const auto kChatMediaMeta = BuildHelper({
+	.id = HeartGramChatMedia::Id(),
+	.parentId = AyuChatsId(),
+	.title = &tr::lng_extera_group_media,
+	.icon = &st::menuIconStickers,
+}, BuildChatMedia);
+
+const auto kChatListMeta = BuildHelper({
+	.id = HeartGramChatList::Id(),
+	.parentId = AyuAppearanceId(),
+	.title = &tr::lng_extera_group_list,
+	.icon = &st::menuIconChats,
+}, BuildChatList);
+
+const auto kTranslationMeta = BuildHelper({
+	.id = HeartGramTranslation::Id(),
+	.parentId = AyuGeneralId(),
+	.title = &tr::lng_translate_settings_subtitle,
+	.icon = &st::menuIconTranslate,
+}, BuildTranslation);
+
+void AddChatGroups(SectionBuilder &builder) {
+	builder.addSkip();
+	builder.addSectionButton({
+		.title = tr::lng_extera_group_input(),
+		.targetSection = HeartGramChatInput::Id(),
+		.icon = { &st::menuIconEdit },
+	});
+	builder.addSectionButton({
+		.title = tr::lng_extera_group_motion(),
+		.targetSection = HeartGramChatMotion::Id(),
+		.icon = { &st::menuIconBoosts },
+	});
+	builder.addSectionButton({
+		.title = tr::lng_extera_group_menu(),
+		.targetSection = HeartGramChatMenu::Id(),
+		.icon = { &st::menuIconManage },
+	});
+	builder.addSectionButton({
+		.title = tr::lng_extera_group_media(),
+		.targetSection = HeartGramChatMedia::Id(),
+		.icon = { &st::menuIconStickers },
+	});
+	builder.addSectionButton({
+		.title = tr::lng_extera_ai_chat(),
+		.targetSection = ExteraAiChatId(),
+		.icon = { &st::menuIconBotCommands },
+	});
+	builder.addSkip();
+	builder.addDivider();
+}
 
 [[nodiscard]] QString ThemeEditorTitle() {
 	return Extera::Text(u"Monet, сообщения и обои"_q, u"Monet, messages and wallpaper"_q);
@@ -3145,6 +3268,12 @@ const auto kThemeEditorMeta = BuildHelper({
 	case 7: return kNavigationMeta;
 	case 8: return kAiChatMeta;
 	case 9: return kThemeEditorMeta;
+	case 10: return kChatInputMeta;
+	case 11: return kChatMotionMeta;
+	case 12: return kChatMenuMeta;
+	case 13: return kChatMediaMeta;
+	case 14: return kChatListMeta;
+	case 15: return kTranslationMeta;
 	}
 	Unexpected("Index in Extera Meta.");
 }
@@ -3161,6 +3290,12 @@ const auto kThemeEditorMeta = BuildHelper({
 	case 7: return tr::lng_extera_nav_title();
 	case 8: return tr::lng_extera_ai_chat();
 	case 9: return rpl::single(ThemeEditorTitle());
+	case 10: return tr::lng_extera_group_input();
+	case 11: return tr::lng_extera_group_motion();
+	case 12: return tr::lng_extera_group_menu();
+	case 13: return tr::lng_extera_group_media();
+	case 14: return tr::lng_extera_group_list();
+	case 15: return tr::lng_translate_settings_subtitle();
 	}
 	Unexpected("Index in Extera Title.");
 }
@@ -3182,14 +3317,23 @@ rpl::producer<QString> ExteraSection<Index>::title() {
 
 } // namespace
 
-void BuildExteraCategories(Builder::SectionBuilder &builder) {
-	// General, Appearance, Chats and Other are merged into AyuGram's pages;
-	// only what AyuGram has no counterpart for stays a separate category.
+void AddHeartGramChatList(Builder::SectionBuilder &builder) {
 	builder.addSectionButton({
-		.title = tr::lng_extera_nav_title(),
-		.targetSection = ExteraNavigationId(),
-		.icon = { &st::menuIconReorder },
+		.title = tr::lng_extera_group_list(),
+		.targetSection = HeartGramChatList::Id(),
+		.icon = { &st::menuIconChats },
 	});
+}
+
+void AddHeartGramTranslation(Builder::SectionBuilder &builder) {
+	builder.addSectionButton({
+		.title = tr::lng_translate_settings_subtitle(),
+		.targetSection = HeartGramTranslation::Id(),
+		.icon = { &st::menuIconTranslate },
+	});
+}
+
+void AddExteraPlugins(Builder::SectionBuilder &builder) {
 	builder.addSectionButton({
 		.title = tr::lng_extera_plugins(),
 		.targetSection = ExteraPluginsId(),

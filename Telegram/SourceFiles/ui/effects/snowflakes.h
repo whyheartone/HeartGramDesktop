@@ -9,7 +9,28 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "ui/effects/animations.h"
 
+#include <QtGui/QRegion>
+
 namespace Ui {
+
+class WallpaperSnow final {
+public:
+	explicit WallpaperSnow(not_null<QWidget*> host);
+	void paint(QPainter &p, bool paused);
+
+private:
+	void layout();
+
+	const not_null<QWidget*> _host;
+	QImage _sprite;
+	std::vector<QRectF> _flakes;
+	QRegion _area;
+	crl::time _last = 0;
+	crl::time _elapsed = 0;
+	bool _painted = false;
+	Animations::Basic _animation;
+
+};
 
 class Snowflakes final {
 public:

@@ -53,6 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h"
 #include "ui/power_saving.h"
 #include "ui/rect.h"
+#include "ui/toast/toast.h"
 //#include "ui/round_rect.h"
 #include "api/api_rich_tasks.h"
 #include "apiwrap.h"
@@ -736,7 +737,11 @@ ClickHandlerPtr Message::inlineLink(int symbol) const {
 					const auto message = result.isEmpty()
 						? Extera::Text(u"Курс недоступен"_q, u"Rate unavailable"_q)
 						: (money ? u"≈ "_q : QString()) + result + u'\n' + raw;
-					strong->showToast(message);
+					strong->showToast({
+						.text = TextWithEntities{ message },
+						.attach = RectPart::Top,
+						.duration = crl::time(3000),
+					});
 				});
 			});
 		}
