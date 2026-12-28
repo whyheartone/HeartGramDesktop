@@ -21,6 +21,7 @@ struct Entry {
 	QRect bounds;
 	crl::time start = 0;
 	bool gentle = false;
+	bool dateOnly = false;
 	int duration = 0;
 	int style = 0;
 	float64 intensity = 1.;
@@ -132,6 +133,10 @@ struct Profile {
 // Invalidate the travel of this row only. A horizontal slide or a
 // shrinking bubble does not need an extra viewport above and below it.
 [[nodiscard]] QRect TravelBounds(const Entry &e, QSize size, int top, int band) {
+	if (e.dateOnly) {
+		const auto pad = std::max(14, band) + 1;
+		return QRect(0, top - pad, size.width(), band + 2 * pad);
+	}
 	const auto h = size.height();
 	auto above = 0;
 	auto below = 0;
@@ -142,6 +147,12 @@ struct Profile {
 		case 0: case 1: case 8: break;
 		case 2: below = int(std::ceil(h * 1.05 * e.intensity)); break;
 		case 4: above = below = int(std::ceil(h * 0.32 * e.intensity)); break;
+		case 5:
+			// In dark-safe mode the spinning preset only scales down.
+			if (!e.darkSafe && !e.reduce) {
+				above = below = std::max(h, size.width());
+			}
+			break;
 		case 7: above = below = h / 4; break;
 		case 10: below = int(std::ceil(h * 0.16 * e.intensity)); break;
 		default: above = below = std::max(h, size.width()); break;
@@ -256,14 +267,22 @@ QRegion Controller::advance(crl::time now) {
 	auto result = QRegion();
 	auto &entries = _state->entries;
 	for (auto i = entries.begin(); i != entries.end();) {
-		const auto &e = i->second;
+		auto &e = i->second;
+		const auto elapsed = now - e.start;
+		// Staggered rows already painted their initial, stationary frame.
+		if (_state->enabled && elapsed < 0) {
+			++i;
+			continue;
+		}
 		// Invalidate once more when finishing, including off-screen or
 		// partially repainted rows, to clear the last transformed pixels.
 		result += e.bounds;
 		if (!_state->enabled
-				|| now - e.start >= std::max(e.duration, e.dateDuration)) {
+				|| elapsed >= std::max(e.duration, e.dateDuration)) {
 			i = entries.erase(i);
 		} else {
+			// Only narrow the next repaint after clearing the whole row.
+			e.dateOnly = elapsed >= e.duration;
 			++i;
 		}
 	}
@@ -309,6 +328,11 @@ std::optional<Frame> Controller::messageFrame(
 	if (i == end(entries)) {
 		const auto pending = _state->pending.erase(id) != 0;
 		if (!item->history()->owner().rememberMessageEntrance(id)) {
+			return {};
+		}
+		// Very tall rich pages would allocate a snapshot far larger than
+		// the visible area and discard Telegram's normal paint clipping.
+		if (size.height() > 2 * (visibleBottom - visibleTop)) {
 			return {};
 		}
 		const auto age = base::unixtime::now() - item->date();

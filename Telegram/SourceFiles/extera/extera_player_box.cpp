@@ -47,7 +47,9 @@
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QCache>
 #include <QtCore/QHash>
+#include <QtCore/QTimer>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainterPath>
 #include <QtGui/QTextLayout>
@@ -63,9 +65,33 @@ constexpr auto kCoverCacheLimit = 8;
 constexpr auto kCoverSource = 1000;
 constexpr auto kSmallCover = 500;
 
-[[nodiscard]] QHash<quint64, PlayerCover> &CoverCache() {
-	static auto result = QHash<quint64, PlayerCover>();
+constexpr auto kThumbnailWaitMs = 2000;
+
+using CoverCallback = Fn<void(const PlayerCover &)>;
+
+// Main thread only. The mini and full players often request the same
+// document while its thumbnail or higher resolution artwork is pending.
+[[nodiscard]] QCache<quint64, PlayerCover> &CoverCache() {
+	static QCache<quint64, PlayerCover> result(kCoverCacheLimit);
 	return result;
+}
+
+[[nodiscard]] auto &PendingCovers() {
+	static QHash<quint64, std::vector<CoverCallback>> result;
+	return result;
+}
+
+void PublishCover(quint64 id, const PlayerCover &cover, bool final) {
+	if (cover.has) {
+		CoverCache().insert(id, new PlayerCover(cover));
+	}
+	// Copy or detach the subscribers before a callback can request a cover.
+	const auto listeners = final
+		? PendingCovers().take(id)
+		: PendingCovers().value(id);
+	for (const auto &listener : listeners) {
+		listener(cover);
+	}
 }
 
 [[nodiscard]] QImage ExtractEmbeddedCover(const QString &path) {
@@ -222,14 +248,14 @@ struct Lab {
 		image = embedded;
 	} else if (image.isNull()
 		|| std::min(image.width(), image.height()) < kSmallCover) {
-		const auto pix = Ayu::Ui::Itunes::FetchCover(
+		const auto artwork = Ayu::Ui::Itunes::FetchCoverImage(
 			performer,
 			title,
 			kCoverSource,
 			5000,
 			true);
-		if (!pix.isNull()) {
-			image = pix.toImage();
+		if (!artwork.isNull()) {
+			image = artwork;
 		}
 	}
 	if (image.isNull()) {
@@ -511,9 +537,18 @@ void LoadPlayerCover(
 		[[maybe_unused]] int sizePx,
 		Fn<void(const PlayerCover &)> done) {
 	const auto id = quint64(document->id);
-	auto &cache = CoverCache();
-	if (const auto i = cache.constFind(id); i != cache.constEnd()) {
-		done(i.value());
+	auto &pending = PendingCovers();
+	const auto loading = pending.contains(id);
+	if (const auto cached = CoverCache().object(id)) {
+		const auto copy = *cached;
+		if (loading) {
+			pending[id].push_back(done);
+		}
+		done(copy);
+		return;
+	}
+	pending[id].push_back(std::move(done));
+	if (loading) {
 		return;
 	}
 	const auto song = document->song();
@@ -523,22 +558,18 @@ void LoadPlayerCover(
 	const auto media = document->createMediaView();
 	const auto process = [=](QImage image) {
 		crl::async([=] {
-			if (!image.isNull()) {
+			if (!image.isNull() && (!path.isEmpty()
+				|| std::min(image.width(), image.height()) < kSmallCover)) {
 				// The small Telegram thumbnail gives the colours at once,
 				// the full size cover replaces it when it is ready.
 				auto quick = MakeCover(image, QString(), QString(), QString(), false);
 				crl::on_main([=, quick = std::move(quick)] {
-					done(quick);
+					PublishCover(id, quick, false);
 				});
 			}
 			auto cover = MakeCover(image, path, performer, title, true);
 			crl::on_main([=, cover = std::move(cover)] {
-				auto &cache = CoverCache();
-				if (cache.size() >= kCoverCacheLimit) {
-					cache.clear();
-				}
-				cache.insert(id, cover);
-				done(cover);
+				PublishCover(id, cover, true);
 			});
 		});
 	};
@@ -550,20 +581,26 @@ void LoadPlayerCover(
 		process(QImage());
 		return;
 	}
-	media->thumbnailWanted(Data::FileOrigin(context));
+	// Own the subscription from the timeout, never from its own callback.
+	// Downloads may stall or finish synchronously in thumbnailWanted().
 	const auto holder = std::make_shared<rpl::lifetime>();
-	const auto tries = std::make_shared<int>(0);
+	const auto received = std::make_shared<bool>(false);
 	document->session().downloaderTaskFinished(
 	) | rpl::take_while([=] {
-		if (!holder) {
-			return false;
-		}
 		if (const auto thumbnail = media->thumbnail()) {
+			*received = true;
 			process(thumbnail->original());
 			return false;
 		}
-		return (++*tries < 400);
+		return true;
 	}) | rpl::start(*holder);
+	QTimer::singleShot(kThumbnailWaitMs, [=] {
+		holder->destroy();
+		if (!*received) {
+			process(QImage());
+		}
+	});
+	media->thumbnailWanted(Data::FileOrigin(context));
 }
 
 void ShowPlayerBox(not_null<Window::SessionController*> controller) {

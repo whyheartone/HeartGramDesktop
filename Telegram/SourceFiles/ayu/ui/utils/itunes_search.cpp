@@ -19,18 +19,10 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+#include <mutex>
+
 namespace Ayu::Ui::Itunes {
 namespace {
-
-struct CacheEntry
-{
-	QPixmap pix;
-};
-
-QCache<QString, CacheEntry> &cache() {
-	static QCache<QString, CacheEntry> c(50);
-	return c;
-}
 
 QString translitSafe(const QString &s) {
 	static const QHash<QChar, QString> trMap = []
@@ -742,14 +734,23 @@ QString upgradeArtworkSize(QString url, int sizeHint) {
 
 } // namespace
 
-QPixmap FetchCover(const QString &performer, const QString &title, int sizeHintPx, int timeoutMs, bool strict) {
+QImage FetchCoverImage(const QString &performer, const QString &title, int sizeHintPx, int timeoutMs, bool strict) {
 	const auto perf = performer.trimmed();
 	const auto titl = title.trimmed();
 	if (perf.isEmpty() && titl.isEmpty()) return {};
 
-	const auto key = perf + QString::fromUtf8(" - ") + titl + (strict ? QString::fromUtf8("#s") : QString());
-	if (auto *entry = cache().object(key)) {
-		return entry->pix;
+	// Even a QCache hit changes its LRU order. Copy the image under the
+	// lock, but never hold it across the network event loop or decoding.
+	static std::mutex mutex;
+	static QCache<QString, QImage> cache(50);
+	const auto key = perf + QChar(0) + titl + QChar(0)
+		+ QString::number(sizeHintPx >= 600 ? 600 : 300)
+		+ (strict ? QString::fromUtf8("#s") : QString());
+	{
+		const auto lock = std::lock_guard(mutex);
+		if (const auto entry = cache.object(key)) {
+			return *entry;
+		}
 	}
 
 	const auto url = buildItunesUrl(perf, titl);
@@ -771,11 +772,15 @@ QPixmap FetchCover(const QString &performer, const QString &title, int sizeHintP
 
 	QImage img;
 	if (!img.loadFromData(imgBytes)) return {};
-	QPixmap pix = QPixmap::fromImage(img);
+	{
+		const auto lock = std::lock_guard(mutex);
+		cache.insert(key, new QImage(img));
+	}
+	return img;
+}
 
-	auto *stored = new CacheEntry{pix};
-	cache().insert(key, stored);
-	return pix;
+QPixmap FetchCover(const QString &performer, const QString &title, int sizeHintPx, int timeoutMs, bool strict) {
+	return QPixmap::fromImage(FetchCoverImage(performer, title, sizeHintPx, timeoutMs, strict));
 }
 
 }

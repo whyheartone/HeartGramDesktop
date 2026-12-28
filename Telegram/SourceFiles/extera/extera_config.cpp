@@ -7,7 +7,6 @@
 #include <QtCore/QHash>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QFile>
-#include <QtCore/QSaveFile>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
 
@@ -268,6 +267,7 @@ Config::Config()
 void Config::setWorkingDir(const QString &path) {
 	_path = path + u"tdata/extera.json"_q;
 	_loaded = false;
+	_dirty = false;
 	_values = QJsonObject();
 	load();
 	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
@@ -338,6 +338,7 @@ void Config::load() {
 	if (document.isObject()) {
 		_values = document.object();
 		SettingsBackup::MigrateAppearance(_values);
+		_dirty = (_values != document.object());
 	}
 }
 
@@ -362,6 +363,7 @@ void Config::set(const QString &key, QJsonValue value) {
 	} else {
 		_values.insert(key, value);
 	}
+	_dirty = true;
 	_saveTimer.callOnce(kSaveDelay);
 	if (key == u"ta_duration"_q) {
 		qApp->setProperty("hgTypingDuration", intValue(key));
@@ -494,11 +496,8 @@ void Config::reset() {
 
 void Config::saveNow() {
 	_saveTimer.cancel();
-	if (_path.isEmpty()) {
-		return;
-	}
-	auto file = QSaveFile(path());
-	if (!file.open(QIODevice::WriteOnly)) {
+	// A second, idle client must not overwrite edits made in another instance.
+	if (!_dirty || _path.isEmpty()) {
 		return;
 	}
 	auto saved = _values;
@@ -506,8 +505,9 @@ void Config::saveNow() {
 		// An explicit default distinguishes this profile from a legacy one.
 		saved.insert(u"md3_menu_backing"_q, boolValue(u"md3_menu_backing"_q));
 	}
-	file.write(QJsonDocument(saved).toJson(QJsonDocument::Indented));
-	file.commit();
+	if (SettingsBackup::Write(path(), QJsonDocument(saved).toJson(QJsonDocument::Indented))) {
+		_dirty = false;
+	}
 }
 
 namespace {

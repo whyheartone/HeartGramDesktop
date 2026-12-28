@@ -842,6 +842,7 @@ PyObject *InitNativeModule() {
 
 bool Available() {
 	return QFile::exists(RuntimePath() + u"python311.dll"_q)
+		&& QFile::exists(RuntimePath() + u"python311.zip"_q)
 		&& QFile::exists(RuntimePath() + u"extera/extera_host.py"_q);
 }
 
@@ -858,7 +859,10 @@ void Start() {
 	if (state.started || !Extera::Bool(u"plugins_enabled"_q)) {
 		return;
 	}
-	Extera::Runtime::Ensure();
+	if (!Extera::Runtime::Ensure()) {
+		state.error = u"Could not unpack the bundled Python runtime"_q;
+		return;
+	}
 	if (!Available()) {
 		state.error = u"Python runtime not found"_q;
 		return;

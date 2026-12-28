@@ -86,6 +86,14 @@ void TestValues() {
 	message(u"68,3 ₽", u"0,76 $");
 	message(u"Стоимость — 25 USD.", u"2250 ₽");
 	message(u"$12.50", u"1125 ₽");
+	message(u"−$12.50", u"-1125 ₽");
+	message(u"возврат -€2", u"-225 ₽");
+	message(u"$-12.5", u"-1125 ₽");
+	const auto signedPrice = Find(u"−$12.50", options);
+	Check(signedPrice.size() == 1 && signedPrice[0].range.from == 0
+		&& signedPrice[0].range.to == 7, u"price includes leading minus");
+	message(u"Тариф 10 USD/мес.", u"900 ₽");
+	message(u"10 USD/day", u"900 ₽");
 	message(u"0,125 BTC", u"1125000 ₽");
 	message(u"90 руб.", u"1 $");
 	message(u"100 ₽", u"1,11 $");
@@ -142,6 +150,7 @@ void TestValues() {
 	message(u"00:15 МСК", u"21:15 (-1)");
 	message(u"23:10 UTC-4", u"03:10 (+1)");
 	message(u"14:45 GMT+5:30", u"09:15");
+	message(u"14:45 GMT+05:30", u"09:15");
 	message(u"09:30 МСК+2", u"04:30");
 	message(u"07:30 PST", u"15:30");
 
@@ -166,6 +175,8 @@ void TestValues() {
 	preview(u"сейчас в Москве =", u"15:00");
 	preview(u"6 pm =", u"18:00");
 	preview(u"02:15 UTC+3 =", u"23:15 (-1)");
+	preview(u"02:15 UTC+03 =", u"23:15 (-1)");
+	preview(u"−USD 5 =", u"-450 ₽");
 	preview(u"18:00 =", {});
 	preview(u"12:60 UTC =", {});
 	preview(u"https://example.org/?price=5USD=", {});

@@ -4,7 +4,7 @@
 // scripts as a zip appended to the exe; they are unpacked next to it.
 namespace Extera::Runtime {
 
-// True when an appended runtime is present and unpacked and up to date.
+// False if unpacking an embedded runtime failed. Also supports unpacked builds.
 [[nodiscard]] bool Ensure();
 
 } // namespace Extera::Runtime

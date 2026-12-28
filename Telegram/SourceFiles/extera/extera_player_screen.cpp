@@ -56,6 +56,7 @@
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QCache>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
@@ -1243,6 +1244,8 @@ private:
 	void computeGeometry();
 	void applyState(const Media::Player::TrackState &state);
 	void loadTrack(const AudioMsgId &id);
+	void loadLyrics();
+	void cancelGesture();
 	void setCover(const PlayerCover &cover);
 	void updateCoverColors();
 	void refreshQueue();
@@ -1380,7 +1383,8 @@ private:
 	float64 _wavePhase = 0.;
 	std::unique_ptr<Lottie::Icon> _prevIcon;
 	std::unique_ptr<Lottie::Icon> _nextIcon;
-	base::flat_map<DocumentId, std::shared_ptr<Data::DocumentMedia>> _thumbs;
+	// Keep nearby rows warm without retaining every track scrolled past.
+	QCache<quint64, std::shared_ptr<Data::DocumentMedia>> _thumbs{ 96 };
 	crl::time _lastSeekApplied = 0;
 	bool _wasPlayingOnRewind = false;
 	std::vector<std::unique_ptr<QTextLayout>> _layouts;
@@ -1438,6 +1442,7 @@ private:
 	QPixmap _coverPix;
 	bool _hasCover = false;
 	bool _coverLoading = false;
+	quint64 _coverRequest = 0;
 	crl::time _position = 0;
 	crl::time _length = 0;
 	bool _playing = false;
@@ -1477,7 +1482,7 @@ private:
 	QRectF _equalizerRect;
 	QColor _equalizerInk;
 	QPixmap _queueLayer;
-	bool _waitingForThumbs = false;
+	std::vector<std::shared_ptr<Data::DocumentMedia>> _waitingForThumbs;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	QPointer<SpeedPanel> _speedPanel;
@@ -1563,13 +1568,17 @@ Screen::Screen(
 	_nextIcon = skipIcon();
 	_controller->session().downloaderTaskFinished(
 	) | rpl::on_next([=] {
-		if (_modeValue == 2 && (_waitingForThumbs || !_search.isEmpty())) {
-			if (!_search.isEmpty()) {
-				_rowsSearch.reset();
-				clampQueueScroll();
+		// File downloads do not change the playlist's searchable metadata.
+		// Only invalidate a cached page if one of its missing covers arrived.
+		if (_modeValue != 2 || _queueLayer.isNull()) {
+			return;
+		}
+		for (const auto &media : _waitingForThumbs) {
+			if (media->thumbnail()) {
+				_queueLayer = QPixmap();
+				update(stageRect().toAlignedRect());
+				break;
 			}
-			_queueLayer = QPixmap();
-			update(stageRect().toAlignedRect());
 		}
 	}, lifetime());
 
@@ -1595,7 +1604,8 @@ Screen::Screen(
 			update(stageRect().toAlignedRect());
 		}
 		if (key == u"player_lyrics"_q && _id.audio() && _lyricsLoader) {
-			loadTrack(_id);
+			loadLyrics();
+			update();
 		}
 		if (key == u"player_google_sans"_q || key == u"player_font"_q) {
 			_queueLayer = QPixmap();
@@ -1637,6 +1647,7 @@ Screen::Screen(
 	_lyricsLoader = std::make_unique<LyricsLoader>([=](
 			std::vector<LyricLine> lines) {
 		_lyrics = std::move(lines);
+		_lineRects.clear();
 		_layouts.clear();
 		_layoutWidth = 0;
 		_lyricsState = _lyrics.empty()
@@ -2016,7 +2027,7 @@ void Screen::close() {
 	if (_closing) {
 		return;
 	}
-	stopRewind();
+	cancelGesture();
 	const auto from = _transitionOpacity;
 	_showAnimation.stop();
 	_closing = true;
@@ -2106,6 +2117,7 @@ void Screen::showEvent(QShowEvent *e) {
 
 void Screen::hideEvent(QHideEvent *e) {
 	_shown = false;
+	cancelGesture();
 	if (_backdrop) {
 		_backdrop->hide();
 	}
@@ -2380,7 +2392,7 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 	}
 	const auto wasPlaying = _playing;
 	const auto wasLoading = _loading;
-	const auto frequency = state.frequency ? state.frequency : 1000;
+	const auto frequency = (state.frequency > 0) ? state.frequency : 1000;
 	_position = (state.position * 1000LL) / frequency;
 	_positionAt = crl::now();
 	_length = state.length
@@ -2421,10 +2433,14 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 }
 
 void Screen::loadTrack(const AudioMsgId &id) {
+	cancelGesture();
+	if (_id.contextId().peer != id.contextId().peer) {
+		_waitingForThumbs.clear();
+		_thumbs.clear();
+	}
 	_id = id;
 	_rhythmState = Rhythm::State();
 	_pulse = _impact = _drop = _surge = _bloom = 0.;
-	_manualScrollHold.cancel();
 	const auto document = id.audio();
 	const auto song = document->song();
 	_artist = song ? song->performer : QString();
@@ -2435,6 +2451,31 @@ void Screen::loadTrack(const AudioMsgId &id) {
 	if (const auto item = currentItem()) {
 		_source = item->history()->peer->name();
 	}
+	loadLyrics();
+	_hasCover = false;
+	_coverPix = _coverScaled = _coverRounded = QPixmap();
+	_coverScaledSize = 0;
+	const auto request = ++_coverRequest;
+	_coverLoading = true;
+	LoadPlayerCover(
+		document,
+		id.contextId(),
+		1000,
+		crl::guard(this, [=](const PlayerCover &cover) {
+			if (request == _coverRequest) {
+				setCover(cover);
+			}
+		}));
+	refreshQueue();
+	update();
+}
+
+void Screen::loadLyrics() {
+	const auto document = _id.audio();
+	const auto song = document->song();
+	_manualScrollHold.cancel();
+	_lineRects.clear();
+	_lyricsContentHeight = 0.;
 	_lyrics.clear();
 	_layouts.clear();
 	_lyricRows.clear();
@@ -2458,18 +2499,6 @@ void Screen::loadTrack(const AudioMsgId &id) {
 			.durationSec = int(document->duration() / 1000),
 		});
 	}
-	_coverLoading = true;
-	LoadPlayerCover(
-		document,
-		id.contextId(),
-		1000,
-		crl::guard(this, [=](const PlayerCover &cover) {
-			if (_id.audio() == document) {
-				setCover(cover);
-			}
-		}));
-	refreshQueue();
-	update();
 }
 
 void Screen::setCover(const PlayerCover &cover) {
@@ -3156,6 +3185,24 @@ void Screen::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	pressed(id, e->pos());
+}
+
+// Do not commit the previous track's position on a late mouse release.
+void Screen::cancelGesture() {
+	_holdTimer.cancel();
+	_rewindTimer.cancel();
+	_rewindDirection = 0;
+	_holding = _seeking = _dragging = false;
+	_queueGrab = -1.;
+	_downRow = -1;
+	if (_down != Id::None) {
+		const auto id = std::exchange(_down, Id::None);
+		_press[int(id)].to(0.);
+		_handle.to(D(4.));
+		_bubble.to(0.);
+		_drag.to(0.);
+		updateControlTargets();
+	}
 }
 
 void Screen::pressed(Id id, QPoint point) {
@@ -4743,13 +4790,17 @@ Image *Screen::thumbnailFor(not_null<DocumentData*> document, FullMsgId id) {
 	if (!document->hasThumbnail()) {
 		return nullptr;
 	}
-	auto &media = _thumbs[document->id];
-	if (!media) {
-		media = document->createMediaView();
+	const auto key = quint64(document->id);
+	const auto cached = _thumbs.object(key);
+	const auto media = cached ? *cached : document->createMediaView();
+	if (!cached) {
+		_thumbs.insert(key, new std::shared_ptr<Data::DocumentMedia>(media));
 		media->thumbnailWanted(Data::FileOrigin(id));
 	}
 	const auto result = media->thumbnail();
-	_waitingForThumbs |= (result == nullptr);
+	if (!result && !_queueLayer.isNull()) {
+		_waitingForThumbs.push_back(media);
+	}
 	return result;
 }
 
@@ -4782,7 +4833,7 @@ void Screen::paintQueue(
 			auto q = QPainter(&_queueLayer);
 			auto hq = PainterHighQualityEnabler(q);
 			q.translate(-stage.topLeft());
-			_waitingForThumbs = false;
+			_waitingForThumbs.clear();
 			paintQueueRows(q, c, QRegion(stage));
 		}
 	}

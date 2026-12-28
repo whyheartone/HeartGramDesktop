@@ -89,6 +89,7 @@ private:
 	uint32 _inlineRevision = 1;
 	bool _inlineHighlights = false;
 	bool _loaded = false;
+	bool _dirty = false;
 
 };
 

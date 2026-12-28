@@ -4,6 +4,7 @@
 #include "ui/painter.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QCache>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -25,8 +26,8 @@ constexpr auto kWavePeriod = crl::time(1500);
 constexpr auto kRequestTimeout = 3500;
 constexpr auto kCacheLimit = 40;
 
-[[nodiscard]] QHash<QString, LyricsLoader::Lines> &Cache() {
-	static auto result = QHash<QString, LyricsLoader::Lines>();
+[[nodiscard]] QCache<QString, LyricsLoader::Lines> &Cache() {
+	static QCache<QString, LyricsLoader::Lines> result(kCacheLimit);
 	return result;
 }
 
@@ -344,24 +345,22 @@ void LyricsLoader::request(const LyricsQuery &query) {
 	}
 	const auto key = (artist + QChar(1) + name + QChar(1)
 		+ QString::number(query.durationSec)).toLower();
-	if (const auto i = Cache().constFind(key); i != Cache().constEnd()) {
-		finish(i.value());
+	if (const auto cached = Cache().object(key)) {
+		finish(*cached);
 		return;
 	}
 	const auto generation = _generation;
 	const auto store = [=](Lines lines) {
-		if (Cache().size() >= kCacheLimit) {
-			Cache().clear();
+		if (generation != _generation) {
+			return;
 		}
 		if (!lines.empty()) {
 			if (!lines.front().provider) {
 				lines.front().provider = "LRCLIB";
 			}
-			Cache().insert(key, lines);
+			Cache().insert(key, new Lines(lines));
 		}
-		if (generation == _generation) {
-			finish(std::move(lines));
-		}
+		finish(std::move(lines));
 	};
 
 	auto get = QUrl(u"https://lrclib.net/api/get"_q);
@@ -807,9 +806,10 @@ void LyricsLoader::fetch(
 			? reply->readAll()
 			: QByteArray();
 		reply->deleteLater();
-		if (_reply.data() == reply) {
-			_reply = nullptr;
+		if (_reply.data() != reply) {
+			return;
 		}
+		_reply = nullptr;
 		if (Extera::Bool(u"player_lyrics"_q)) {
 			done(data);
 		} else {

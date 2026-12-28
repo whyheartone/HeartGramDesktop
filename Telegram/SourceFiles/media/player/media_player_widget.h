@@ -128,6 +128,7 @@ private:
 	void moveMiniText();
 	[[nodiscard]] bool miniStyle() const;
 	[[nodiscard]] bool ringProgress() const;
+	void syncProgressMode();
 	[[nodiscard]] QRect ringRect() const;
 	void paintRing(QPainter &p);
 	void refreshMiniCover();

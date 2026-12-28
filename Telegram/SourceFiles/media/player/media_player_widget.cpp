@@ -158,6 +158,9 @@ Widget::Widget(
 
 	Extera::Config::Instance().changes(
 	) | rpl::on_next([=](const QString &key) {
+		if (key == u"player_mini_ring"_q || key == u"player_md3"_q) {
+			syncProgressMode();
+		}
 		if (key == u"player_lyrics"_q && _type == AudioMsgId::Type::Song) {
 			const auto current = instance()->current(_type);
 			if (current.audio() && current.audio() == _lastSongId.audio()) {
@@ -190,8 +193,8 @@ Widget::Widget(
 	});
 	_playbackProgress->setValueChangedCallback([=](float64 value, float64) {
 		_playbackSlider->setValue(value);
+		_ringValue = value;
 		if (ringProgress()) {
-			_ringValue = value;
 			update(ringRect());
 		}
 	});
@@ -803,6 +806,15 @@ bool Widget::ringProgress() const {
 	return miniStyle() && Extera::Bool(u"player_mini_ring"_q);
 }
 
+void Widget::syncProgressMode() {
+	const auto ring = ringProgress();
+	if (_playbackSlider->testAttribute(Qt::WA_TransparentForMouseEvents) != ring) {
+		_playbackSlider->setFadeOpacity(ring ? 0. : 1.);
+		_playbackSlider->setAttribute(Qt::WA_TransparentForMouseEvents, ring);
+		update(ringRect());
+	}
+}
+
 int Widget::miniCoverSize() const {
 	return (miniStyle() && !_miniCover.isNull())
 		? (st::mediaPlayerHeight - style::ConvertScale(8))
@@ -1051,17 +1063,18 @@ void Widget::handleSongUpdate(const TrackState &state) {
 
 	_playbackSlider->setAllowed(false);
 	{
+		syncProgressMode();
 		const auto ring = ringProgress();
-		_playbackSlider->setFadeOpacity(ring ? 0. : 1.);
-		_playbackSlider->setAttribute(Qt::WA_TransparentForMouseEvents, ring);
-		const auto playing = showPause && !state.id.audio()->loading();
+		const auto playing = ring && showPause && !state.id.audio()->loading();
 		if (_ringPlaying != playing) {
 			_ringPlaying = playing;
-			_waveFactor.start(
-				[=] { update(ringRect()); },
-				playing ? 0. : 1.,
-				playing ? 1. : 0.,
-				crl::time(300));
+			if (ring) {
+				_waveFactor.start(
+					[=] { update(ringRect()); },
+					playing ? 0. : 1.,
+					playing ? 1. : 0.,
+					crl::time(300));
+			}
 		}
 		if (ring && playing && !_ringAnimation.animating()
 			&& isVisible() && !window()->isMinimized() && !anim::Disabled()
@@ -1083,7 +1096,7 @@ void Widget::handleSongUpdate(const TrackState &state) {
 
 void Widget::updateTimeText(const TrackState &state) {
 	qint64 display = 0;
-	const auto frequency = state.frequency;
+	const auto frequency = (state.frequency > 0) ? state.frequency : 1000;
 	const auto document = state.id.audio();
 	if (!IsStoppedOrStopping(state.state)) {
 		display = state.position;
@@ -1094,7 +1107,7 @@ void Widget::updateTimeText(const TrackState &state) {
 	}
 
 	_lastDurationMs = (state.length * 1000LL) / frequency;
-	if (frequency > 0 && !IsStoppedOrStopping(state.state)) {
+	if (!IsStoppedOrStopping(state.state)) {
 		updateLyrics((state.position * 1000LL) / frequency);
 	}
 

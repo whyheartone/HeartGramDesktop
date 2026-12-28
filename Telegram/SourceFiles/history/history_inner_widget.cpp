@@ -1658,6 +1658,10 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			snapshot = QImage(
 				QSize(width(), view->height()) * ratio,
 				QImage::Format_ARGB32_Premultiplied);
+			if (snapshot.isNull()) {
+				view->draw(p, context);
+				return;
+			}
 			snapshot.setDevicePixelRatio(ratio);
 			snapshot.fill(Qt::transparent);
 			auto q = QPainter(&snapshot);

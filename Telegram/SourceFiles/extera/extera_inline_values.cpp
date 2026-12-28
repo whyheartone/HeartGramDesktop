@@ -23,12 +23,14 @@ const auto kAmount = uR"([-+−]?(?:\d{1,3}(?:,\d{3}){1,3}\.\d{1,8}|\d{1,12}(?:[
 const auto kSymbol = uR"(S\$|⭐\x{fe0f}?|[$€₽£¥₸₴₺₹₪₩₾₼֏₫฿₱₦₿★])"_s;
 const auto kName = uR"([℃℉]|°[CFKСФК]|fl\hoz|pound\hsterling|фунтов\hстерлингов|\p{L}{1,18}(?:[²2]|/\p{L}{1,3})?)"_s;
 const auto kClock = uR"((?:[01]?\d|2[0-3]):[0-5]\d)"_s;
-const auto kOffset = uR"((?:UTC|GMT|MSK|МСК)(?:[+−-](?:1[0-4]|\d)(?::[0-5]\d)?)?)"_s;
+const auto kOffset = uR"((?:UTC|GMT|MSK|МСК)(?:[+−-](?:1[0-4]|0?\d)(?::[0-5]\d)?)?)"_s;
 const auto kZone = kOffset + u"|PST|PDT|EST|EDT|CST|CDT|CET|CEST|EET|EEST|JST|IST|BST|KST|MST|MDT"_s;
 const auto kBoundary = uR"((?<![\p{L}\d_./,:@#]))"_s;
-const auto kQuantity = u"("_s + kSymbol + uR"(|[A-Z]{3,4})\h?()"_s
+// Price periods like USD/day are outside the amount. Preserve km/h and км/ч.
+const auto kPriceCode = uR"([A-Z]{3,4}(?=/(?:day|yr|mo|hr|мес|год|ч|час)(?!\p{L})))"_s;
+const auto kQuantity = u"([-+−]?(?:"_s + kSymbol + uR"(|[A-Z]{3,4}))\h?()"_s
 	+ kAmount + uR"()(?![.,:]\d)|()"_s + kAmount
-	+ uR"()\h?()"_s + kSymbol + u"|"_s + kName + u")"_s;
+	+ uR"()\h?()"_s + kSymbol + u"|"_s + kPriceCode + u"|"_s + kName + u")"_s;
 
 QString Currency(QStringView raw) {
 	static const auto aliases = [] {
@@ -194,6 +196,12 @@ std::optional<Hit> Quantity(
 		const Options &options,
 		bool prefix,
 		bool preview) {
+	const auto signedPrefix = prefix && (name.startsWith(u'+')
+		|| name.startsWith(u'-') || name.startsWith(u'−'));
+	const auto negative = signedPrefix && !name.startsWith(u'+');
+	if (signedPrefix) {
+		name = name.sliced(1);
+	}
 	const auto code = options.currency.isEmpty() ? QString() : Currency(name);
 	const auto unit = (options.units && !prefix && code.isEmpty())
 		? Measure(name, preview)
@@ -205,6 +213,9 @@ std::optional<Hit> Quantity(
 		.remove(QChar(0x202F)).replace(u'−', u'-');
 	const auto comma = raw.indexOf(u',');
 	const auto first = (raw.startsWith(u'+') || raw.startsWith(u'-')) ? 1 : 0;
+	if (signedPrefix && first) {
+		return std::nullopt;
+	}
 	if (comma > first && raw.size() - comma == 4 && comma - first <= 3
 			&& raw[first] != u'0') {
 		return std::nullopt;
@@ -216,7 +227,7 @@ std::optional<Hit> Quantity(
 		raw.replace(u',', u'.');
 	}
 	auto ok = false;
-	const auto amount = raw.toDouble(&ok);
+	const auto amount = (negative ? -1. : 1.) * raw.toDouble(&ok);
 	if (!ok || !std::isfinite(amount) || std::abs(amount) >= 1e15) {
 		return std::nullopt;
 	}
