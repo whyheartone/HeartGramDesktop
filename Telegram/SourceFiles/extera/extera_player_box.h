@@ -8,6 +8,10 @@
 class DocumentData;
 class QWidget;
 
+namespace Ui {
+class LayerManager;
+} // namespace Ui
+
 namespace Window {
 class SessionController;
 } // namespace Window
@@ -49,7 +53,8 @@ void ShowPlayerBox(not_null<Window::SessionController*> controller);
 void StackBelowPlayer(not_null<QWidget*> widget);
 void ShowPlayerScreen(not_null<Window::SessionController*> controller);
 void ShowPlayerSettingsBox(
-	not_null<Window::SessionController*> controller,
+	not_null<Ui::LayerManager*> layers,
+	int availableWidth,
 	const PlayerPalette &palette);
 
 } // namespace Extera

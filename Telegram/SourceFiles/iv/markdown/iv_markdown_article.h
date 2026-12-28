@@ -223,6 +223,8 @@ struct MarkdownArticlePaintContext final : Ui::ChatPaintContext {
 	MarkdownArticlePaintCaches caches;
 	PaintSelectionState selectionState;
 	PaintSearchState searchState;
+	Fn<void(QPainter&, const Ui::Text::String&, int, QRect, int, style::align)>
+		paintTextBackground;
 	const std::vector<MarkdownArticleSearchMatch> *quoteRanges = nullptr;
 	MarkdownArticleRevealPaintState *reveal = nullptr;
 	int hiddenTextSegmentIndex = -1;

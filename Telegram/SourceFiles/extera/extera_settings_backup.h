@@ -29,6 +29,7 @@ inline void MigrateAppearance(QJsonObject &values) {
 // Access keys, crash recovery and account-specific peer lists stay local.
 [[nodiscard]] inline bool LocalOnly(const QString &key) {
 	return key == u"plugins_safe_mode"_s
+		|| key == u"player_window_geometry"_s
 		|| key == u"ai_chat_key"_s
 		|| key == u"wsproxy_secret"_s
 		|| key == u"wsproxy_registered_port"_s

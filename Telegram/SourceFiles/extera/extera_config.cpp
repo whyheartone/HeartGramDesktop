@@ -181,6 +181,8 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"topbar_avatar"_q, true },
 		{ u"player_md3"_q, true },
 		{ u"player_mini_ring"_q, false },
+		{ u"player_mini_lyrics_animation"_q, 0 },
+		{ u"player_window_geometry"_q, QString() },
 		{ u"player_mode"_q, 0 },
 		{ u"player_rhythm"_q, true },
 		{ u"player_rhythm_beat"_q, 100 },

@@ -20,6 +20,8 @@ int main() {
 		{ u"bubble_in_dim"_s, 0 },
 		{ u"bubble_out_dim"_s, 0 },
 		{ u"player_rhythm"_s, true },
+		{ u"player_window_geometry"_s, QString() },
+		{ u"player_mini_lyrics_animation"_s, 0 },
 		{ u"player_font"_s, QString() },
 		{ u"plugins_safe_mode"_s, false },
 		{ u"ai_chat_key"_s, QString() },
@@ -29,6 +31,8 @@ int main() {
 	const auto source = QJsonObject{
 		{ u"wallpaper_snow"_s, true },
 		{ u"player_font"_s, u"Test font"_s },
+		{ u"player_window_geometry"_s, u"local"_s },
+		{ u"player_mini_lyrics_animation"_s, 2 },
 		{ u"plugins_safe_mode"_s, true },
 		{ u"ai_chat_key"_s, u"local"_s },
 		{ u"wsproxy_secret"_s, u"local"_s },
@@ -39,7 +43,10 @@ int main() {
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
 	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
 	const auto result = Read(defaults, data);
-	assert(result.size() == 10);
+	assert(result.size() == 11);
+	assert(result.value(u"player_mini_lyrics_animation"_s).toInt() == 2);
+	assert(!result.contains(u"player_window_geometry"_s));
+	assert(Read(defaults, R"({"player_window_geometry":"other"})").isEmpty());
 	assert(result.value(u"wallpaper_snow"_s).toBool());
 	assert(result.value(u"player_font"_s).toString() == u"Test font");
 	assert(result.value(u"am_enabled"_s) == QJsonValue(false));

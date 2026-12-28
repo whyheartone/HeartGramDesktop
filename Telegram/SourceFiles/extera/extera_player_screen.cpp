@@ -21,6 +21,7 @@
 #include "history/history_item.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
+#include "mainwindow.h"
 #include "media/audio/media_audio.h"
 #include "media/media_common.h"
 #include "media/player/media_player_instance.h"
@@ -38,6 +39,8 @@
 #include "ui/rhi/rhi_shader.h"
 #include "ui/effects/animation_value.h"
 #include "ui/rp_widget.h"
+#include "ui/widgets/rp_window.h"
+#include "ui/layers/layer_manager.h"
 #include "ui/text/format_values.h"
 #include "ui/ui_utility.h"
 #ifdef Q_OS_WIN
@@ -485,6 +488,11 @@ public:
 		Fn<void(float64)> apply);
 
 	void hideAnimated();
+	void moveAnchor(QRectF anchor) {
+		_anchor = anchor;
+		setGeometry(parentWidget()->rect());
+		update();
+	}
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -1188,12 +1196,13 @@ public:
 
 	void stackBelow(not_null<QWidget*> widget) {
 		if (widget->parentWidget() == parentWidget()) {
-			widget->stackUnder(_backdrop ? _backdrop->rpWidget() : this);
+			widget->stackUnder(_backdrop ? _backdrop.get() : this);
 		}
 	}
 
 	void close();
 	void finishClose();
+	[[nodiscard]] bool activate();
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -1237,8 +1246,12 @@ private:
 	void setCover(const PlayerCover &cover);
 	void updateCoverColors();
 	void refreshQueue();
+	void showTransition();
 	void setTransitionOpacity(float64 value);
 	void paintContent(QPainter &p, const QRegion &region);
+	void bindParent(not_null<Ui::RpWidget*> parent);
+	void switchWindow();
+	[[nodiscard]] Ui::RpWindow *playerWindow() const;
 	void createTitleTint();
 #ifdef Q_OS_WIN
 	void updateCaptionStyle();
@@ -1279,6 +1292,8 @@ private:
 	void updateControl(Id id);
 	[[nodiscard]] float64 seekProgressAt(float64 x) const;
 	[[nodiscard]] int queueRowAt(QPoint point) const;
+	[[nodiscard]] float64 queueOrigin(QRectF area, int count) const;
+	void clampQueueScroll();
 	[[nodiscard]] QRectF queueThumb() const;
 	void dragQueue(float64 y);
 	[[nodiscard]] const std::vector<int> &filteredQueue() const;
@@ -1320,6 +1335,10 @@ private:
 		float64 innerRadius = 0.);
 
 	const not_null<Window::SessionController*> _controller;
+	const QPointer<Ui::RpWidget> _mainParent;
+	QPointer<Ui::RpWindow> _detached;
+	rpl::lifetime _parentLifetime;
+	Ui::LayerManager _layers;
 	Geometry _g;
 
 	PlayerPalette _from;
@@ -1333,6 +1352,7 @@ private:
 	QImage _captionEdge;
 #endif
 	QPixmap _transition;
+	base::unique_qptr<Ui::RpWidget> _transitionLayer;
 	Ui::Animations::Basic _frames;
 	bool _shown = false;
 	bool _closing = false;
@@ -1380,7 +1400,7 @@ private:
 	bool _baseDirty = true;
 	QImage _baseSamples;
 	QImage _samples;
-	std::unique_ptr<Ui::RpWidgetWrap> _backdrop;
+	base::unique_qptr<QWidget> _backdrop;
 	QPixmap _coverScaled;
 	int _coverScaledSize = 0;
 	QPixmap _coverRounded;
@@ -1475,6 +1495,8 @@ Screen::Screen(
 	not_null<Window::SessionController*> controller)
 : RpWidget(parent)
 , _controller(controller)
+, _mainParent(parent.get())
+, _layers(this)
 , _rewindTimer([=] {
 	const auto now = crl::now();
 	const auto dt = now - _rewindLast;
@@ -1544,6 +1566,7 @@ Screen::Screen(
 		if (_modeValue == 2 && (_waitingForThumbs || !_search.isEmpty())) {
 			if (!_search.isEmpty()) {
 				_rowsSearch.reset();
+				clampQueueScroll();
 			}
 			_queueLayer = QPixmap();
 			update(stageRect().toAlignedRect());
@@ -1627,9 +1650,24 @@ Screen::Screen(
 		update();
 	});
 
-	parent->sizeValue(
-	) | rpl::on_next([=](QSize size) {
-		setGeometry(QRect(QPoint(), size));
+	_layers.setHideByBackgroundClick(true);
+	bindParent(parent);
+	// The body survives account switches. Destroy either player before
+	// the old controller and its session data become unavailable.
+	_controller->window().sessionControllerValue()
+		| rpl::skip(1)
+		| rpl::on_next([=] {
+			if (const auto host = _detached.data()) {
+				delete host;
+			} else {
+				delete this;
+			}
+		}, lifetime());
+	Core::App().passcodeLockChanges() | rpl::on_next([=](bool locked) {
+		if (locked) {
+			_showAnimation.stop();
+			finishClose();
+		}
 	}, lifetime());
 
 	const auto instance = Media::Player::instance();
@@ -1709,8 +1747,8 @@ Screen::Screen(
 			_selectContainer[int(id)].jump(_selectContainer[int(id)].target);
 		}
 	}
-	if (!anim::Disabled()) {
-		_transition = parent->grab();
+	if (!anim::Disabled() && !Extera::Bool(u"am_reduce_motion"_q)) {
+		_transition = playerWindow()->grab();
 	}
 	_previousFocus = QApplication::focusWidget();
 	// Creating the graphics surface may recreate the native window. Wait
@@ -1722,11 +1760,9 @@ Screen::Screen(
 	raise();
 	setFocus();
 	if (!_transition.isNull()) {
+		showTransition();
 		_showAnimation.start([=](float64 shown) {
 			setTransitionOpacity(shown);
-			if (shown >= 1.) {
-				_transition = QPixmap();
-			}
 		}, 0., 1., kShowDuration, anim::easeOutCubic);
 	}
 }
@@ -1738,17 +1774,136 @@ Screen::~Screen() {
 #endif
 }
 
-void Screen::setTransitionOpacity(float64 value) {
-	// Latch one value for both siblings, including the first and last paint.
-	_transitionOpacity = std::round(Clamp01(value) * 256.) / 256.;
-	if (_titleTint) {
-		_titleTint->update();
+void Screen::showTransition() {
+	// In Windows the title and the GPU body are siblings. Composite both
+	// through one surface so even their first and last frames are identical.
+	const auto host = playerWindow();
+	auto region = QRegion(QRect(mapTo(host, QPoint()), size()));
+	if (const auto title = host->titleWidget(); title && title->isVisible()) {
+		region += QRect(title->mapTo(host, QPoint()), title->size());
 	}
-	update();
+	_transitionLayer.reset(Ui::CreateChild<Ui::RpWidget>(host));
+	const auto overlay = _transitionLayer.get();
+	overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+	overlay->setGeometry(host->rect());
+	overlay->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(overlay);
+		p.setClipRegion(region);
+		p.setOpacity(_closing ? _transitionOpacity : 1. - _transitionOpacity);
+		p.drawPixmap(QPoint(), _transition);
+	}, overlay->lifetime());
+	overlay->show();
+	overlay->raise();
+}
+
+void Screen::setTransitionOpacity(float64 value) {
+	_transitionOpacity = Clamp01(value);
+	if (!_closing && _transitionOpacity >= 1.) {
+		_transitionLayer.reset();
+		_transition = QPixmap();
+	} else if (_transitionLayer) {
+		_transitionLayer->update();
+	}
+}
+
+void Screen::bindParent(not_null<Ui::RpWidget*> parent) {
+	parent->sizeValue() | rpl::on_next([=](QSize size) {
+		setGeometry(QRect(QPoint(), size));
+	}, _parentLifetime);
+}
+
+Ui::RpWindow *Screen::playerWindow() const {
+	return _detached ? _detached.data() : _controller->widget().get();
+}
+
+void ActivatePlayerHost(not_null<Ui::RpWindow*> host) {
+	if (host->isMinimized()) {
+		host->showNormal();
+	}
+	host->show();
+	host->raise();
+	host->activateWindow();
+}
+
+bool Screen::activate() {
+	if (_closing) {
+		// A second click during the fade must not focus a dying player.
+		if (_transitionLayer) {
+			_showAnimation.stop();
+			finishClose();
+		}
+		return false;
+	}
+	if (_detached) {
+		ActivatePlayerHost(_detached.data());
+	}
+	raise();
+	if (!_layers.setFocus()) {
+		setFocus();
+	}
+	return true;
+}
+
+void Screen::switchWindow() {
+	if (_closing || !_mainParent || Core::App().passcodeLocked()) {
+		return;
+	}
+	_showAnimation.stop();
+	setTransitionOpacity(1.);
+	stopRewind();
+	delete _speedPanel.data();
+	_parentLifetime.destroy();
+	hide();
+	_titleTint.reset();
+	// The GL surface belongs to its native window. Only move the controls,
+	// keeping playback, search, lyrics, scroll positions and loaded art alive.
+	_backdrop.reset();
+	const auto old = _detached.data();
+	if (old) {
+		_detached = nullptr;
+		setParent(_mainParent.data());
+		old->close();
+	} else {
+		const auto host = new Ui::RpWindow();
+		_detached = host;
+		host->setAttribute(Qt::WA_DeleteOnClose);
+		host->setAttribute(Qt::WA_QuitOnClose, false);
+		host->setTitle(Tr("HeartGram — Плеер", "HeartGram — Player"));
+		host->setMinimumSize(QSize(S(360), S(460)));
+		const auto saved = Extera::String(u"player_window_geometry"_q);
+		if (saved.isEmpty() || !host->restoreGeometry(QByteArray::fromBase64(saved.toLatin1()))) {
+			const auto available = _mainParent->screen()->availableGeometry()
+				.marginsRemoved(host->frameMargins());
+			auto initial = QRect(QPoint(), QSize(S(430), S(700)).boundedTo(available.size()));
+			initial.moveCenter(available.center());
+			host->setGeometry(initial);
+		}
+		host->events() | rpl::on_next([host, weak = QPointer<Screen>(this)](not_null<QEvent*> event) {
+			if (event->type() == QEvent::Close) {
+				if (weak && weak->_detached == host) {
+					weak->_closing = true;
+				}
+				Extera::Config::Instance().setString(u"player_window_geometry"_q,
+					QString::fromLatin1(host->saveGeometry().toBase64()));
+			}
+		}, host->lifetime());
+		setParent(host->body().get());
+	}
+	const auto parent = _detached ? _detached->body().get() : _mainParent.data();
+	bindParent(parent);
+	_queueLayer = _coverScaled = _coverRounded = QPixmap();
+	_layoutWidth = 0;
+	_backgroundDirty = _baseDirty = true;
+	createBackdrop();
+	createTitleTint();
+	show();
+	ActivatePlayerHost(playerWindow());
+	raise();
+	setFocus();
 }
 
 void Screen::createTitleTint() {
-	const auto title = _controller->widget()->titleWidget();
+	const auto title = playerWindow()->titleWidget();
 	if (!title) {
 		return;
 	}
@@ -1763,7 +1918,6 @@ void Screen::createTitleTint() {
 	tint->paintRequest(
 	) | rpl::on_next([=] {
 		auto p = QPainter(tint);
-		p.setOpacity(_transitionOpacity);
 #ifdef Q_OS_WIN
 		if (!_captionEdge.isNull()) {
 			p.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -1791,7 +1945,7 @@ void Screen::updateCaptionStyle() {
 	if (_closing || !_shown || !_titleTint || !_titleTint->isVisible()) {
 		return;
 	}
-	const auto window = _controller->widget();
+	const auto window = playerWindow();
 	const auto title = static_cast<Ui::Platform::TitleWidget*>(window->titleWidget());
 	if (!title) {
 		return;
@@ -1867,32 +2021,44 @@ void Screen::close() {
 	_showAnimation.stop();
 	_closing = true;
 	_frames.stop();
-	if (!_shown || anim::Disabled() || from < 0.05) {
+	if (_detached || !_shown || anim::Disabled()
+		|| Extera::Bool(u"am_reduce_motion"_q) || from < 0.05) {
 		finishClose();
 		return;
 	}
 	if (_speedPanel) {
 		_speedPanel->hide();
 	}
-	// Composite once at full opacity. Fading the backdrop and the controls
-	// separately lets the backdrop show through the cover and text twice.
+	_transitionLayer.reset();
+	const auto host = playerWindow();
 	const auto dpr = devicePixelRatioF();
-	_transition = QPixmap(size() * dpr);
+	_transition = QPixmap(host->size() * dpr);
 	if (_transition.isNull()) {
 		finishClose();
 		return;
 	}
 	_transition.setDevicePixelRatio(dpr);
+	_transition.fill(Qt::transparent);
 	{
 		auto p = QPainter(&_transition);
 		auto hq = PainterHighQualityEnabler(p);
+		if (const auto title = host->titleWidget(); title && title->isVisible()) {
+			p.drawPixmap(title->mapTo(host, QPoint()), title->grab());
+		}
+		p.translate(mapTo(host, QPoint()));
+		p.setClipRect(rect());
 		paintBackdropCpu(p);
 		paintContent(p, QRegion(rect()));
 	}
 	_colorAnimation.stop();
+	_titleTint.reset();
+#ifdef Q_OS_WIN
+	restoreCaptionStyle();
+#endif
 	if (_backdrop) {
-		_backdrop->rpWidget()->hide();
+		_backdrop->hide();
 	}
+	showTransition();
 	_showAnimation.start([=](float64 shown) {
 		setTransitionOpacity(shown);
 		if (shown <= 0.) {
@@ -1902,8 +2068,14 @@ void Screen::close() {
 }
 
 void Screen::finishClose() {
+	_closing = true;
+	_transitionLayer.reset();
 	_titleTint.reset();
 	_transition = QPixmap();
+	if (_detached) {
+		_detached->close();
+		return;
+	}
 	// Without this the focus chain hands the focus to the chats search
 	// field, which then opens the search.
 	const auto previous = _previousFocus;
@@ -1927,7 +2099,7 @@ void Screen::showEvent(QShowEvent *e) {
 	updateCaptionStyle();
 #endif
 	if (_backdrop && !_closing) {
-		_backdrop->rpWidget()->show();
+		_backdrop->show();
 	}
 	ensureFrames();
 }
@@ -1935,7 +2107,7 @@ void Screen::showEvent(QShowEvent *e) {
 void Screen::hideEvent(QHideEvent *e) {
 	_shown = false;
 	if (_backdrop) {
-		_backdrop->rpWidget()->hide();
+		_backdrop->hide();
 	}
 	if (_titleTint) {
 		_titleTint->hide();
@@ -1947,10 +2119,21 @@ void Screen::hideEvent(QHideEvent *e) {
 }
 
 void Screen::resizeEvent(QResizeEvent *e) {
+	if (_transitionLayer) {
+		_showAnimation.stop();
+		if (_closing) {
+			finishClose();
+			return;
+		}
+		setTransitionOpacity(1.);
+	}
 	computeGeometry();
+	if (_speedPanel) {
+		_speedPanel->moveAnchor(rectOf(Id::Speed));
+	}
 	_backgroundDirty = _baseDirty = true;
 	if (_backdrop) {
-		_backdrop->rpWidget()->setGeometry(geometry());
+		_backdrop->setGeometry(geometry());
 		updateBackdrop();
 	}
 }
@@ -1967,7 +2150,7 @@ void Screen::createBackdrop(bool forceRaster) {
 #endif
 	}
 	LOG(("Player: backdrop backend %1 (player_gpu %2).").arg(int(backend)).arg(Extera::Bool(u"player_gpu"_q) ? 1 : 0));
-	_backdrop = Ui::GL::CreateSurface(parentWidget(), Ui::GL::ChosenRenderer{
+	auto surface = Ui::GL::CreateSurface(parentWidget(), Ui::GL::ChosenRenderer{
 		.renderer = std::make_unique<BackdropRenderer>(
 			[=](QSize size) { return backdropState(size); },
 			[=](QPainter &p) { paintBackdropCpu(p); },
@@ -1981,7 +2164,9 @@ void Screen::createBackdrop(bool forceRaster) {
 		.backend = backend,
 	});
 	_raster = (backend == Ui::GL::Backend::Raster);
-	const auto widget = _backdrop->rpWidget();
+	// A top-level player can destroy the lower sibling before Screen.
+	const auto widget = surface.release()->rpWidget();
+	_backdrop.reset(widget);
 	widget->setAttribute(Qt::WA_TransparentForMouseEvents);
 	// Both shaders write alpha 1 everywhere, including the fallback clear.
 	// Keep the chat and its animated stickers out of backdrop repaints.
@@ -2010,7 +2195,7 @@ void Screen::updateBackdrop(bool baseChanged) {
 	}
 #endif
 	if (_backdrop) {
-		_backdrop->rpWidget()->update();
+		_backdrop->update();
 	}
 }
 
@@ -2126,6 +2311,11 @@ void Screen::computeGeometry() {
 		g.coverTop = g.headerBottom
 			+ ((g.titleTop - g.headerBottom) - g.coverSize) / 2.;
 		g.stageBottom = g.titleTop - S(16);
+		if (h < S(500)) {
+			// Leave room for at least one full row below the search field.
+			g.stageTop = g.headerBottom;
+			g.stageBottom = g.titleTop - S(8);
+		}
 	} else {
 		const auto half = w / 2;
 		const auto shift = std::clamp(_panelShift.value, -1., 1.);
@@ -2155,6 +2345,9 @@ void Screen::computeGeometry() {
 	g.textWidth = g.paneWidth - S(20) * 2 - S(48);
 	const auto stage = stageRect().toAlignedRect();
 	if (oldStage.size() != stage.size()) {
+		if (_modeValue == 2) {
+			clampQueueScroll();
+		}
 		_queueLayer = QPixmap();
 	} else if (!_equalizerRect.isEmpty()) {
 		_equalizerRect.translate(stage.topLeft() - oldStage.topLeft());
@@ -2326,6 +2519,9 @@ void Screen::refreshQueue() {
 	_rowsSearch.reset();
 	_queueLayer = QPixmap();
 	_queue = Media::Player::instance()->playlistView(AudioMsgId::Type::Song);
+	if (_modeValue == 2) {
+		clampQueueScroll();
+	}
 }
 
 const std::vector<int> &Screen::filteredQueue() const {
@@ -2893,14 +3089,31 @@ void Screen::dragQueue(float64 y) {
 	update(area.toAlignedRect());
 }
 
+void Screen::clampQueueScroll() {
+	const auto limit = std::max(0., float64(filteredQueue().size()) * S(56)
+		- queueRectOf(Id::QueueRow).height());
+	if (_queueScroll.target > limit || _queueScroll.value > limit) {
+		_queueScroll.jump(std::min(_queueScroll.target, limit));
+		_queueLayer = QPixmap();
+	}
+}
+
+float64 Screen::queueOrigin(QRectF area, int count) const {
+	// Snap the whole list once, so hinted glyphs and covers move together.
+	const auto limit = std::max(0., float64(count) * S(56) - area.height());
+	const auto offset = std::clamp(_queueScroll.value, 0., limit);
+	const auto ratio = devicePixelRatioF();
+	return std::round((area.top() - offset) * ratio) / ratio;
+}
+
 int Screen::queueRowAt(QPoint point) const {
 	const auto area = rectOf(Id::QueueRow);
 	if (!area.contains(point)) {
 		return -1;
 	}
 	const auto &rows = filteredQueue();
-	const auto index = int((point.y() - area.top() + _queueScroll.value)
-		/ S(56));
+	const auto origin = queueOrigin(area, int(rows.size()));
+	const auto index = int(std::floor((point.y() + 0.5 - origin) / S(56)));
 	return (index >= 0 && index < int(rows.size())) ? rows[index] : -1;
 }
 
@@ -3222,45 +3435,63 @@ void Screen::toggleSaved() {
 }
 
 void Screen::showMoreMenu() {
-	const auto item = currentItem();
-	if (!item) {
-		return;
-	}
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	const auto controller = _controller;
-	const auto fullId = item->fullId();
 	const auto weak = QPointer<Screen>(this);
 	_menu->addAction(
-		saved()
-			? Tr("Убрать из профиля", "Remove from profile")
-			: Tr("Сохранить в профиль", "Save to profile"),
-		[=] { if (weak) { weak->toggleSaved(); } },
-		&st::menuIconProfile);
-	_menu->addAction(
-		Tr("Переслать", "Forward"),
+		_detached
+			? Tr("Вернуть в основное окно", "Move back to main window")
+			: Tr("Открыть в отдельном окне", "Open in separate window"),
 		[=] {
-			Window::ShowForwardMessagesBox(
-				controller,
-				MessageIdsList{ fullId });
-		},
-		&st::menuIconForward);
-	_menu->addAction(
-		Tr("Показать в чате", "Show in chat"),
-		[=] {
-			if (const auto message = controller->session().data().message(
-					fullId)) {
-				if (weak) {
-					weak->close();
-				}
-				controller->showMessage(message);
+			if (weak) {
+				QMetaObject::invokeMethod(weak.data(), [=] {
+					weak->switchWindow();
+				}, Qt::QueuedConnection);
 			}
 		},
-		&st::menuIconShowInChat);
-	_menu->addSeparator();
+		&st::menuIconNewWindow);
 	_menu->addAction(
 		Tr("Настройки плеера", "Player settings"),
-		[=] { ShowPlayerSettingsBox(controller, pal()); },
+		[=] {
+			if (weak) {
+				ShowPlayerSettingsBox(&weak->_layers, weak->width(), weak->pal());
+			}
+		},
 		&st::menuIconSettings);
+	if (const auto item = currentItem()) {
+		_menu->addSeparator();
+		const auto controller = _controller;
+		const auto fullId = item->fullId();
+		_menu->addAction(
+			saved()
+				? Tr("Убрать из профиля", "Remove from profile")
+				: Tr("Сохранить в профиль", "Save to profile"),
+			[=] { if (weak) { weak->toggleSaved(); } },
+			&st::menuIconProfile);
+		_menu->addAction(
+			Tr("Переслать", "Forward"),
+			[=] {
+				if (weak && weak->_detached) {
+					ActivatePlayerHost(controller->widget().get());
+				}
+				Window::ShowForwardMessagesBox(
+					controller,
+					MessageIdsList{ fullId });
+			},
+			&st::menuIconForward);
+		_menu->addAction(
+			Tr("Показать в чате", "Show in chat"),
+			[=] {
+				if (const auto message = controller->session().data().message(
+						fullId)) {
+					if (weak) {
+						weak->close();
+					}
+					controller->showMessage(message);
+					ActivatePlayerHost(controller->widget().get());
+				}
+			},
+			&st::menuIconShowInChat);
+	}
 	_menu->popup(mapToGlobal(rectOf(Id::More).bottomRight().toPoint()));
 }
 
@@ -3330,11 +3561,15 @@ void Screen::wheelEvent(QWheelEvent *e) {
 		const auto max = std::max(
 			0.,
 			float64(rows * S(56)) - rectOf(Id::QueueRow).height());
-		_queueScroll.to(std::clamp(
-			_queueScroll.target - distance,
-			0.,
-			max));
-		ensureFrames();
+		const auto target = std::clamp(_queueScroll.target - distance, 0., max);
+		if (anim::Disabled() || !e->pixelDelta().isNull()) {
+			_queueScroll.jump(target);
+			_queueLayer = QPixmap();
+			update(stageRect().toAlignedRect());
+		} else {
+			_queueScroll.to(target);
+			ensureFrames();
+		}
 	} else if (_modeValue == 1 && stageRect().contains(e->position())) {
 		if (!_lyrics.empty() && _lyrics.front().at != kPlainLine) {
 			if (!_manualScrollHold.isActive()) {
@@ -3439,19 +3674,10 @@ void Screen::paintButtonShape(
 }
 
 void Screen::paintEvent(QPaintEvent *e) {
-	auto p = QPainter(this);
-	auto hq = PainterHighQualityEnabler(p);
-	const auto shown = _transitionOpacity;
 	if (!_closing) {
-		p.save();
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
 		paintContent(p, e->region());
-		p.restore();
-	}
-	// On entry the old chat is above the complete player. On exit the
-	// complete player is above the live chat. Both share the title's clock.
-	if (!_transition.isNull()) {
-		p.setOpacity(_closing ? shown : 1. - shown);
-		p.drawPixmap(rect(), _transition);
 	}
 }
 
@@ -3838,11 +4064,9 @@ void Screen::paintHeader(QPainter &p, const PlayerPalette &c) {
 	const auto collapse = rectOf(Id::Collapse);
 	paintButtonShape(p, Id::Collapse, collapse, c.text, QColor(), QColor(), false, D(12.), D(12.));
 	DrawIcon(p, u"arrow_more.png"_q, collapse.center(), S(24), c.text);
-	if (currentItem()) {
-		const auto more = rectOf(Id::More);
-		paintButtonShape(p, Id::More, more, c.text, QColor(), QColor(), false, D(12.), D(12.));
-		DrawIcon(p, u"ic_ab_other.png"_q, more.center(), S(24), c.text);
-	}
+	const auto more = rectOf(Id::More);
+	paintButtonShape(p, Id::More, more, c.text, QColor(), QColor(), false, D(12.), D(12.));
+	DrawIcon(p, u"ic_ab_other.png"_q, more.center(), S(24), c.text);
 	const auto width = _g.contentWidth - S(68) * 2;
 	const auto left = _g.contentLeft + S(68);
 	const auto count = int(_queue.items.size());
@@ -4537,7 +4761,8 @@ void Screen::paintQueue(
 	const auto stage = stageRect().toAlignedRect();
 	p.save();
 	p.setOpacity(p.opacity() * alpha);
-	p.translate(0, (1. - Clamp01(_queueAlpha.value)) * D(16.));
+	const auto shift = (1. - Clamp01(_queueAlpha.value)) * D(16.);
+	p.translate(0, std::round(shift * devicePixelRatioF()) / devicePixelRatioF());
 
 	// The cache is stage-local. Slide the whole page while the panel opens
 	// and keep the live equalizer out of its pixels.
@@ -4618,17 +4843,20 @@ void Screen::paintQueueRows(
 	const auto &rows = filteredQueue();
 	const auto owner = _id.audio() ? &_id.audio()->owner() : nullptr;
 	const auto rowHeight = S(56);
-	const auto scroll = std::clamp(
-		_queueScroll.value,
-		0.,
-		std::max(0., float64(int(rows.size()) * rowHeight) - area.height()));
+	const auto origin = queueOrigin(area, int(rows.size()));
 	const auto side = int(area.left()) + S(20);
 	const auto titleFont = Font(15, true);
 	const auto subFont = Font(13, false);
+	const auto ratio = p.device()->devicePixelRatioF();
+	const auto baseline = [=](int offset) {
+		return std::round(offset * ratio) / ratio;
+	};
+	const auto titleY = baseline(S(9) + titleFont->ascent);
+	const auto artistY = baseline(S(29) + subFont->ascent);
 	_equalizerRect = QRectF();
-	const auto first = std::max(0, int(scroll / rowHeight) - 1);
+	const auto first = std::max(0, int((area.top() - origin) / rowHeight) - 1);
 	for (auto k = first; k < int(rows.size()); ++k) {
-		const auto top = area.top() + k * rowHeight - scroll;
+		const auto top = origin + k * rowHeight;
 		if (top > area.bottom()) {
 			break;
 		}
@@ -4701,10 +4929,10 @@ void Screen::paintQueueRows(
 		const auto textWidth = int(area.right()) - textLeft - S(20);
 		p.setPen(current ? c.accent : c.text);
 		p.setFont(titleFont->f);
-		p.drawText(QRectF(textLeft, top + S(9), textWidth, titleFont->height), Qt::AlignLeft | Qt::AlignVCenter, titleFont->elided(title, textWidth));
+		p.drawText(QPointF(textLeft, top + titleY), titleFont->elided(title, textWidth));
 		p.setPen(c.textSecondary);
 		p.setFont(subFont->f);
-		p.drawText(QRectF(textLeft, top + S(29), textWidth, subFont->height), Qt::AlignLeft | Qt::AlignVCenter, subFont->elided(subtitle, textWidth));
+		p.drawText(QPointF(textLeft, top + artistY), subFont->elided(subtitle, textWidth));
 	}
 	if (const auto thumb = queueThumb(); !thumb.isEmpty()) {
 		const auto margin = (_queueGrab >= 0.) ? D(4.) : D(5.5);
@@ -4729,9 +4957,7 @@ void StackBelowPlayer(not_null<QWidget*> widget) {
 
 void ShowPlayerScreen(not_null<Window::SessionController*> controller) {
 	auto &current = CurrentScreen();
-	if (current) {
-		current->raise();
-		current->setFocus();
+	if (current && current->activate()) {
 		return;
 	}
 	controller->content()->dismissPlayerPlaylist();

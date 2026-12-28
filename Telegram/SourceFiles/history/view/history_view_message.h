@@ -36,6 +36,8 @@ class ViewButton;
 class WebPage;
 class TranscribeButton;
 class Message;
+struct MessageInlineValues;
+struct RichInlineValues;
 
 namespace Reactions {
 class InlineList;
@@ -102,6 +104,7 @@ struct HistoryMessageRichPage
 	std::unique_ptr<Host> host;
 
 	Iv::Markdown::MarkdownArticle article;
+	mutable std::shared_ptr<RichInlineValues> inlineValues;
 	Iv::Markdown::MarkdownArticleThinkingPaintCache thinkingPaintCache;
 	std::unique_ptr<Ui::TornEdgeCache> tornEdges;
 	rpl::lifetime highlightReadyLifetime;
@@ -323,14 +326,13 @@ public:
 private:
 	struct CommentsButton;
 	struct LinkRipple;
-	struct InlineValues;
 
-	[[nodiscard]] InlineValues *inlineValues() const;
+	[[nodiscard]] MessageInlineValues *inlineValues() const;
 	[[nodiscard]] ClickHandlerPtr inlineLink(
+		const std::shared_ptr<MessageInlineValues> &values,
 		int symbol,
 		QPoint point,
 		QPoint origin) const;
-	void paintInlineValues(QPainter &p, QRect rect, int width, QColor color) const;
 	struct FromNameStatus;
 	struct RightAction;
 
@@ -566,7 +568,7 @@ private:
 	mutable std::unique_ptr<ViewButton> _viewButton;
 	std::unique_ptr<TopicButton> _topicButton;
 	mutable std::unique_ptr<LinkRipple> _linkRipple;
-	mutable std::shared_ptr<InlineValues> _inlineValues;
+	mutable std::shared_ptr<MessageInlineValues> _inlineValues;
 	mutable uint32 _inlineRevision = 0;
 	mutable QPoint _linkRippleLastPoint;
 	mutable std::unique_ptr<CommentsButton> _comments;

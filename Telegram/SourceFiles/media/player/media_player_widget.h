@@ -124,6 +124,8 @@ private:
 	void updateTimeLabel();
 	void requestLyrics(not_null<DocumentData*> document);
 	void updateLyrics(crl::time position);
+	void showMiniText(const QString &lyric = QString());
+	void moveMiniText();
 	[[nodiscard]] bool miniStyle() const;
 	[[nodiscard]] bool ringProgress() const;
 	[[nodiscard]] QRect ringRect() const;
@@ -190,6 +192,8 @@ private:
 	std::vector<Extera::LyricLine> _lyrics;
 	TextWithEntities _titleText;
 	int _lyricIndex = -2;
+	int _lyricOffset = 0;
+	Ui::Animations::Simple _lyricAnimation;
 	QRgb _miniSeed = qRgb(128, 128, 128);
 	QColor _miniBackground;
 	QColor _miniAccent;

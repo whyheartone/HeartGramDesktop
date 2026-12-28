@@ -24,7 +24,6 @@
 #include "media/media_common.h"
 #include "media/player/media_player_instance.h"
 #include "settings/settings_common.h"
-#include "ui/widgets/labels.h"
 #include "ui/widgets/continuous_sliders.h"
 #include "styles/style_layers.h"
 #include "styles/style_media_player.h"
@@ -34,6 +33,7 @@
 #include "ui/effects/animation_value.h"
 #include "ui/image/image.h"
 #include "ui/layers/generic_box.h"
+#include "ui/layers/layer_manager.h"
 #include "ui/painter.h"
 #include "ui/rp_widget.h"
 #include "ui/text/format_values.h"
@@ -322,13 +322,16 @@ namespace {
 	return Extera::Text(QString::fromUtf8(ru), QString::fromUtf8(en));
 }
 
-void ShowPlayerSettings(
-		not_null<Window::SessionController*> controller,
+} // namespace
+
+void ShowPlayerSettingsBox(
+		not_null<Ui::LayerManager*> layers,
+		int availableWidth,
 		const PlayerPalette &palette) {
 	const auto scale = [](int value) { return style::ConvertScale(value); };
 	const auto width = std::min(scale(440),
-		std::max(1, controller->widget()->width() - scale(24)));
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		std::max(1, availableWidth - scale(24)));
+	layers->showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		struct Style {
 			style::owned_color surface;
 			style::owned_color text;
@@ -340,6 +343,9 @@ void ShowPlayerSettings(
 			style::owned_color transparent;
 			style::Box box = st::defaultBox;
 			style::SettingsButton row = st::settingsButtonNoIcon;
+			style::SettingsSlider tabs = st::defaultTabsSlider;
+			style::SettingsSlider choices = st::settingsSlider;
+			style::MediaSlider slider = st::settingsScale;
 		};
 		auto hover = palette.text;
 		hover.setAlpha(23);
@@ -361,7 +367,16 @@ void ShowPlayerSettings(
 		skin->row.textBgOver = skin->hover.color();
 		skin->row.textFg = skin->text.color();
 		skin->row.textFgOver = skin->text.color();
-		skin->row.padding = style::margins(scale(16), scale(12), scale(16), scale(12));
+		skin->row.padding = style::margins(scale(16), scale(9), scale(16), scale(9));
+		for (const auto slider : { &skin->tabs, &skin->choices }) {
+			slider->labelFg = skin->secondary.color();
+			slider->labelFgActive = skin->accent.color();
+			slider->barFgActive = skin->accent.color();
+			slider->rippleBg = slider->rippleBgActive = skin->hover.color();
+		}
+		skin->choices.barFg = skin->track.color();
+		skin->slider.activeFg = skin->slider.activeFgOver = skin->accent.color();
+		skin->slider.inactiveFg = skin->slider.inactiveFgOver = skin->track.color();
 		for (const auto toggle : { &skin->row.toggle, &skin->row.toggleOver }) {
 			toggle->toggledBg = skin->onAccent.color();
 			toggle->toggledFg = skin->accent.color();
@@ -370,27 +385,50 @@ void ShowPlayerSettings(
 		}
 		box->setStyle(skin->box);
 		box->setWidth(width);
-		box->setMaxHeight(scale(640));
+		// Keep the tabs under the pointer while rows expand and pages change.
+		box->setMinHeight(scale(328));
+		box->setMaxHeight(scale(328));
 		box->setTitle(rpl::single(Tr("Настройки плеера", "Player settings")));
-		const auto add = [&](const QString &key, const QString &title) {
-			const auto button = box->addRow(
-				object_ptr<Ui::SettingsButton>(
+		const auto tabs = box->setPinnedToTopContent(
+			object_ptr<Ui::SettingsSlider>(box, skin->tabs));
+		tabs->setSections(std::vector<QString>{
+			Tr("Плеер", "Player"),
+			Tr("Текст", "Lyrics"),
+			Tr("Фон", "Background"),
+		});
+		const auto page = [&](int index) {
+			const auto wrap = box->addRow(
+				object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
 					box,
-					rpl::single(title),
-					skin->row),
+					object_ptr<Ui::VerticalLayout>(box)),
 				style::margins());
-			button->toggleOn(rpl::single(Extera::Bool(key)));
+			wrap->toggle(index == 0, anim::type::instant);
+			tabs->sectionActivated(
+			) | rpl::on_next([=](int active) {
+				wrap->toggle(index == active, anim::type::instant);
+			}, wrap->lifetime());
+			return wrap->entity();
+		};
+		const auto add = [&](
+				Ui::VerticalLayout *parent,
+				const QString &key,
+				const QString &title) {
+			const auto button = parent->add(
+				object_ptr<Ui::SettingsButton>(parent, rpl::single(title), skin->row));
+			button->toggleOn(Extera::Config::Instance().boolChanges(key));
 			button->setAllowTextLines();
 			button->toggledChanges(
 			) | rpl::on_next([=](bool value) {
 				Extera::Config::Instance().setBool(key, value);
 			}, button->lifetime());
 		};
-		add(u"player_cover_color"_q, Tr("Цвета обложки", "Cover colors"));
-		add(u"player_rhythm"_q, Tr("Фон в такт музыке", "Background to the beat"));
-		const auto control = [&](QString key, QString title, QString enabledBy = {}) {
+		const auto control = [&](
+				Ui::VerticalLayout *parent,
+				const QString &key,
+				const QString &title,
+				const QString &enabledBy) {
 			auto row = Settings::MakeSliderWithLabel(
-				box, st::settingsScale, st::settingsScaleLabel, scale(8), scale(145), true);
+				parent, skin->slider, st::settingsScaleLabel, scale(8), scale(130), true);
 			const auto label = row.label;
 			label->setTextColorOverride(palette.text);
 			const auto show = [=](int value) {
@@ -398,48 +436,74 @@ void ShowPlayerSettings(
 			};
 			const auto value = std::clamp(Extera::Int(key), 0, 200);
 			show(value);
+			const auto apply = [=](int v) {
+				show(v);
+				Extera::Config::Instance().setInt(key, v);
+			};
 			row.slider->setMaterialStyle(Extera::Bool(u"md3_sliders"_q));
-			row.slider->setPseudoDiscrete(41, [](int i) { return i * 5; }, value,
-				[=](int v) { show(v); Extera::Config::Instance().setInt(key, v); },
-				[=](int v) { show(v); Extera::Config::Instance().setInt(key, v); });
+			row.slider->setPseudoDiscrete(41, [](int i) { return i * 5; }, value, apply, apply);
 			const auto padding = style::margins(scale(16), scale(8), scale(16), scale(8));
-			if (enabledBy.isEmpty()) {
-				box->addRow(std::move(row.widget), padding);
-			} else {
-				box->addRow(
-					object_ptr<Ui::SlideWrap<>>(box, std::move(row.widget), padding),
-					style::margins()
-				)->toggleOn(Extera::Config::Instance().boolChanges(enabledBy))->finishAnimating();
-			}
+			parent->add(object_ptr<Ui::SlideWrap<>>(parent, std::move(row.widget), padding))
+				->toggleOn(Extera::Config::Instance().boolChanges(enabledBy))
+				->finishAnimating();
 		};
-		control(u"player_rhythm_beat"_q, Tr("Пульсация", "Pulse"));
-		control(u"player_rhythm_speed"_q, Tr("Скорость", "Motion speed"));
-		control(u"player_rhythm_light"_q, Tr("Вспышки", "Flashes"));
-		add(
-			u"player_live_gradient"_q,
-			Tr("Живой градиент", "Live gradient"));
-		add(
-			u"player_gpu"_q,
-			Tr(
-				"Фон на GPU (после переоткрытия)",
-				"GPU background (after reopening)"));
-		add(u"player_lyrics"_q, Tr("Тексты из сети", "Lyrics from the network"));
-		add(
-			u"player_line_progress"_q,
-			Tr("Прогресс строки", "Line progress"));
-		add(u"player_lyrics_left"_q, Tr("Текст песни слева", "Lyrics on the left"));
-		add(u"player_queue_right"_q, Tr("Очередь справа", "Queue on the right"));
-		add(u"player_lyrics_soft_glow"_q, Tr("Мягкое свечение текста песни", "Soft lyric glow"));
-		control(u"player_lyrics_glow_strength"_q,
+
+		const auto heading = [&](Ui::VerticalLayout *parent, const QString &title) {
+			parent->add(
+				object_ptr<Ui::FlatLabel>(parent, title),
+				style::margins(scale(16), scale(12), scale(16), scale(4))
+			)->setTextColorOverride(palette.accent);
+		};
+
+		const auto player = page(0);
+		heading(player, Tr("На широком экране", "On wide screens"));
+		add(player, u"player_queue_right"_q, Tr("Очередь справа", "Queue on the right"));
+		add(player, u"player_lyrics_left"_q, Tr("Текст песни слева", "Lyrics on the left"));
+		heading(player, Tr("Шрифт и звук", "Font and sound"));
+		add(player, u"player_google_sans"_q, Tr("Google Sans во всём плеере", "Google Sans throughout the player"));
+		add(player, u"player_lyrics_google_sans"_q, Tr("Google Sans для текста песни", "Google Sans for lyrics"));
+		add(player, u"player_change_pitch"_q, Tr("Менять тон вместе со скоростью", "Adjust pitch with speed"));
+
+		const auto lyrics = page(1);
+		add(lyrics, u"player_lyrics"_q, Tr("Искать текст песни в сети", "Look up lyrics online"));
+		add(lyrics, u"player_line_progress"_q, Tr("Подсвечивать слова", "Highlight sung words"));
+		add(lyrics, u"player_lyrics_soft_glow"_q, Tr("Мягкое свечение", "Soft glow"));
+		control(lyrics, u"player_lyrics_glow_strength"_q,
 			Tr("Сила свечения", "Glow strength"), u"player_lyrics_soft_glow"_q);
-		add(u"player_lyrics_google_sans"_q, Tr("Google Sans в тексте песни", "Google Sans for lyrics"));
-		add(u"player_google_sans"_q, Tr("Google Sans во всём плеере", "Google Sans throughout the player"));
-		add(u"player_change_pitch"_q, Tr("Менять тон", "Change pitch"));
+
+		heading(lyrics, Tr("Смена строки в мини-плеере", "Mini player lyric transition"));
+		const auto choices = lyrics->add(
+			object_ptr<Ui::SettingsSlider>(lyrics, skin->choices),
+			style::margins(scale(16), 0, scale(16), scale(8)));
+		const auto animation = u"player_mini_lyrics_animation"_q;
+		choices->setSections(std::vector<QString>{
+			Tr("Выкл.", "Off"),
+			Tr("Плавно", "Fade"),
+			Tr("Сдвиг вверх", "Slide up"),
+		});
+		choices->setActiveSectionFast(std::clamp(Extera::Int(animation), 0, 2));
+		choices->sectionActivated(
+		) | rpl::on_next([=](int index) {
+			Extera::Config::Instance().setInt(animation, index);
+		}, choices->lifetime());
+
+		const auto background = page(2);
+		add(background, u"player_cover_color"_q, Tr("Цвета обложки", "Cover colors"));
+		add(background, u"player_live_gradient"_q, Tr("Живой градиент", "Live gradient"));
+		const auto rhythm = u"player_rhythm"_q;
+		add(background, rhythm, Tr("Фон в такт музыке", "Background to the beat"));
+		control(background, u"player_rhythm_beat"_q, Tr("Пульсация", "Pulse"), rhythm);
+		control(background, u"player_rhythm_speed"_q, Tr("Скорость", "Motion speed"), rhythm);
+		control(background, u"player_rhythm_light"_q, Tr("Вспышки", "Flashes"), rhythm);
+		add(background, u"player_gpu"_q,
+			Tr("Фон на GPU (после переоткрытия)", "GPU background (after reopening)"));
+		tabs->sectionActivated(
+		) | rpl::on_next([=](int) {
+			box->scrollToY(0);
+		}, box->lifetime());
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 	}));
 }
-
-} // namespace
 
 void LoadPlayerCover(
 		not_null<DocumentData*> document,
@@ -500,12 +564,6 @@ void LoadPlayerCover(
 		}
 		return (++*tries < 400);
 	}) | rpl::start(*holder);
-}
-
-void ShowPlayerSettingsBox(
-		not_null<Window::SessionController*> controller,
-		const PlayerPalette &palette) {
-	ShowPlayerSettings(controller, palette);
 }
 
 void ShowPlayerBox(not_null<Window::SessionController*> controller) {

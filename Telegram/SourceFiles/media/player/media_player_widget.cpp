@@ -156,6 +156,27 @@ Widget::Widget(
 		u"player_cover_color"_q
 	) | rpl::on_next([=](bool) { refreshMiniCover(); }, lifetime());
 
+	Extera::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"player_lyrics"_q && _type == AudioMsgId::Type::Song) {
+			const auto current = instance()->current(_type);
+			if (current.audio() && current.audio() == _lastSongId.audio()) {
+				_lyrics.clear();
+				_lyricIndex = -2;
+				showMiniText();
+				requestLyrics(current.audio());
+			}
+		} else if ((key == u"player_mini_lyrics_animation"_q
+				|| key == u"am_reduce_motion"_q
+				|| key == u"weak_device_mode"_q)
+			&& _lyricAnimation.animating()) {
+			_lyricAnimation.stop();
+			_nameLabel->setOpacity(1.);
+			_lyricOffset = 0;
+			moveMiniText();
+		}
+	}, lifetime());
+
 	_volumeToggle->setAccessibleName(tr::lng_ringtones_box_volume(tr::now));
 	_repeatToggle->setAccessibleName(tr::lng_schedule_repeat_label(tr::now));
 	_orderToggle->setAccessibleName(tr::lng_sr_playback_order(tr::now));
@@ -920,7 +941,7 @@ void Widget::updateLabelsGeometry() {
 		- left
 		- getNameRight();
 	_nameLabel->resizeToNaturalWidth(widthForName);
-	_nameLabel->moveToLeft(left, st::mediaPlayerNameTop - st::mediaPlayerName.style.font->ascent);
+	moveMiniText();
 
 	const auto right = getTimeRight();
 	_timeLabel->moveToRight(right, st::mediaPlayerNameTop - st::mediaPlayerTime.font->ascent);
@@ -1054,8 +1075,7 @@ void Widget::handleSongUpdate(const TrackState &state) {
 		_lyricsPaused = !showPause;
 		_lyricIndex = -2;
 		if (_lyricsPaused && !_lyrics.empty()) {
-			_nameLabel->setMarkedText(_titleText);
-			updateLabelsGeometry();
+			showMiniText();
 		}
 	}
 	updateTimeText(state);
@@ -1113,6 +1133,11 @@ void Widget::handleSongChange() {
 			!= _controller->session().uniqueId());
 	if (!current || !document) {
 		_lastSongId = AudioMsgId();
+		if (_lyricsLoader) {
+			_lyricsLoader->cancel();
+		}
+		_lyrics.clear();
+		showMiniText();
 		refreshMiniCover();
 		return;
 	}
@@ -1132,13 +1157,16 @@ void Widget::handleSongChange() {
 		textWithEntities = Ui::Text::FormatSongNameFor(document)
 			.textWithEntities(true);
 	}
-	_nameLabel->setMarkedText(textWithEntities);
 	_titleText = textWithEntities;
 	_lyrics.clear();
 	_lyricIndex = -2;
+	_lastPosition = 0;
+	showMiniText();
 	refreshMiniCover();
 	if (_type == AudioMsgId::Type::Song) {
 		requestLyrics(document);
+	} else if (_lyricsLoader) {
+		_lyricsLoader->cancel();
 	}
 	handlePlaylistUpdate();
 	updateLabelsGeometry();
@@ -1177,8 +1205,7 @@ void Widget::updateLyrics(crl::time position) {
 	if (_lyrics.front().at == Extera::kPlainLine) {
 		if (_lyricIndex != -1) {
 			_lyricIndex = -1;
-			_nameLabel->setMarkedText(_titleText);
-			updateLabelsGeometry();
+			showMiniText();
 		}
 		return;
 	}
@@ -1194,12 +1221,45 @@ void Widget::updateLyrics(crl::time position) {
 		return;
 	}
 	_lyricIndex = index;
-	if (index < 0 || _lyrics[index].text.isEmpty()) {
+	showMiniText(index < 0 ? QString() : _lyrics[index].text);
+}
+
+void Widget::moveMiniText() {
+	_nameLabel->moveToLeft(
+		getNameLeft(),
+		st::mediaPlayerNameTop - st::mediaPlayerName.style.font->ascent + _lyricOffset);
+}
+
+void Widget::showMiniText(const QString &lyric) {
+	_lyricAnimation.stop();
+	if (lyric.isEmpty()) {
 		_nameLabel->setMarkedText(_titleText);
 	} else {
-		_nameLabel->setText(_lyrics[index].text);
+		_nameLabel->setText(lyric);
 	}
-	updateLabelsGeometry();
+	_nameLabel->resizeToNaturalWidth(width() - getNameLeft() - getNameRight());
+
+	const auto mode = lyric.isEmpty()
+		? 0
+		: Extera::Int(u"player_mini_lyrics_animation"_q);
+	const auto animate = (mode == 1 || mode == 2)
+		&& isVisible() && !window()->isMinimized() && !anim::Disabled()
+		&& !Extera::Bool(u"am_reduce_motion"_q)
+		&& !Extera::Bool(u"weak_device_mode"_q);
+	const auto shift = (animate && mode == 2) ? style::ConvertScale(5) : 0;
+	_lyricOffset = shift;
+	moveMiniText();
+	_nameLabel->setOpacity(animate ? 0. : 1.);
+	if (animate) {
+		_lyricAnimation.start([=](float64 value) {
+			_nameLabel->setOpacity(value);
+			const auto offset = int(base::SafeRound(shift * (1. - value)));
+			if (offset != _lyricOffset) {
+				_lyricOffset = offset;
+				moveMiniText();
+			}
+		}, 0., 1., crl::time(180), anim::easeOutCubic);
+	}
 }
 
 void Widget::handlePlaylistUpdate() {

@@ -72,6 +72,18 @@ void TestValues() {
 	};
 
 	message(u"pay 138 SGD", u"10350 ₽");
+	message(u"План ($100/мес.)", u"9000 ₽");
+	// Rich paragraphs and table cells each have their own symbol positions.
+	const auto cell = QStringView(u"0,7825 USD за 1 SGD");
+	const auto values = Find(cell, options);
+	Check(values.size() == 2 && values[0].range.from == 0
+		&& values[0].range.to == 10 && values[1].range.from == 14
+		&& values[1].range.to == cell.size(), u"rich cell ranges");
+	const auto linked = Range{ 0, 10 };
+	const auto unlinked = Find(cell, options, { &linked, 1 });
+	Check(unlinked.size() == 1 && unlinked.front().currency == u"SGD"
+		&& unlinked.front().range.from == 14, u"rich cell link exclusion");
+	message(u"68,3 ₽", u"0,76 $");
 	message(u"Стоимость — 25 USD.", u"2250 ₽");
 	message(u"$12.50", u"1125 ₽");
 	message(u"0,125 BTC", u"1125000 ₽");

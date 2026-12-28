@@ -806,6 +806,13 @@ void PaintTextLeaf(
 			.elisionLines = elisionLines,
 		};
 	};
+	if (context.paintTextBackground && !elisionLines) {
+		const auto segment = FindSegment(context.selectionState.segments, segmentIndex);
+		if (segment && segment->kind == SelectableSegmentKind::TextLeaf
+				&& segment->leaf == &leaf) {
+			context.paintTextBackground(p, leaf, segmentIndex, rect, availableWidth, align);
+		}
+	}
 	auto drawContext = makeContext();
 	drawContext.selection = selection.value_or(TextSelection());
 	drawContext.linePostprocess = linePostprocess ? &*linePostprocess : nullptr;

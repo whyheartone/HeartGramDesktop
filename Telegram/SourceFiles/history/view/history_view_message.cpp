@@ -57,6 +57,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "ui/widgets/elastic_scroll.h"
 #include <QtCore/QPointer>
+#include <map>
 //#include "ui/round_rect.h"
 #include "api/api_rich_tasks.h"
 #include "apiwrap.h"
@@ -605,27 +606,56 @@ struct Message::RightAction {
 	std::unique_ptr<SecondRightAction> second;
 };
 
-struct Message::InlineValues {
+struct MessageInlineValues {
+	[[nodiscard]] static std::shared_ptr<MessageInlineValues> Parse(
+		const Ui::Text::String &leaf,
+		Main::Session &session,
+		const Extera::Inline::Options *options = nullptr);
+	void paint(
+		QPainter &p,
+		const Ui::Text::String &leaf,
+		QRect rect,
+		int availableWidth,
+		style::align alignment,
+		QColor color);
+
+	QString source;
 	std::vector<Extera::Inline::Hit> hits;
 	std::vector<ClickHandlerPtr> links;
 	std::vector<QRect> rects;
 	QRect hovered;
 	int width = 0;
+	style::align align = style::al_left;
 	qreal ratio = 0.;
 };
 
-Message::InlineValues *Message::inlineValues() const {
+struct RichInlineValues {
+	uint32 revision = 0;
+	Extera::Inline::Options options;
+	std::map<int, std::shared_ptr<MessageInlineValues>> segments;
+};
+
+MessageInlineValues *Message::inlineValues() const {
 	const auto revision = Extera::Config::Instance().inlineRevision();
 	if (_inlineRevision == revision) {
 		return _inlineValues.get();
 	}
-	_inlineValues.reset();
 	_inlineRevision = revision;
-	if (!revision || context() == Context::MediaEditor || text().length() < 2) {
+	_inlineValues = (revision && context() != Context::MediaEditor)
+		? MessageInlineValues::Parse(text(), history()->session())
+		: nullptr;
+	return _inlineValues.get();
+}
+
+std::shared_ptr<MessageInlineValues> MessageInlineValues::Parse(
+		const Ui::Text::String &leaf,
+		Main::Session &session,
+		const Extera::Inline::Options *options) {
+	if (leaf.length() < 2) {
 		return nullptr;
 	}
-	const auto content = text().toTextWithEntities();
-	if (content.text.size() > text().length()
+	auto content = leaf.toTextWithEntities();
+	if (content.text.size() > leaf.length()
 			|| std::none_of(content.text.begin(), content.text.end(), [](QChar ch) {
 				return ch.isDigit();
 			})) {
@@ -651,40 +681,44 @@ Message::InlineValues *Message::inlineValues() const {
 	});
 	auto hits = Extera::Inline::Find(
 		content.text,
-		Extera::Inline::Settings(history()->session()),
+		options ? *options : Extera::Inline::Settings(session),
 		excluded);
 	if (hits.empty()) {
 		return nullptr;
 	}
-	_inlineValues = std::make_shared<InlineValues>();
-	_inlineValues->links.resize(hits.size());
-	_inlineValues->hits = std::move(hits);
-	return _inlineValues.get();
+	auto result = std::make_shared<MessageInlineValues>();
+	if (options) {
+		// Rich pages have no single text() backing the whole message.
+		result->source = std::move(content.text);
+	}
+	result->links.resize(hits.size());
+	result->hits = std::move(hits);
+	return result;
 }
 
-void Message::paintInlineValues(
+void MessageInlineValues::paint(
 		QPainter &p,
+		const Ui::Text::String &leaf,
 		QRect rect,
-		int width,
-		QColor color) const {
-	const auto values = inlineValues();
-	if (!values) {
-		return;
-	}
-	const auto ratio = p.device()->devicePixelRatioF();
-	if (values->width != width || values->ratio != ratio) {
+		int availableWidth,
+		style::align alignment,
+		QColor color) {
+	const auto dpr = p.device()->devicePixelRatioF();
+	if (width != availableWidth || ratio != dpr || align != alignment) {
+		width = availableWidth;
+		ratio = dpr;
+		align = alignment;
 		auto ranges = std::vector<TextSelection>();
-		ranges.reserve(values->hits.size());
-		for (const auto &hit : values->hits) {
+		ranges.reserve(hits.size());
+		for (const auto &hit : hits) {
 			ranges.emplace_back(uint16(hit.range.from), uint16(hit.range.to));
 		}
-		values->rects = text().countHighlightRects(ranges, {
+		rects = leaf.countHighlightRects(ranges, {
 			.position = {},
 			.geometry = Ui::Text::SimpleGeometry(width, 0, 0, false),
+			.align = align,
 			.ratio = ratio,
 		});
-		values->width = width;
-		values->ratio = ratio;
 	}
 	const auto pad = style::ConvertScale(2);
 	const auto radius = style::ConvertScale(5);
@@ -694,7 +728,7 @@ void Message::paintInlineValues(
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setPen(Qt::NoPen);
 	p.setBrush(color);
-	for (const auto &part : values->rects) {
+	for (const auto &part : rects) {
 		p.drawRoundedRect(
 			part.translated(rect.topLeft()).adjusted(-pad, 0, pad, 0),
 			radius,
@@ -704,10 +738,10 @@ void Message::paintInlineValues(
 }
 
 ClickHandlerPtr Message::inlineLink(
+		const std::shared_ptr<MessageInlineValues> &values,
 		int symbol,
 		QPoint point,
 		QPoint origin) const {
-	const auto values = _inlineValues.get();
 	if (!values) {
 		return nullptr;
 	}
@@ -727,13 +761,12 @@ ClickHandlerPtr Message::inlineLink(
 		}
 		auto &link = values->links[i];
 		if (!link) {
-			const auto raw = text().toString({
-				uint16(range.from),
-				uint16(range.to),
-			});
-			const auto weak = std::weak_ptr<InlineValues>(_inlineValues);
+			const auto raw = values->source.isEmpty()
+				? text().toString({ uint16(range.from), uint16(range.to) })
+				: values->source.mid(range.from, range.to - range.from);
+			const auto weak = std::weak_ptr<MessageInlineValues>(values);
 			const auto view = base::make_weak(const_cast<Message*>(this));
-			const auto revision = _inlineRevision;
+			const auto revision = Extera::Config::Instance().inlineRevision();
 			link = std::make_shared<LambdaClickHandler>([=](ClickContext context) {
 				const auto window = context.other.value<ClickHandlerContext>().sessionWindow;
 				const auto controller = window.get();
@@ -3548,7 +3581,10 @@ void Message::paintText(
 		.layoutCache = useLayoutCache ? _textLayoutCache.get() : nullptr,
 	};
 	if (!appearingClip) {
-		paintInlineValues(p, trect, textContext.availableWidth, stm->textPalette.linkFg->c);
+		if (const auto values = inlineValues()) {
+			values->paint(p, text(), trect, textContext.availableWidth,
+				style::al_left, stm->textPalette.linkFg->c);
+		}
 	}
 	text().draw(p, textContext);
 	if (needRippleMask && !ripplePath.isEmpty()) {
@@ -3605,6 +3641,36 @@ void Message::paintRichText(
 		context).translated(-rect.topLeft());
 	articleContext.suppressInteractiveControls
 		= (Message::context() == HistoryView::Context::MediaEditor);
+	const auto revision = Extera::Config::Instance().inlineRevision();
+	if (!revision || articleContext.suppressInteractiveControls) {
+		rich->inlineValues.reset();
+	} else if (!appearingClip) {
+		if (!rich->inlineValues || rich->inlineValues->revision != revision) {
+			rich->inlineValues = std::make_shared<RichInlineValues>();
+			rich->inlineValues->revision = revision;
+			rich->inlineValues->options = Extera::Inline::Settings(history()->session());
+		}
+		// Each visible paragraph and table cell has its own offsets and alignment.
+		articleContext.paintTextBackground = [this, rich, stm](
+				QPainter &painter,
+				const Ui::Text::String &leaf,
+				int index,
+				QRect area,
+				int width,
+				style::align align) {
+			auto &cache = *rich->inlineValues;
+			const auto [it, added] = cache.segments.try_emplace(index);
+			if (added) {
+				it->second = MessageInlineValues::Parse(
+					leaf,
+					history()->session(),
+					&cache.options);
+			}
+			if (const auto values = it->second.get()) {
+				values->paint(painter, leaf, area, width, align, stm->textPalette.linkFg->c);
+			}
+		};
+	}
 	if (context.messageSelection && context.messageSelection->isRichPage()) {
 		articleContext.selectionState.selection
 			= context.messageSelection->richPage.selection;
@@ -5285,6 +5351,23 @@ bool Message::getStateText(
 				}
 			}
 			outResult->link = hit.state.link;
+			const auto cache = rich->inlineValues.get();
+			if (!outResult->link && hit.direct && hit.state.uponSymbol && cache
+					&& (request.flags & Ui::Text::StateRequest::Flag::LookupLink)
+					&& cache->revision == Extera::Config::Instance().inlineRevision()) {
+				const auto it = cache->segments.find(hit.segmentIndex);
+				if (it != cache->segments.end() && it->second) {
+					// Hit-testing clamps selection drags to the nearest symbol.
+					const auto area = rich->article.logicalSegmentRect(hit.segmentIndex);
+					if (area.contains(local)) {
+						outResult->link = inlineLink(
+							it->second,
+							hit.state.symbol,
+							point,
+							trect.topLeft() + area.topLeft());
+					}
+				}
+			}
 		}
 		outResult->cursor = (!outResult->link && hit.direct)
 			? CursorState::Text
@@ -5306,7 +5389,7 @@ bool Message::getStateText(
 			std::max(textRealWidth(), trect.width()),
 			lookup);
 		if (inspect && !state.link && state.uponSymbol) {
-			state.link = inlineLink(state.symbol, point, trect.topLeft());
+			state.link = inlineLink(_inlineValues, state.symbol, point, trect.topLeft());
 		}
 		*outResult = TextState(item, state);
 		if (outResult->link
@@ -7403,6 +7486,7 @@ void Message::invalidateTextDependentCache() {
 	_bubbleTextualWidthMinimum = -1;
 	_bubbleTextualWidthCache = 0;
 	if (const auto rich = richpage()) {
+		rich->inlineValues.reset();
 		rich->textualWidth = 0;
 		rich->demandedTextWidth = 0;
 	}
