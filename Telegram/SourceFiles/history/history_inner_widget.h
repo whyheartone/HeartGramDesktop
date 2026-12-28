@@ -41,6 +41,7 @@ struct Group;
 } // namespace Data
 
 namespace HistoryView {
+struct InlineHintAnchor;
 class ElementDelegate;
 class EmojiInteractions;
 struct TextState;
@@ -233,6 +234,8 @@ public:
 	void elementShowTooltip(
 		const TextWithEntities &text,
 		Fn<void()> hiddenCallback);
+	[[nodiscard]] HistoryView::InlineHintAnchor elementInlineHintAnchor(
+		not_null<const Element*> view) const;
 	void elementShowHiddenSenderTooltip(
 		FullMsgId itemId,
 		const TextWithEntities &text);
@@ -741,7 +744,6 @@ private:
 	Ui::Animations::Simple _scrollDateOpacity;
 	Extera::AnimatedMessages::Controller _entrance;
 	Ui::Animations::Basic _extraAnimation;
-	QRect _extraAnimatedRect;
 	base::flat_map<FullMsgId, QImage> _extraSnapshots;
 	SingleQueuedInvokation _scrollDateCheck;
 	base::Timer _scrollDateHideTimer;

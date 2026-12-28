@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/scroll_area.h"
 #include "ui/widgets/tooltip.h"
 #include "ui/rect.h"
+#include "ui/painter.h"
 
 #include "styles/style_chat.h"
 #include "styles/style_layers.h"
@@ -108,6 +109,77 @@ void AnchoredTooltip::show(
 	std::move(scrolls) | rpl::on_next([=] {
 		raw->toggleAnimated(false);
 	}, raw->lifetime());
+}
+
+void AnchoredTooltip::showInlineResult(
+		not_null<Ui::ElasticScroll*> scroll,
+		Fn<QRect()> anchor,
+		QString result,
+		QString original) {
+	const auto &stHint = st::historyInlineResult;
+	const auto edge = stHint.arrow + stHint.arrowSkipMin + stHint.margin.left();
+	const auto inset = stHint.margin.left() + stHint.padding.left();
+	const auto available = scroll->width() - 2 * inset;
+	if (scroll->width() < 2 * edge
+			|| available <= 0
+			|| !scroll->rect().intersects(anchor())) {
+		return;
+	}
+	const auto &main = st::semiboldFont;
+	const auto &small = st::defaultImportantTooltipLabel.style.font;
+	const auto width = std::min({
+		available,
+		style::ConvertScale(260),
+		std::max(main->width(result), small->width(original)),
+	});
+	const auto gap = style::ConvertScale(2);
+	const auto height = main->height + (original.isEmpty() ? 0 : gap + small->height);
+	auto content = object_ptr<Ui::RpWidget>(scroll);
+	const auto label = content.data();
+	label->resize(width, height);
+	const auto title = main->elided(result, width);
+	const auto subtitle = small->elided(original, width);
+	label->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(label);
+		p.setPen(st::defaultImportantTooltipLabel.textFg->c);
+		p.setFont(main->f);
+		p.drawText(QRect(0, 0, width, main->height), Qt::AlignCenter, title);
+		if (!subtitle.isEmpty()) {
+			p.setOpacity(0.68);
+			p.setFont(small->f);
+			p.drawText(QRect(0, main->height + gap, width, small->height),
+				Qt::AlignCenter, subtitle);
+		}
+	}, label->lifetime());
+
+	_tooltip = base::make_unique_q<Ui::ImportantTooltip>(
+		scroll, std::move(content), stHint);
+	const auto raw = _tooltip.get();
+	raw->setAttribute(Qt::WA_TransparentForMouseEvents);
+	raw->toggleFast(false);
+	const auto originalWidth = scroll->width();
+	const auto last = raw->lifetime().make_state<QRect>();
+	const auto follow = [=] {
+		const auto area = anchor().intersected(scroll->rect());
+		if (area.isEmpty() || scroll->width() != originalWidth) {
+			raw->toggleFast(false);
+			return;
+		}
+		if (*last != area) {
+			*last = area;
+			// Leave room for the arrow and rounded corners at either edge.
+			// ImportantTooltip flips below when space above is insufficient.
+			const auto x = std::clamp(area.center().x(), edge, originalWidth - edge);
+			raw->pointAt(QRect(x, area.y() - gap, 1, area.height() + 2 * gap),
+				RectPart::Top | RectPart::Center);
+		}
+	};
+	follow();
+	raw->setHiddenCallback([=] { raw->deleteLater(); });
+	raw->toggleAnimated(true);
+	raw->hideAfter(crl::time(2800));
+	scroll->scrolls() | rpl::on_next(follow, raw->lifetime());
+	scroll->geometryValue() | rpl::skip(1) | rpl::on_next(follow, raw->lifetime());
 }
 
 void AnchoredTooltip::hide() {

@@ -289,6 +289,12 @@ public:
 			_widget->elementShowTooltip(text, hiddenCallback);
 		}
 	}
+	HistoryView::InlineHintAnchor elementInlineHintAnchor(
+			not_null<const Element*> view) override {
+		return _widget
+			? _widget->elementInlineHintAnchor(view)
+			: HistoryView::InlineHintAnchor();
+	}
 	void elementShowHiddenSenderTooltip(
 			FullMsgId itemId,
 			const TextWithEntities &text) override {
@@ -456,17 +462,12 @@ HistoryInner::HistoryInner(
 			_extraSnapshots.remove(old);
 		}
 	}, lifetime());
-	_extraAnimation.init([=](crl::time) {
-		// WHY: other parts of the chat repaint on their own (clock, typing,
-		// reactions); such a paint has no animated row in it, so the loop
-		// lives until the animations end, not until one paint misses them.
-		if (!_entrance.running()) {
+	_extraAnimation.init([=](crl::time now) {
+		update(_entrance.advance(now));
+		if (!_entrance.animating()) {
 			_extraSnapshots.clear();
-			update(_extraAnimatedRect);
-			_extraAnimatedRect = QRect();
 			return false;
 		}
-		update(_extraAnimatedRect);
 		return true;
 	});
 
@@ -1620,31 +1621,32 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 		_userpicsCache.clear();
 	});
 
-	auto animating = false;
-	auto animatedRect = QRect();
+	const auto animateMessages = Extera::Bool(u"am_enabled"_q)
+		&& !Extera::Bool(u"weak_device_mode"_q)
+		&& !anim::Disabled();
+	_entrance.beginPaint(animateMessages);
 	const auto drawAnimated = [&](not_null<Element*> view, int top) {
-		const auto band = (view->displayDate() && !view->data()->isService())
+		const auto band = (animateMessages && view->displayDate() && !view->data()->isService())
 			? view->displayedDateHeight()
 			: 0;
-		const auto frames = _entrance.framesFor(
+		const auto frame = _entrance.messageFrame(
 			view->data(),
 			QSize(width(), view->height()),
 			band, top, _visibleAreaTop, _visibleAreaBottom);
-		if (!frames.message && !frames.date) {
+		if (!frame) {
 			if (!_extraSnapshots.empty()) {
 				_extraSnapshots.remove(view->data()->fullId());
 			}
 			view->draw(p, context);
 			return;
 		}
-		animating = true;
-		animatedRect = animatedRect.united(
-			QRect(0, top - view->height(), width(), 3 * view->height()));
-		if (frames.direct && frames.message) {
+		if (frame->direct) {
 			p.save();
-			p.setOpacity(p.opacity() * frames.message->opacity);
-			p.setTransform(frames.message->transform, true);
-			view->draw(p, context);
+			p.setOpacity(p.opacity() * frame->opacity);
+			p.setTransform(frame->transform, true);
+			auto local = context;
+			local.clip = QRect(0, 0, width(), view->height());
+			view->draw(p, local);
 			p.restore();
 			return;
 		}
@@ -1663,29 +1665,12 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			copy.clip = QRect(0, 0, width(), view->height());
 			view->draw(q, copy);
 		}
-		const auto drawWith = [&](
-				const std::optional<Extera::AnimatedMessages::Frame> &frame,
-				QRect clip) {
-			p.save();
-			if (!clip.isEmpty()) {
-				p.setClipRect(clip, Qt::IntersectClip);
-			}
-			if (frame) {
-				p.setOpacity(p.opacity() * frame->opacity);
-				p.setTransform(frame->transform, true);
-				p.setRenderHint(QPainter::SmoothPixmapTransform);
-			}
-			p.drawImage(0, 0, snapshot);
-			p.restore();
-		};
-		if (!frames.date) {
-			drawWith(frames.message, QRect());
-			return;
-		}
-		drawWith(
-			frames.message,
-			QRect(0, band, width(), view->height() - band));
-		drawWith(frames.date, QRect(0, 0, width(), band));
+		p.save();
+		p.setOpacity(p.opacity() * frame->opacity);
+		p.setTransform(frame->transform, true);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(0, 0, snapshot);
+		p.restore();
 	};
 
 	const auto processPainted = [&](
@@ -2018,6 +2003,23 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			if (opacity > 0.) {
 				p.setOpacity(opacity);
 				const auto dateY = dateTop - st::msgServiceMargin.top();
+				// Date badges are painted here, outside the message's draw call.
+				// Floating dates retain Telegram's scroll opacity and position.
+				const auto frame = (dateInPlace && dateY == itemtop && _entrance.animating())
+					? _entrance.dateFrame(
+						view->data()->fullId(),
+						_isChatWide
+							? std::min(_contentWidth, HistoryView::WideChatWidth())
+							: _contentWidth,
+						view->displayedDateHeight())
+					: std::nullopt;
+				if (frame) {
+					p.save();
+					p.setOpacity(opacity * frame->opacity);
+					p.translate(0, dateY);
+					p.setTransform(frame->transform, true);
+					p.translate(0, -dateY);
+				}
 				if (const auto date = view->Get<HistoryView::DateBadge>()) {
 					date->paint(p, context.st, dateY, _contentWidth, _isChatWide);
 				} else {
@@ -2028,6 +2030,9 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 						dateY,
 						_contentWidth,
 						_isChatWide);
+				}
+				if (frame) {
+					p.restore();
 				}
 			}
 		}
@@ -2070,11 +2075,8 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 	_replyButtonManager->paint(p, context);
 	_reactionsManager->paint(p, context);
 	_entrance.finishPaint();
-	if (animating) {
-		_extraAnimatedRect = _extraAnimatedRect.united(animatedRect);
-		if (!_extraAnimation.animating()) {
-			_extraAnimation.start();
-		}
+	if (_entrance.animating() && !_extraAnimation.animating()) {
+		_extraAnimation.start();
 	}
 }
 
@@ -5518,6 +5520,15 @@ void HistoryInner::elementShowTooltip(
 		const TextWithEntities &text,
 		Fn<void()> hiddenCallback) {
 	_widget->showInfoTooltip(text, std::move(hiddenCallback));
+}
+
+HistoryView::InlineHintAnchor HistoryInner::elementInlineHintAnchor(
+		not_null<const Element*> view) const {
+	const auto top = itemTop(view);
+	if (top < 0) {
+		return {};
+	}
+	return { _scroll.get(), mapTo(_scroll, QPoint(0, top)) };
 }
 
 void HistoryInner::elementShowHiddenSenderTooltip(

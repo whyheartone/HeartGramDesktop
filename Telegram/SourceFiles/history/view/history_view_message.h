@@ -326,7 +326,10 @@ private:
 	struct InlineValues;
 
 	[[nodiscard]] InlineValues *inlineValues() const;
-	[[nodiscard]] ClickHandlerPtr inlineLink(int symbol) const;
+	[[nodiscard]] ClickHandlerPtr inlineLink(
+		int symbol,
+		QPoint point,
+		QPoint origin) const;
 	void paintInlineValues(QPainter &p, QRect rect, int width, QColor color) const;
 	struct FromNameStatus;
 	struct RightAction;

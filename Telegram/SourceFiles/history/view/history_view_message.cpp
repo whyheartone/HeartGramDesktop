@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_message.h"
+#include "history/history_view_top_toast.h"
 
 #include "extera/extera_config.h"
 #include "extera/extera_inline.h"
@@ -54,6 +55,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/power_saving.h"
 #include "ui/rect.h"
 #include "ui/toast/toast.h"
+#include "ui/widgets/elastic_scroll.h"
+#include <QtCore/QPointer>
 //#include "ui/round_rect.h"
 #include "api/api_rich_tasks.h"
 #include "apiwrap.h"
@@ -606,6 +609,7 @@ struct Message::InlineValues {
 	std::vector<Extera::Inline::Hit> hits;
 	std::vector<ClickHandlerPtr> links;
 	std::vector<QRect> rects;
+	QRect hovered;
 	int width = 0;
 	qreal ratio = 0.;
 };
@@ -699,7 +703,10 @@ void Message::paintInlineValues(
 	p.restore();
 }
 
-ClickHandlerPtr Message::inlineLink(int symbol) const {
+ClickHandlerPtr Message::inlineLink(
+		int symbol,
+		QPoint point,
+		QPoint origin) const {
 	const auto values = _inlineValues.get();
 	if (!values) {
 		return nullptr;
@@ -710,6 +717,14 @@ ClickHandlerPtr Message::inlineLink(int symbol) const {
 		if (symbol < range.from || symbol >= range.to) {
 			continue;
 		}
+		// Retain the actual line that was hit, even when a value wraps.
+		values->hovered = QRect(point, QSize(1, 1));
+		for (const auto &part : values->rects) {
+			if (part.contains(point - origin)) {
+				values->hovered = part.translated(origin);
+				break;
+			}
+		}
 		auto &link = values->links[i];
 		if (!link) {
 			const auto raw = text().toString({
@@ -717,31 +732,59 @@ ClickHandlerPtr Message::inlineLink(int symbol) const {
 				uint16(range.to),
 			});
 			const auto weak = std::weak_ptr<InlineValues>(_inlineValues);
+			const auto view = base::make_weak(const_cast<Message*>(this));
 			const auto revision = _inlineRevision;
 			link = std::make_shared<LambdaClickHandler>([=](ClickContext context) {
 				const auto window = context.other.value<ClickHandlerContext>().sessionWindow;
 				const auto controller = window.get();
-				if (!controller || weak.expired()
+				const auto live = weak.lock();
+				const auto message = view.get();
+				if (!controller || !live || !message
 						|| revision != Extera::Config::Instance().inlineRevision()) {
 					return;
 				}
 				const auto chat = controller->activeChatCurrent();
 				const auto stars = controller->session().appConfig().starsSellRate() / 100.;
 				const auto money = !hit.currency.isEmpty();
+				const auto local = live->hovered;
+				const auto host = message->delegate();
+				const auto ticket = host->beginInlineHint();
+				const auto scroll = QPointer<Ui::ElasticScroll>(
+					host->elementInlineHintAnchor(message).scroll);
+				const auto anchored = !scroll.isNull();
+				const auto anchor = [=] {
+					const auto item = view.get();
+					if (!item || !scroll || weak.expired()
+							|| revision != Extera::Config::Instance().inlineRevision()) {
+						return QRect();
+					}
+					const auto position = item->delegate()->elementInlineHintAnchor(item);
+					return (position.scroll == scroll.data())
+						? local.translated(position.origin)
+						: QRect();
+				};
 				Extera::Inline::Resolve(hit, stars, [=](QString result) {
 					const auto strong = window.get();
-					if (!strong || weak.expired() || strong->activeChatCurrent() != chat
+					const auto tip = ticket.lock();
+					if (!strong || !tip || weak.expired() || (anchored && !scroll)
+							|| strong->activeChatCurrent() != chat
 							|| revision != Extera::Config::Instance().inlineRevision()) {
 						return;
 					}
-					const auto message = result.isEmpty()
+					const auto failed = result.isEmpty();
+					const auto title = failed
 						? Extera::Text(u"Курс недоступен"_q, u"Rate unavailable"_q)
-						: (money ? u"≈ "_q : QString()) + result + u'\n' + raw;
-					strong->showToast({
-						.text = TextWithEntities{ message },
-						.attach = RectPart::Top,
-						.duration = crl::time(3000),
-					});
+						: (money ? u"≈ "_q : QString()) + result;
+					if (scroll) {
+						tip->showInlineResult(scroll.data(), anchor, title,
+							failed ? QString() : raw);
+					} else {
+						strong->showToast({
+							.text = TextWithEntities{ title },
+							.attach = RectPart::Top,
+							.duration = crl::time(2800),
+						});
+					}
 				});
 			});
 		}
@@ -5263,7 +5306,7 @@ bool Message::getStateText(
 			std::max(textRealWidth(), trect.width()),
 			lookup);
 		if (inspect && !state.link && state.uponSymbol) {
-			state.link = inlineLink(state.symbol);
+			state.link = inlineLink(state.symbol, point, trect.topLeft());
 		}
 		*outResult = TextState(item, state);
 		if (outResult->link

@@ -568,6 +568,8 @@ public:
 	void elementShowTooltip(
 		const TextWithEntities &text,
 		Fn<void()> hiddenCallback) override;
+	[[nodiscard]] InlineHintAnchor elementInlineHintAnchor(
+		not_null<const Element*> view) override;
 	void elementShowHiddenSenderTooltip(
 		FullMsgId itemId,
 		const TextWithEntities &text) override;
@@ -1106,7 +1108,6 @@ private:
 	Tgw::ScrollFlight _scrollToFlight;
 	Extera::AnimatedMessages::Controller _entrance;
 	Ui::Animations::Basic _entranceAnimation;
-	QRect _entranceRect;
 	Ui::Animations::Simple _scrollToAnimation;
 	bool _scrollToBottomAnimation = false;
 	Fn<bool()> _overrideInitialScroll;

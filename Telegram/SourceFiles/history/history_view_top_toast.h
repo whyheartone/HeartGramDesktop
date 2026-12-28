@@ -46,6 +46,11 @@ private:
 
 class AnchoredTooltip final {
 public:
+	void showInlineResult(
+		not_null<Ui::ElasticScroll*> scroll,
+		Fn<QRect()> anchor,
+		QString result,
+		QString original);
 	void show(
 		not_null<QWidget*> scroll,
 		rpl::producer<> scrolls,

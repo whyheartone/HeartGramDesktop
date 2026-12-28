@@ -18,7 +18,7 @@ namespace Extera::AnimatedMessages {
 namespace {
 
 struct Entry {
-	crl::time created = 0;
+	QRect bounds;
 	crl::time start = 0;
 	bool gentle = false;
 	int duration = 0;
@@ -78,7 +78,7 @@ struct Profile {
 	return h;
 }
 
-[[nodiscard]] Entry MakeEntry(not_null<HistoryItem*> item) {
+[[nodiscard]] Entry MakeEntry(not_null<HistoryItem*> item, crl::time now) {
 	static const auto speeds = std::array<float64, 4>{ 0.5, 1., 1.5, 2. };
 	static const auto intensities = std::array<float64, 4>{
 		0.5, 1., 1.4, 1.8
@@ -115,8 +115,7 @@ struct Profile {
 	static const auto dateScales = std::array<float64, 4>{ 0.8, 0.65, 0.5, 0.35 };
 	const auto dateSpeed = std::clamp(Int(u"am_date_speed"_q), 0, 3);
 	return {
-		.created = crl::now(),
-		.start = crl::now(),
+		.start = now,
 		.duration = duration,
 		.style = style,
 		.intensity = it,
@@ -128,6 +127,31 @@ struct Profile {
 		.dateScale = dateScales[std::clamp(Int(u"am_date_size"_q), 0, 3)],
 		.dateTension = dateTensions[dateSpeed],
 	};
+}
+
+// Invalidate the travel of this row only. A horizontal slide or a
+// shrinking bubble does not need an extra viewport above and below it.
+[[nodiscard]] QRect TravelBounds(const Entry &e, QSize size, int top, int band) {
+	const auto h = size.height();
+	auto above = 0;
+	auto below = 0;
+	if (e.gentle) {
+		below = e.reduce ? 0 : int(std::ceil(std::min(12., h * 0.15) * e.intensity));
+	} else {
+		switch (e.style) {
+		case 0: case 1: case 8: break;
+		case 2: below = int(std::ceil(h * 1.05 * e.intensity)); break;
+		case 4: above = below = int(std::ceil(h * 0.32 * e.intensity)); break;
+		case 7: above = below = h / 4; break;
+		case 10: below = int(std::ceil(h * 0.16 * e.intensity)); break;
+		default: above = below = std::max(h, size.width()); break;
+		}
+		if (e.dateDuration && band) {
+			above = std::max(above, band);
+			below = std::max(below, band);
+		}
+	}
+	return QRect(0, top - above - 1, size.width(), h + above + below + 2);
 }
 
 [[nodiscard]] std::optional<Frame> DateFrame(
@@ -179,7 +203,9 @@ struct Profile {
 struct Controller::State {
 	std::unordered_set<FullMsgId> pending;
 	base::flat_map<FullMsgId, Entry> entries;
+	bool enabled = false;
 	bool opening = true;
+	crl::time now = 0;
 	bool painted = false;
 	crl::time nextStart = 0;
 };
@@ -214,37 +240,66 @@ void Controller::mark(not_null<HistoryItem*> item) {
 	}
 }
 
+void Controller::beginPaint(bool enabled) {
+	// Use a single clock sample even when painting a long list of media.
+	_state->enabled = enabled;
+	_state->now = crl::now();
+}
+
 void Controller::finishPaint() {
 	if (_state->painted) {
 		_state->opening = false;
 	}
 }
 
-bool Controller::running() {
+QRegion Controller::advance(crl::time now) {
+	auto result = QRegion();
 	auto &entries = _state->entries;
-	const auto now = crl::now();
 	for (auto i = entries.begin(); i != entries.end();) {
 		const auto &e = i->second;
-		if (now - e.start >= std::max(e.duration, e.dateDuration)) {
+		// Invalidate once more when finishing, including off-screen or
+		// partially repainted rows, to clear the last transformed pixels.
+		result += e.bounds;
+		if (!_state->enabled
+				|| now - e.start >= std::max(e.duration, e.dateDuration)) {
 			i = entries.erase(i);
 		} else {
 			++i;
 		}
 	}
-	return !entries.empty();
+	return result;
 }
 
-Frames Controller::framesFor(
+bool Controller::animating() const {
+	return !_state->entries.empty();
+}
+
+std::optional<Frame> Controller::dateFrame(
+		FullMsgId id,
+		int width,
+		int band) const {
+	if (!_state->enabled || !band) {
+		return {};
+	}
+	const auto &entries = _state->entries;
+	const auto i = entries.find(id);
+	if (i == entries.end() || !i->second.dateDuration) {
+		return {};
+	}
+	const auto &e = i->second;
+	return DateFrame(e, _state->now - e.start, width, band);
+}
+
+std::optional<Frame> Controller::messageFrame(
 		not_null<HistoryItem*> item,
 		QSize size,
 		int dateBand,
 		int top,
 		int visibleTop,
 		int visibleBottom) {
-	if (size.isEmpty() || visibleBottom <= visibleTop
+	if (!_state->enabled || size.isEmpty() || visibleBottom <= visibleTop
 			|| top >= visibleBottom || top + size.height() <= visibleTop
-			|| item->isSponsored() || !Bool(u"am_enabled"_q)
-			|| Bool(u"weak_device_mode"_q)) {
+			|| item->isSponsored()) {
 		return {};
 	}
 	_state->painted = true;
@@ -265,8 +320,8 @@ Frames Controller::framesFor(
 		if (!live && !(opening ? Bool(u"am_on_open"_q) : Bool(u"am_on_scroll"_q))) {
 			return {};
 		}
-		auto entry = MakeEntry(item);
-		const auto now = entry.created;
+		const auto now = _state->now;
+		auto entry = MakeEntry(item, now);
 		if (live) {
 			// Gradually shorten the gap so long bursts don't hit a hard cutoff.
 			const auto delay = std::clamp<crl::time>(_state->nextStart - now, 0, 192);
@@ -280,34 +335,21 @@ Frames Controller::framesFor(
 		entry.gentle = (!live && !opening) || entries.size() >= 6;
 		if (entry.gentle) {
 			entry.duration = std::clamp(entry.duration / 2, 150, 320);
-			entry.dateDuration = entry.duration;
+			entry.dateDuration = 0;
 		}
 		if (!dateBand || !Bool(u"am_dates"_q)) {
 			entry.dateDuration = 0;
 		}
 		i = entries.emplace(id, entry).first;
 	}
-	const auto &e = i->second;
-	const auto elapsed = crl::now() - e.start;
-	auto result = Frames();
-	result.direct = e.gentle;
-	if (dateBand > 0 && e.dateDuration && !e.gentle && Bool(u"am_dates"_q)) {
-		result.date = DateFrame(e, elapsed, size.width(), dateBand);
-	}
-	if (elapsed >= std::max(e.duration, dateBand > 0 ? e.dateDuration : 0)) {
-		entries.erase(i);
+	auto &e = i->second;
+	e.bounds = TravelBounds(e, size, top, dateBand);
+	const auto elapsed = _state->now - e.start;
+	if (elapsed >= e.duration) {
 		return {};
 	}
-	if (elapsed < 0) {
-		result.message = Frame{
-			.opacity = e.darkSafe ? 0.05 : 0.,
-			.transform = QTransform(),
-		};
-		return result;
-	}
-	if (elapsed >= e.duration) {
-		return result;
-	}
+	// Delayed rows must wait at the initial transform, not jump there
+	// from an untransformed ghost on the first frame after the delay.
 	const auto linear = Clamp(float64(elapsed) / e.duration, 0., 1.);
 	if (e.gentle) {
 		const auto progress = Decelerate(linear);
@@ -316,11 +358,11 @@ Frames Controller::framesFor(
 			transform.translate(0., std::min(12., size.height() * 0.15)
 				* e.intensity * (1. - progress));
 		}
-		result.message = Frame{
+		return Frame{
 			.opacity = 0.05 + 0.95 * progress,
 			.transform = transform,
+			.direct = true,
 		};
-		return result;
 	}
 	// the plugin measures a phone-wide cell; here a bubble is much narrower
 	const auto w = float64(std::min(size.width(), 420));
@@ -424,11 +466,10 @@ Frames Controller::framesFor(
 	transform.scale(scale, scale);
 	transform.translate(-pivotX, -h / 2.);
 	const auto alpha0 = dsafe ? 0.05 : 0.;
-	result.message = Frame{
+	return Frame{
 		.opacity = alpha0 + (1. - alpha0) * Clamp(Decelerate(linear), 0., 1.),
 		.transform = transform,
 	};
-	return result;
 }
 
 } // namespace Extera::AnimatedMessages

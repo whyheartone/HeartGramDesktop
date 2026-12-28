@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_element.h"
+#include "history/history_view_top_toast.h"
+#include "ui/widgets/tooltip.h"
 
 #include "extera/extera_config.h"
 #include "data/data_media_types.h"
@@ -561,6 +563,12 @@ std::unique_ptr<Ui::PathShiftGradient> MakePathShiftGradient(
 		st->msgServiceBgSelected(),
 		std::move(update),
 		st->paletteChanged());
+}
+
+std::weak_ptr<AnchoredTooltip> ElementDelegate::beginInlineHint() {
+	// Supersede both visible hints and rate requests still in flight.
+	_inlineHint = std::make_shared<AnchoredTooltip>();
+	return _inlineHint;
 }
 
 bool DefaultElementDelegate::elementUnderCursor(

@@ -53,6 +53,7 @@
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
 #include <QtGui/QCursor>
@@ -451,14 +452,15 @@ struct Spring {
 		velocity = 0.;
 		running = false;
 	}
-	void step(float64 dt) {
-		if (!running) {
+	void step(crl::time elapsed) {
+		if (!running || elapsed <= 0) {
 			return;
 		}
+		// The shared ticker reports whole milliseconds. Use a fixed integration
+		// step so a 7 + 7 + 6 ms sequence follows the same spring as 10 + 10.
+		constexpr auto h = 0.001;
 		const auto c = 2. * damping * std::sqrt(stiffness);
-		const auto steps = std::max(1, int(std::ceil(dt / 0.004)));
-		const auto h = dt / steps;
-		for (auto i = 0; i != steps; ++i) {
+		for (auto i = 0; i < elapsed; ++i) {
 			const auto a = -stiffness * (value - target) - c * velocity;
 			velocity += a * h;
 			value += velocity * h;
@@ -1381,6 +1383,9 @@ private:
 	std::unique_ptr<Ui::RpWidgetWrap> _backdrop;
 	QPixmap _coverScaled;
 	int _coverScaledSize = 0;
+	QPixmap _coverRounded;
+	QRectF _roundedRect;
+	float64 _roundedRadius = 0.;
 	crl::time _positionAt = 0;
 	crl::time _rhythmLast = 0;
 	float64 _rasterCost = 0.;
@@ -1439,7 +1444,7 @@ private:
 	crl::time _fadeUntil = 0;
 	bool _levelsDirty = true;
 	std::vector<float64> _lineLevel;
-	crl::time _manualScrollUntil = 0;
+	base::Timer _manualScrollHold;
 	float64 _lyricsContentHeight = 0.;
 	std::vector<std::pair<int, QRectF>> _lineRects;
 
@@ -1594,6 +1599,13 @@ Screen::Screen(
 	| rpl::on_next([=](bool) {
 		update();
 	}, lifetime());
+
+	// End the reading hold even if playback is paused and no frames run.
+	_manualScrollHold.setCallback([=] {
+		if (_shown && !_closing && _modeValue == 1) {
+			update(stageRect().toAlignedRect());
+		}
+	});
 
 	_frames.init([=](crl::time now) {
 		return frame(now);
@@ -2219,7 +2231,7 @@ void Screen::loadTrack(const AudioMsgId &id) {
 	_id = id;
 	_rhythmState = Rhythm::State();
 	_pulse = _impact = _drop = _surge = _bloom = 0.;
-	_manualScrollUntil = 0;
+	_manualScrollHold.cancel();
 	const auto document = id.audio();
 	const auto song = document->song();
 	_artist = song ? song->performer : QString();
@@ -2272,6 +2284,7 @@ void Screen::setCover(const PlayerCover &cover) {
 	_hasCover = cover.has;
 	_coverPix = cover.has ? QPixmap::fromImage(cover.image) : QPixmap();
 	_coverScaled = QPixmap();
+	_coverRounded = QPixmap();
 	_coverScaledSize = 0;
 	_coverSeed = cover.seed;
 	updateCoverColors();
@@ -2385,7 +2398,7 @@ void Screen::setMode(int mode) {
 	_selectShape[int(Id::Queue)].to(mode == 2 ? 1. : 0.);
 	_selectContainer[int(Id::Queue)].to(mode == 2 ? 1. : 0.);
 	if (mode == 1) {
-		_manualScrollUntil = 0;
+		_manualScrollHold.cancel();
 		updateLyricIndex(false);
 	} else if (mode == 2) {
 		refreshQueue();
@@ -2483,11 +2496,12 @@ bool Screen::frame(crl::time now) {
 	if (!_shown || _closing) {
 		return false;
 	}
-	const auto dt = std::clamp((now - _lastFrame) / 1000., 0., 0.05);
+	const auto elapsed = std::clamp<crl::time>(now - _lastFrame, 0, 50);
+	const auto dt = elapsed / 1000.;
 	_lastFrame = now;
 	const auto stepOne = [&](Spring &spring) {
 		const auto running = spring.running;
-		spring.step(dt);
+		spring.step(elapsed);
 		return running;
 	};
 	auto running = false;
@@ -2530,7 +2544,8 @@ bool Screen::frame(crl::time now) {
 	progress |= stepOne(_bubble);
 	cover |= stepOne(_drag);
 	transport |= stepOne(_playIcon);
-	const auto queueMoving = stepOne(_queueScroll);
+	const auto queueMoving = (_modeValue == 2 || _queueAlpha.value > 0.)
+		&& stepOne(_queueScroll);
 	if (queueMoving) {
 		_queueLayer = QPixmap();
 	}
@@ -2614,8 +2629,7 @@ bool Screen::frame(crl::time now) {
 		if (progress || waving || _seeking || _rewindDirection) {
 			update(oldProgress.united(progressRect()));
 		}
-		if (scrolling || lines || (_lyricsAlpha.value > 0.01
-			&& _playing && _manualScrollUntil > 0)) {
+		if (scrolling || lines) {
 			update(stageRect().toAlignedRect());
 		} else if (_lyricsAlpha.value > 0.01 && _playing && _lyricIndex >= 0
 			&& (Extera::Bool(u"player_line_progress"_q)
@@ -3323,7 +3337,10 @@ void Screen::wheelEvent(QWheelEvent *e) {
 		ensureFrames();
 	} else if (_modeValue == 1 && stageRect().contains(e->position())) {
 		if (!_lyrics.empty() && _lyrics.front().at != kPlainLine) {
-			_manualScrollUntil = crl::now() + kManualScrollHold;
+			if (!_manualScrollHold.isActive()) {
+				update(stageRect().toAlignedRect());
+			}
+			_manualScrollHold.callOnce(kManualScrollHold);
 		}
 		_lyricScroll.to(std::clamp(
 			_lyricScroll.target - distance,
@@ -3387,6 +3404,10 @@ void Screen::paintButtonShape(
 	const auto press = _press[int(id)].value;
 	const auto shape = _selectShape[int(id)].value;
 	const auto select = Clamp01(_selectContainer[int(id)].value);
+	p.setPen(Qt::NoPen);
+	if (!alwaysContainer && select == 0. && press <= 0.01) {
+		return;
+	}
 	const auto max = std::min(bounds.width(), bounds.height()) / 2.;
 	const auto radius = std::clamp(
 		Lerp(Lerp(max, std::min(selectedRadius, max), shape),
@@ -3402,7 +3423,6 @@ void Screen::paintButtonShape(
 		: (innerSide == 2)
 		? RoundedPath(bounds, radius, inner)
 		: RoundedPath(bounds, radius, radius);
-	p.setPen(Qt::NoPen);
 	const auto base = alwaysContainer ? 1. : select;
 	if (base > 0. && container.isValid() && container.alpha()) {
 		p.setBrush(Alpha(container, base));
@@ -3678,7 +3698,8 @@ void Screen::paintBackdropCpu(QPainter &p) {
 		_backgroundDirty = _baseDirty = true;
 	}
 	if (_backgroundDirty) {
-		const auto started = crl::now();
+		auto timer = QElapsedTimer();
+		timer.start();
 		const auto state = backdropState(pixels);
 		constexpr auto k = kGradientStep;
 		const auto grid = QSize(
@@ -3714,7 +3735,7 @@ void Screen::paintBackdropCpu(QPainter &p) {
 			}
 		}
 		_backgroundDirty = false;
-		const auto cost = float64(crl::now() - started);
+		const auto cost = timer.nsecsElapsed() / 1000000.;
 		_rasterCost = (_rasterCost > 0.) ? Lerp(_rasterCost, cost, 0.125) : cost;
 	}
 	_background.setDevicePixelRatio(dpr);
@@ -3866,14 +3887,15 @@ void Screen::paintCover(QPainter &p, const PlayerPalette &c) {
 		rect.width() * scale,
 		rect.height() * scale);
 	const auto radius = Lerp(D(28.), D(14.), mode) * scale;
-	auto path = QPainterPath();
-	path.addRoundedRect(rect, radius, radius);
 	p.save();
 	p.setOpacity(p.opacity() * Lerp(1., 0.55, dragK));
 	if (_hasCover && !_coverPix.isNull()) {
 		const auto ratio = style::DevicePixelRatio();
 		const auto want = int(std::ceil(std::max(_g.coverSize, 1.) * ratio));
-		if (std::abs(want - _coverScaledSize) > 2 || _coverScaled.isNull()) {
+		const auto rescale = std::abs(want - _coverScaledSize) > 2
+			|| _coverScaled.isNull();
+		if (rescale) {
+			_coverRounded = QPixmap();
 			_coverScaledSize = want;
 			_coverScaled = _coverPix.scaled(
 				want,
@@ -3881,12 +3903,50 @@ void Screen::paintCover(QPainter &p, const PlayerPalette &c) {
 				Qt::IgnoreAspectRatio,
 				Qt::SmoothTransformation);
 		}
-		p.setClipPath(path);
-		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		p.drawPixmap(rect, _coverScaled, QRectF(_coverScaled.rect()));
+		const auto draw = [&](QPainter &q, QRectF bounds) {
+			auto path = QPainterPath();
+			path.addRoundedRect(bounds, radius, radius);
+			q.setClipPath(path);
+			q.setRenderHint(QPainter::SmoothPixmapTransform);
+			q.drawPixmap(bounds, _coverScaled, QRectF(_coverScaled.rect()));
+		};
+		// A live backdrop invalidates the translucent foreground every tick.
+		// Reuse the rounded image only at rest, preserving subpixel placement.
+		const auto dpr = p.device()->devicePixelRatioF();
+		if (!rescale && !_panelShift.running && !_mode.running && !_pause.running
+				&& !_drag.running && !_dragging && rect.width() * dpr <= 2048.) {
+			const auto origin = QPointF(
+				std::floor(rect.left() * dpr) / dpr,
+				std::floor(rect.top() * dpr) / dpr);
+			const auto local = rect.translated(-origin);
+			if (_coverRounded.isNull() || _coverRounded.devicePixelRatioF() != dpr
+					|| _roundedRect != local || _roundedRadius != radius) {
+				_roundedRect = local;
+				_roundedRadius = radius;
+				_coverRounded = QPixmap(
+					int(std::ceil(local.right() * dpr)),
+					int(std::ceil(local.bottom() * dpr)));
+				if (!_coverRounded.isNull()) {
+					_coverRounded.setDevicePixelRatio(dpr);
+					_coverRounded.fill(Qt::transparent);
+					auto q = QPainter(&_coverRounded);
+					q.setRenderHint(QPainter::Antialiasing);
+					draw(q, local);
+				}
+			}
+			if (!_coverRounded.isNull()) {
+				p.drawPixmap(origin, _coverRounded);
+			} else {
+				draw(p, rect);
+			}
+		} else {
+			draw(p, rect);
+		}
 	} else {
 		p.setPen(Qt::NoPen);
 		p.setBrush(c.tonal);
+		auto path = QPainterPath();
+		path.addRoundedRect(rect, radius, radius);
 		p.drawPath(path);
 		const auto note = rect.width() * 0.33;
 		const auto spin = _coverLoading
@@ -4213,7 +4273,6 @@ void Screen::paintLyrics(
 	const auto initial = _layouts.empty();
 	layoutLyrics(width);
 	const auto padding = D(11.);
-	const auto now = crl::now();
 	const auto current = std::max(_lyricIndex, 0);
 	const auto currentCenter = (current < int(_layoutTop.size()))
 		? (_layoutTop[current] + _layoutHeight[current] / 2.)
@@ -4227,8 +4286,7 @@ void Screen::paintLyrics(
 	_lyricsContentHeight = plain
 		? std::max(0., _layoutTotal + 2. * inset + D(36.) - stage.height())
 		: _layoutTotal;
-	if (!plain && now >= _manualScrollUntil) {
-		_manualScrollUntil = 0;
+	if (!plain && !_manualScrollHold.isActive()) {
 		const auto target = currentCenter;
 		if (initial || anim::Disabled() || std::abs(_lyricScroll.value - target) > stage.height()) {
 			_lyricScroll.jump(target);
@@ -4292,7 +4350,7 @@ void Screen::paintLyrics(
 		const auto focus = plain ? 1. : Smooth((level - 0.28) / 0.72);
 		const auto center = QPointF(stage.center().x(), top + height * 0.5);
 		const auto distance = std::abs(center.y() - stage.top() - focusY);
-		const auto falloff = (plain || _manualScrollUntil)
+		const auto falloff = (plain || _manualScrollHold.isActive())
 			? 1.
 			: Lerp(1., 0.16, Smooth(distance / std::max(D(180.), stage.height() * 0.42)));
 		const auto opacity = level * edgeAlpha * falloff;

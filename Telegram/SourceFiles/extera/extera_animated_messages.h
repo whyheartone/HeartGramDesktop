@@ -2,6 +2,8 @@
 
 #include "base/basic_types.h"
 
+#include <crl/crl_time.h>
+#include <QtGui/QRegion>
 #include <QtGui/QTransform>
 #include <optional>
 #include <memory>
@@ -16,13 +18,7 @@ namespace Extera::AnimatedMessages {
 struct Frame {
 	float64 opacity = 1.;
 	QTransform transform;
-};
-
-struct Frames {
 	bool direct = false;
-	std::optional<Frame> message;
-	// For the date separator band (dateBand px at the top of the element).
-	std::optional<Frame> date;
 };
 
 class Controller final {
@@ -32,10 +28,21 @@ public:
 
 	void mark(not_null<HistoryItem*> item);
 	void rekey(FullMsgId oldId, FullMsgId newId);
-	[[nodiscard]] Frames framesFor(not_null<HistoryItem*> item, QSize size, int dateBand,
-		int top, int visibleTop, int visibleBottom);
+	void beginPaint(bool enabled);
+	[[nodiscard]] std::optional<Frame> messageFrame(
+		not_null<HistoryItem*> item,
+		QSize size,
+		int dateBand,
+		int top,
+		int visibleTop,
+		int visibleBottom);
+	[[nodiscard]] std::optional<Frame> dateFrame(
+		FullMsgId id,
+		int width,
+		int band) const;
 	void finishPaint();
-	[[nodiscard]] bool running();
+	[[nodiscard]] QRegion advance(crl::time now);
+	[[nodiscard]] bool animating() const;
 
 private:
 	struct State;

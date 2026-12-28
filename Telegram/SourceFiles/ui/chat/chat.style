@@ -317,6 +317,14 @@ historyDiceToast: Toast(defaultToast) {
 	maxWidth: 640px;
 	durationFadeOut: 200;
 }
+historyInlineResult: ImportantTooltip(defaultImportantTooltip) {
+	padding: margins(12px, 7px, 12px, 7px);
+	radius: 12px;
+	arrow: 6px;
+	arrowSkipMin: 12px;
+	shift: 4px;
+	duration: 150;
+}
 historyInfoToast: Toast(defaultToast) {
 	minWidth: msgMinWidth;
 	maxWidth: 380px;

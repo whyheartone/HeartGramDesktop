@@ -47,6 +47,7 @@ class SessionController;
 } // namespace Window
 
 namespace Ui {
+class ElasticScroll;
 class PathShiftGradient;
 struct BubblePattern;
 struct ChatPaintContext;
@@ -117,6 +118,12 @@ enum class ElementChatMode : char {
 };
 
 class Element;
+class AnchoredTooltip;
+struct InlineHintAnchor {
+	Ui::ElasticScroll *scroll = nullptr;
+	QPoint origin;
+};
+
 class ElementDelegate {
 public:
 	virtual Context elementContext() = 0;
@@ -185,8 +192,17 @@ public:
 		not_null<const Element*> view,
 		const QPainter &p) const;
 
+	[[nodiscard]] virtual InlineHintAnchor elementInlineHintAnchor(
+			not_null<const Element*>) {
+		return {};
+	}
+	[[nodiscard]] std::weak_ptr<AnchoredTooltip> beginInlineHint();
+
 	virtual ~ElementDelegate() {
 	}
+
+private:
+	std::shared_ptr<AnchoredTooltip> _inlineHint;
 
 };
 

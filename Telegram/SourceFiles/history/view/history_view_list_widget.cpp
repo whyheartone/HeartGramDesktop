@@ -631,13 +631,9 @@ ListWidget::ListWidget(
 		[=] { mouseActionUpdate(QCursor::pos()); setCursor(_cursor); },
 		[=] { return window()->isActiveWindow(); }) {
 	setAttribute(Qt::WA_AcceptTouchEvents);
-	_entranceAnimation.init([=](crl::time) {
-		const auto running = _entrance.running();
-		update(_entranceRect);
-		if (!running) {
-			_entranceRect = QRect();
-		}
-		return running;
+	_entranceAnimation.init([=](crl::time now) {
+		update(_entrance.advance(now));
+		return _entrance.animating();
 	});
 	session->data().itemIdChanged() | rpl::on_next([=](Data::Session::IdChange change) {
 		_entrance.rekey(FullMsgId(change.newId.peer, change.oldId), change.newId);
@@ -2933,6 +2929,15 @@ void ListWidget::elementShowTooltip(
 	_topToast.show(parentWidget(), &session(), text, hiddenCallback);
 }
 
+InlineHintAnchor ListWidget::elementInlineHintAnchor(
+		not_null<const Element*> view) {
+	const auto scroll = _delegate->listScrollArea();
+	if (!scroll || viewForItem(view->data()) != view.get()) {
+		return {};
+	}
+	return { scroll, mapTo(scroll, QPoint(0, itemTop(view))) };
+}
+
 void ListWidget::elementShowHiddenSenderTooltip(
 		FullMsgId itemId,
 		const TextWithEntities &text) {
@@ -3702,6 +3707,7 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	p.translate(0, top);
 	const auto sendingAnimation = _delegate->listSendingAnimation();
 	const auto animateMessages = useMessageEntrance();
+	_entrance.beginPaint(animateMessages);
 	const auto keptToPaint = (_kept && !_kept->painted)
 		? keptView()
 		: nullptr;
@@ -3731,45 +3737,21 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			context.fullMessageSelected = selection.fullMessageSelected;
 			context.messageSelection = selection.messageSelection;
 			context.highlight = _highlighter.state(item);
-			const auto animated = animateMessages && !item->isSponsored();
-			const auto band = (animated && view->displayDate() && !item->isService())
+			const auto band = (animateMessages && view->displayDate() && !item->isService())
 				? view->displayedDateHeight()
 				: 0;
-			const auto frames = animated
-				? _entrance.framesFor(item, QSize(width(), height), band,
-					top, _visibleTop, _visibleBottom)
-				: Extera::AnimatedMessages::Frames();
-			if (!frames.message && !frames.date) {
-				view->draw(p, context);
+			const auto frame = _entrance.messageFrame(
+				item, QSize(width(), height), band, top, _visibleTop, _visibleBottom);
+			if (frame) {
+				p.save();
+				p.setOpacity(p.opacity() * frame->opacity);
+				p.setTransform(frame->transform, true);
+				auto local = context;
+				local.clip = QRect(0, 0, width(), height);
+				view->draw(p, local);
+				p.restore();
 			} else {
-				const auto draw = [&](const auto &frame, int y, int h) {
-					if (h <= 0) {
-						return;
-					}
-					p.save();
-					if (frames.date) {
-						p.setClipRect(0, y, width(), h, Qt::IntersectClip);
-					}
-					if (frame) {
-						p.setOpacity(p.opacity() * frame->opacity);
-						p.setTransform(frame->transform, true);
-					}
-					auto local = context;
-					local.clip = QRect(0, y, width(), h);
-					view->draw(p, local);
-					p.restore();
-				};
-				const auto split = frames.date ? band : 0;
-				draw(frames.message, split, height - split);
-				draw(frames.date, 0, split);
-				// Include both the normal row and its travel while revealing.
-				// Preserve earlier bounds across partial paints until the last tick.
-				const auto margin = frames.direct ? height : std::max(height, width());
-				_entranceRect = _entranceRect.united(
-					QRect(0, top - margin, width(), height + 2 * margin));
-				if (!_entranceAnimation.animating()) {
-					_entranceAnimation.start();
-				}
+				view->draw(p, context);
 			}
 			if (view == keptToPaint) {
 				markKeptPainted();
@@ -3855,6 +3837,9 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	p.translate(0, -top);
 
 	_entrance.finishPaint();
+	if (_entrance.animating() && !_entranceAnimation.animating()) {
+		_entranceAnimation.start();
+	}
 	paintUserpics(p, context, clip);
 	paintDates(p, context, clip);
 	paintForumThreadBars(p, context, clip);
@@ -4014,6 +3999,23 @@ void ListWidget::paintDates(
 				p.setOpacity(opacity);
 				int dateY = /*noFloatingDate ? itemtop :*/ (dateTop - st::msgServiceMargin.top());
 				int width = view->width();
+				// Date badges are painted here, outside the message's draw call.
+				// Floating dates retain Telegram's scroll opacity and position.
+				const auto frame = (dateInPlace && dateY == itemtop && _entrance.animating())
+					? _entrance.dateFrame(
+						view->data()->fullId(),
+						_isChatWide
+							? std::min(width, HistoryView::WideChatWidth())
+							: width,
+						view->displayedDateHeight())
+					: std::nullopt;
+				if (frame) {
+					p.save();
+					p.setOpacity(opacity * frame->opacity);
+					p.translate(0, dateY);
+					p.setTransform(frame->transform, true);
+					p.translate(0, -dateY);
+				}
 				if (const auto date = view->Get<HistoryView::DateBadge>()) {
 					date->paint(p, context.st, dateY, width, _isChatWide);
 				} else {
@@ -4026,6 +4028,9 @@ void ListWidget::paintDates(
 						dateY,
 						width,
 						_isChatWide);
+				}
+				if (frame) {
+					p.restore();
 				}
 			}
 		}
