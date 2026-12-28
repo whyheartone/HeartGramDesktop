@@ -12,7 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/power_saving.h"
 
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QWidget>
+#include <array>
 #include <cmath>
 
 #include <QtCore/QtMath>
@@ -75,58 +77,158 @@ namespace {
 	return result;
 }
 
+// Render the three colour variations only when the effect changes.
+[[nodiscard]] QImage PrepareLeaf(bool sakura, int variant) {
+	const auto side = 48;
+	auto image = QImage(side, side, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.translate(24., 24.);
+	p.setPen(Qt::NoPen);
+	auto shape = QPainterPath();
+	if (sakura) {
+		shape.moveTo(0., 21.);
+		shape.cubicTo(-18., 11., -20., -14., -4., -21.);
+		shape.lineTo(0., -14.);
+		shape.lineTo(5., -21.);
+		shape.cubicTo(21., -13., 15., 12., 0., 21.);
+		constexpr auto pink = std::array{ 0xffb2cc, 0xffd5e0, 0xf98fab };
+		auto fill = QLinearGradient(0., -20., 0., 20.);
+		fill.setColorAt(0., QColor(255, 232, 240));
+		fill.setColorAt(1., QColor::fromRgb(pink[variant]));
+		p.fillPath(shape, fill);
+	} else {
+		constexpr auto amber = std::array{ 0xed8044, 0xffbe43, 0xd95338 };
+		shape.moveTo(0., -22.);
+		const auto half = std::array{
+			QPoint(5, -12), QPoint(10, -15), QPoint(8, -3),
+			QPoint(17, -10), QPoint(17, -4), QPoint(23, -4),
+			QPoint(18, 3), QPoint(21, 5), QPoint(10, 11),
+			QPoint(12, 16), QPoint(0, 13) };
+		for (const auto point : half) {
+			shape.lineTo(point);
+		}
+		for (auto i = int(half.size()) - 2; i >= 0; --i) {
+			shape.lineTo(-half[i].x(), half[i].y());
+		}
+		shape.closeSubpath();
+		p.fillPath(shape, QColor::fromRgb(amber[variant]));
+		p.setPen(QPen(QColor(132, 59, 28, 180), 2., Qt::SolidLine, Qt::RoundCap));
+		p.drawLine(1, 21, 0, -11);
+		p.drawLine(0, 8, 12, 0);
+		p.drawLine(0, 8, -12, 0);
+	}
+	p.end();
+	return image;
+}
+
 } // namespace
 
-WallpaperSnow::WallpaperSnow(not_null<QWidget*> host)
+WallpaperSnow::WallpaperSnow(not_null<QWidget*> host, bool anchorToWindow)
 : _host(host)
+, _anchorToWindow(anchorToWindow)
 , _animation([this](crl::time now) {
 	// Stop requesting frames when another layer covers the chat.
-	if (!_painted || !_host->isVisible() || _host->window()->isMinimized()) {
+	if ((!_painted && !_area.isEmpty()) || !_host->isVisible()
+			|| _host->window()->isMinimized()) {
 		return false;
 	}
 	_painted = false;
-	_elapsed += std::clamp<crl::time>(now - _last, 0, 50);
+	_elapsed += std::clamp<crl::time>(now - _last, 0, 50) * (_speed / 100.);
 	_last = now;
 	const auto previous = _area;
-	layout();
+	layout(canvas());
 	_host->update(previous.united(_area));
 	return true;
 }) {
 }
 
-void WallpaperSnow::layout() {
-	const auto w = _host->width();
-	const auto h = _host->height();
+QRect WallpaperSnow::canvas() const {
+	if (!_anchorToWindow) {
+		return _host->rect();
+	}
+	// The player / voice bar moves the chat's top edge. Keep the particle
+	// field in window coordinates and move only the visible cutout.
+	const auto window = _host->window();
+	const auto top = _host->mapTo(window, QPoint()).y();
+	return QRect(0, -top, _host->width(), window->height());
+}
+
+void WallpaperSnow::layout(QRect canvas) {
+	_canvas = canvas;
+	const auto w = canvas.width();
+	const auto h = canvas.height();
 	const auto unit = style::ConvertScaleExact(1.);
-	const auto count = std::clamp(int(w * double(h) / (24000. * unit * unit)), 8, 48);
+	const auto snow = (_kind == 1);
+	const auto petals = (_kind == 2);
+	const auto base = std::clamp(w * double(h) / (24000. * unit * unit), 8., 48.);
+	const auto count = std::max(2, int(std::round(base * _density / 100.
+		* (snow ? 1. : petals ? 0.75 : 0.6))));
 	const auto t = _elapsed / 1000.;
 	_flakes.resize(count);
 	_area = QRegion();
 	for (auto i = 0; i != count; ++i) {
-		// Stable, independent phases keep the first frame populated.
-		const auto seed = (i + 1) * 2654435761U;
+		// Different drift and fall rates at each depth. Keep phases stable
+		// when changing the density, speed or size of the viewport.
+		const auto seed = (quint32(i) + 71U) * 2654435769U;
 		const auto depth = ((seed >> 8) & 255) / 255.;
-		const auto side = unit * ((i % 5) ? (2. + depth * 3.) : (9. + depth * 4.));
-		const auto x = w * ((seed >> 16) / 65536.)
-			+ unit * 12. * std::sin(i + t * (0.6 + depth * 0.4));
-		const auto span = h + side;
-		const auto y = std::fmod(span * ((seed & 255) / 256.)
-			+ t * unit * (18. + depth * 28.), span);
-		auto &rect = _flakes[i];
-		rect = QRectF(x - side / 2., y - side, side, side);
-		_area += rect.toAlignedRect().adjusted(-1, -1, 1, 1);
+		const auto phase = (seed & 255) / 256.;
+		const auto sway = t * (0.65 + 0.52 * depth) + i * 2.4;
+		const auto side = unit * (snow
+			? ((i % 5) ? 2. + depth * 3. : 9. + depth * 4.)
+			: (petals ? 10. : 14.) + depth * 8.);
+		const auto span = h + side * 2.;
+		const auto flow = (snow ? 17. : 24.) + depth * (snow ? 24. : 34.);
+		const auto y = std::fmod(span * phase + t * unit * flow
+			+ unit * 3. * (1. + std::cos(sway * 1.7)), span) - side + canvas.top();
+		const auto x = w * ((seed >> 16) / 65536.) + unit * (
+			(snow ? 10. : 19.) * std::sin(sway)
+			+ (snow ? 13. : 21.) * std::sin(0.31 * t + phase * 4.));
+		auto &flake = _flakes[i];
+		flake.rect = QRectF(x - side / 2., y - side / 2., side, side);
+		flake.angle = (snow ? 30. : 78.) * std::sin(sway) + i * 47.;
+		flake.tilt = snow ? 1. : 0.68 + 0.32 * std::cos(2. * sway);
+		flake.opacity = (snow ? 0.32 : 0.55) + depth * 0.32;
+		const auto pad = int(std::ceil(side * 0.21)) + 1;
+		_area += flake.rect.toAlignedRect().adjusted(-pad, -pad, pad, pad)
+			.intersected(_host->rect());
 	}
 }
 
-void WallpaperSnow::paint(QPainter &p, bool paused) {
-	if (_sprite.isNull()) {
-		_sprite = PrepareSnowflake(QColor(246, 250, 255));
+void WallpaperSnow::paint(
+		QPainter &p,
+		bool paused,
+		int kind,
+		int density,
+		int speed) {
+	if (kind <= 0 || kind > 3) {
+		_animation.stop();
+		return;
 	}
-	if (!_animation.animating()) {
-		layout();
+	density = std::clamp(density, 25, 200);
+	_speed = std::clamp(speed, 25, 200);
+	const auto field = canvas();
+	const auto changed = (_kind != kind || _density != density || _canvas != field);
+	if (_kind != kind) {
+		_kind = kind;
+		if (kind == 1) {
+			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255));
+		} else {
+			for (auto i = 0; i != 3; ++i) {
+				_sprites[i] = PrepareLeaf(kind == 2, i);
+			}
+		}
 	}
-	if (paused || anim::Disabled()
-			|| PowerSaving::On(PowerSaving::kChatBackground)) {
+	_density = density;
+	if (changed) {
+		const auto previous = _area;
+		layout(field);
+		if (!previous.isEmpty()) {
+			_host->update(previous.united(_area));
+		}
+	}
+	if (paused || anim::Disabled() || PowerSaving::On(PowerSaving::kChatBackground)) {
 		_animation.stop();
 	} else if (!_animation.animating()) {
 		_last = crl::now();
@@ -139,12 +241,18 @@ void WallpaperSnow::paint(QPainter &p, bool paused) {
 	p.setBrush(QColor(246, 250, 255));
 	const auto opacity = p.opacity();
 	for (auto i = 0; i != int(_flakes.size()); ++i) {
-		const auto &rect = _flakes[i];
-		p.setOpacity(opacity * (0.32 + (i % 4) * 0.11));
-		if (i % 5) {
-			p.drawEllipse(rect);
+		const auto &flake = _flakes[i];
+		p.setOpacity(opacity * flake.opacity);
+		if (kind == 1 && i % 5) {
+			p.drawEllipse(flake.rect);
 		} else {
-			p.drawImage(rect, _sprite);
+			p.save();
+			p.translate(flake.rect.center());
+			p.rotate(flake.angle);
+			p.scale(flake.tilt, 1.);
+			p.drawImage(flake.rect.translated(-flake.rect.center()),
+				_sprites[kind == 1 ? 0 : i % 3]);
+			p.restore();
 		}
 	}
 	p.restore();

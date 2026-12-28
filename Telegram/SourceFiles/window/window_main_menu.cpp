@@ -55,6 +55,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/effects/snowflakes.h"
+#include "ui/power_saving.h"
 #include "ui/effects/toggle_arrow.h"
 #include "ui/text/text_options.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -482,41 +483,37 @@ MainMenu::MainMenu(
 
 	initResetScaleButton();
 
-	if (CanCheckSpecialEvent() && CheckSpecialEvent()) {
-		const auto snowLifetime = lifetime().make_state<rpl::lifetime>();
-		const auto rebuild = [=] {
-			const auto snowRaw = Ui::CreateChild<Ui::RpWidget>(this);
-			const auto snow = snowLifetime->make_state<Ui::Snowflakes>(
-				[=](const QRect &r) { snowRaw->update(r); });
-			snow->setBrush(QColor(230, 230, 230));
-			_showFinished.value(
-			) | rpl::on_next([=](bool shown) {
-				snow->setPaused(!shown);
-			}, snowRaw->lifetime());
-			snowRaw->paintRequest(
-			) | rpl::on_next([=](const QRect &r) {
-				auto p = QPainter(snowRaw);
-				p.fillRect(r, st::mainMenuBg);
-				drawName(p);
-				snow->paint(p, snowRaw->rect());
-			}, snowRaw->lifetime());
-			widthValue(
-			) | rpl::on_next([=](int width) {
-				snowRaw->setGeometry(0, 0, width, st::mainMenuCoverHeight);
-			}, snowRaw->lifetime());
-			snowRaw->show();
-			snowRaw->lower();
-			snowRaw->setAttribute(Qt::WA_TransparentForMouseEvents);
-			snowLifetime->add([=] { base::unique_qptr{ snowRaw }; });
-		};
-		Window::Theme::IsNightModeValue(
-		) | rpl::on_next([=](bool isNightMode) {
-			snowLifetime->destroy();
-			if (isNightMode) {
-				rebuild();
-			}
-		}, lifetime());
-	}
+	// A transparent overlay leaves the existing cover, name and hit targets intact.
+	const auto effects = Ui::CreateChild<Ui::RpWidget>(this);
+	effects->setAttribute(Qt::WA_TransparentForMouseEvents);
+	effects->lower();
+	widthValue() | rpl::on_next([=](int w) {
+		effects->setGeometry(0, 0, w, st::mainMenuCoverHeight);
+	}, effects->lifetime());
+	const auto particles = effects->lifetime().make_state<Ui::WallpaperSnow>(effects);
+	const auto kind = effects->lifetime().make_state<int>(0);
+	rpl::combine(
+		Extera::Config::Instance().intChanges(u"menu_effect"_q),
+		Window::Theme::IsNightModeValue(),
+		_showFinished.value()
+	) | rpl::on_next([=](int choice, bool night, bool shown) {
+		*kind = (choice == 4)
+			? int(night && CanCheckSpecialEvent() && CheckSpecialEvent())
+			: std::clamp(choice, 0, 3);
+		effects->setVisible(shown && *kind != 0);
+		effects->update();
+	}, effects->lifetime());
+	Extera::Config::Instance().changes() | rpl::on_next([=](const QString &key) {
+		if (key.startsWith(u"menu_effect"_q) || key == u"weak_device_mode"_q) {
+			effects->update();
+		}
+	}, effects->lifetime());
+	PowerSaving::Changes() | rpl::on_next([=] { effects->update(); }, effects->lifetime());
+	effects->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(effects);
+		particles->paint(p, Extera::Bool(u"weak_device_mode"_q), *kind,
+			Extera::Int(u"menu_effect_density"_q), Extera::Int(u"menu_effect_speed"_q));
+	}, effects->lifetime());
 
 	setupSwipe();
 }

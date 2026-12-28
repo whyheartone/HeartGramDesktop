@@ -47,6 +47,10 @@ class ChatTheme;
 class WallpaperSnow;
 } // namespace Ui
 
+namespace Extera {
+class ChatWallpaper;
+} // namespace Extera
+
 namespace Window {
 
 class SessionController;
@@ -89,6 +93,7 @@ public:
 private:
 	friend class SectionWidget;
 	const not_null<SessionController*> _controller;
+	Extera::ChatWallpaper *_wallpaper = nullptr;
 	Ui::WallpaperSnow *_wallpaperSnow = nullptr;
 
 };
@@ -278,7 +283,8 @@ public:
 		not_null<Ui::ChatTheme*> theme,
 		QSize fill,
 		QRect clip,
-		bool paused = false);
+		bool paused = false,
+		Extera::ChatWallpaper *wallpaper = nullptr);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

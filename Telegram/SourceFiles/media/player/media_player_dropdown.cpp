@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/player/media_player_dropdown.h"
 
 #include "base/invoke_queued.h"
+#include "extera/extera_config.h"
 #include "base/timer.h"
 #include "lang/lang_keys.h"
 #include "media/player/media_player_button.h"
@@ -39,7 +40,7 @@ constexpr auto kSpeedBoostSettle = crl::time(120);
 
 [[nodiscard]] float64 SliderValueToSpeed(float64 value) {
 	const auto speed = value * (kSpeedMax - kSpeedMin) + kSpeedMin;
-	return base::SafeRound(speed * 10) / 10.;
+	return base::SafeRound(speed * 20) / 20.;
 }
 
 constexpr auto kSpeedStickedValues
@@ -58,7 +59,8 @@ public:
 	SpeedSliderItem(
 		not_null<Ui::Menu::Menu*> parent,
 		const style::MediaSpeedMenu &st,
-		rpl::producer<float64> value);
+		rpl::producer<float64> value,
+		bool music);
 
 	bool isEnabled() const override;
 
@@ -90,7 +92,8 @@ private:
 SpeedSliderItem::SpeedSliderItem(
 	not_null<Ui::Menu::Menu*> parent,
 	const style::MediaSpeedMenu &st,
-	rpl::producer<float64> value)
+	rpl::producer<float64> value,
+	bool music)
 : Ui::Menu::ItemBase(parent, st.dropdown.menu)
 , _slider(base::make_unique_q<Ui::MediaSlider>(this, st.slider))
 , _st(st)
@@ -98,6 +101,11 @@ SpeedSliderItem::SpeedSliderItem(
 	+ st.dropdown.menu.itemStyle.font->height
 	+ st.sliderPadding.bottom())
 , _debounceTimer([=] { _debounced.fire(current()); }) {
+	const auto material = music || Extera::Bool(u"md3_sliders"_q);
+	_slider->setMaterialStyle(material);
+	if (material) {
+		_height = std::max(_height, style::ConvertScale(42));
+	}
 	fitToMenuWidth();
 	enableMouseSelecting();
 	enableMouseSelecting(_slider.get());
@@ -127,7 +135,7 @@ SpeedSliderItem::SpeedSliderItem(
 		p.fillRect(clip, _st.dropdown.menu.itemBg);
 
 		const auto left = (_st.sliderPadding.left() - _text.maxWidth()) / 2;
-		const auto top = _st.dropdown.menu.itemPadding.top();
+		const auto top = (height() - _st.sliderStyle.font->height) / 2;
 		p.setPen(_st.dropdown.menu.itemFg);
 		_text.drawLeftElided(p, left, top, _text.maxWidth(), width());
 	}, lifetime());
@@ -157,7 +165,8 @@ SpeedSliderItem::SpeedSliderItem(
 
 	_last.value(
 	) | rpl::on_next([=](float64 value) {
-		const auto text = QString::number(value, 'f', 1) + 'x';
+		const auto text = QString::number(value, 'f',
+			(int(base::SafeRound(value * 20.)) % 2) ? 2 : 1) + QChar(0x00D7);
 		if (_text.toString() != text) {
 			_text.setText(_st.sliderStyle, text);
 			update();
@@ -181,11 +190,13 @@ void FillSpeedMenu(
 		const style::MediaSpeedMenu &st,
 		rpl::producer<float64> value,
 		Fn<void(float64)> callback,
-		bool onlySlider) {
+		bool onlySlider,
+		bool music = false) {
 	auto slider = base::make_unique_q<SpeedSliderItem>(
 		menu,
 		st,
-		rpl::duplicate(value));
+		rpl::duplicate(value),
+		music);
 
 	slider->debouncedChanges(
 	) | rpl::on_next(callback, slider->lifetime());
@@ -984,7 +995,8 @@ void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 			_st.menu,
 			_speedChanged.events_starting_with(speed()),
 			[=](float64 speed) { setSpeed(speed); save(); },
-			!_qualities.empty());
+			!_qualities.empty(),
+			_isMusic && _isMusic());
 	}
 	if (_qualities.empty()) {
 		return;

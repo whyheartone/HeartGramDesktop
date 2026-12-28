@@ -1,0 +1,42 @@
+#pragma once
+
+#include "base/weak_ptr.h"
+#include "extera/extera_wallpaper_filter.h"
+#include "media/clip/media_clip_reader.h"
+
+#include <QtGui/QBrush>
+#include <QtGui/QPixmap>
+
+namespace Extera {
+
+// One instance per visible chat or preview. Holds no references to a session.
+class ChatWallpaper final : public base::has_weak_ptr {
+public:
+	explicit ChatWallpaper(not_null<QWidget*> host, bool preview = false);
+
+	void configure(bool allowVideo);
+	bool paintVideo(QPainter &p, QSize fill, bool paused);
+	[[nodiscard]] const QPixmap &filtered(const QPixmap &source, bool current);
+	[[nodiscard]] QBrush solid(QColor color);
+
+private:
+	void process(QImage image, qint64 key, bool video);
+
+	const not_null<QWidget*> _host;
+	const bool _preview;
+	WallpaperFilter _filter;
+	QString _path;
+	Media::Clip::ReaderPointer _reader;
+	Media::Clip::FrameRequest _request;
+	QImage _frame;
+	QPixmap _still;
+	QBrush _solid;
+	QColor _solidColor;
+	qint64 _key = 0;
+	int _generation = 0;
+	bool _busy = false;
+	bool _next = false;
+	bool _paused = false;
+};
+
+} // namespace Extera

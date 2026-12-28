@@ -28,7 +28,7 @@ struct Shape {
 };
 
 [[nodiscard]] QString SpeedText(float64 speed) {
-	return QString::number(base::SafeRound(speed * 10) / 10.) + 'X';
+	return QString::number(base::SafeRound(speed * 20) / 20.) + 'X';
 }
 
 [[nodiscard]] QPointF Normalized(QPointF value) {
@@ -299,7 +299,7 @@ SpeedButtonLayout::SpeedButtonLayout(
 }
 
 void SpeedButtonLayout::setSpeed(float64 speed) {
-	speed = base::SafeRound(speed * 10.) / 10.;
+	speed = base::SafeRound(speed * 20.) / 20.;
 	if (!EqualSpeeds(_speed, speed)) {
 		_speed = speed;
 		_text = SpeedText(_speed);
@@ -316,6 +316,32 @@ void SpeedButtonLayout::paint(
 	const auto color = override.value_or(
 		(active ? _st.activeFg : over ? _st.overFg : _st.fg)->c);
 	const auto inner = QRect(QPoint(), _st.size).marginsRemoved(_st.padding);
+	if (override) {
+		// Centre the visible ink, including narrow numerals and 1.25×.
+		const auto text = QString::number(_speed, 'g', 3) + QChar(0x00D7);
+		const auto bounds = _metrics.tightBoundingRect(text);
+		const auto center = QRectF(inner).center();
+		p.save();
+		p.setRenderHint(QPainter::Antialiasing);
+		if (active) {
+			auto fill = color;
+			fill.setAlpha(38);
+			p.setPen(Qt::NoPen);
+			p.setBrush(fill);
+			const auto r = QRectF(inner).adjusted(0., 2., 0., -2.);
+			p.drawRoundedRect(r, r.height() * 0.4, r.height() * 0.4);
+		}
+		p.setFont(_st.font);
+		p.setPen(color);
+		p.translate(center);
+		if (bounds.width() > inner.width() - 2.) {
+			const auto fit = (inner.width() - 2.) / bounds.width();
+			p.scale(fit, fit);
+		}
+		p.drawText(-bounds.center(), text);
+		p.restore();
+		return;
+	}
 	_st.icon.paintInCenter(p, inner, color);
 
 	p.setPen(color);

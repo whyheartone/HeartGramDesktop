@@ -9,6 +9,12 @@ using namespace Qt::StringLiterals;
 
 inline void MigrateAppearance(QJsonObject &values) {
 	values.remove(u"player_background_fps"_s);
+	if (values.value(u"wallpaper_snow"_s).isBool()) {
+		const auto enabled = values.take(u"wallpaper_snow"_s).toBool();
+		if (!values.contains(u"wallpaper_effect"_s)) {
+			values.insert(u"wallpaper_effect"_s, enabled ? 1 : 0);
+		}
+	}
 	if (values.contains(u"bubble_dim"_s)) {
 		const auto dim = values.take(u"bubble_dim"_s);
 		for (const auto &key : { u"bubble_in_dim"_s, u"bubble_out_dim"_s }) {
@@ -30,6 +36,7 @@ inline void MigrateAppearance(QJsonObject &values) {
 [[nodiscard]] inline bool LocalOnly(const QString &key) {
 	return key == u"plugins_safe_mode"_s
 		|| key == u"player_window_geometry"_s
+		|| key == u"wallpaper_video"_s
 		|| key == u"ai_chat_key"_s
 		|| key == u"wsproxy_secret"_s
 		|| key == u"wsproxy_registered_port"_s
@@ -45,6 +52,7 @@ inline void MigrateAppearance(QJsonObject &values) {
 	return key.startsWith(u"monet_"_s)
 		|| key.startsWith(u"bubble_"_s)
 		|| key.startsWith(u"wallpaper_"_s)
+		|| key.startsWith(u"menu_effect"_s)
 		|| key.startsWith(u"md3_"_s)
 		|| key.startsWith(u"chat_highlight_"_s)
 		|| key.startsWith(u"inline"_s)
@@ -91,6 +99,9 @@ inline void MigrateAppearance(QJsonObject &values) {
 	auto result = QJsonObject();
 	for (auto i = values.constBegin(); i != values.constEnd(); ++i) {
 		const auto key = i.key();
+		if (key == u"wallpaper_snow"_s) { // Malformed legacy value.
+			return {};
+		}
 		if (LocalOnly(key) || !defaults.contains(key)) {
 			continue;
 		}

@@ -541,8 +541,8 @@ private:
 
 };
 
-constexpr auto kSpeedPanelWidth = 332;
-constexpr auto kSpeedPanelHeight = 232;
+constexpr auto kSpeedPanelWidth = 360;
+constexpr auto kSpeedPanelHeight = 240;
 
 constexpr auto kPanelSpeedMin = 0.5;
 constexpr auto kPanelSpeedMax = 2.;
@@ -768,12 +768,12 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	p.scale(scale, scale);
 	p.translate(-origin);
 
-	const auto radius = D(20.);
+	const auto corner = D(26.);
 	p.setPen(Qt::NoPen);
 	p.setBrush(QColor(0, 0, 0, 22));
-	p.drawRoundedRect(r.translated(0., D(2.)), radius, radius);
+	p.drawRoundedRect(r.translated(0., D(2.)), corner, corner);
 	p.setBrush(Mix(Mix(c.surface, c.tonal, 0.40), c.text, 0.035));
-	p.drawRoundedRect(r, radius, radius);
+	p.drawRoundedRect(r, corner, corner);
 
 	const auto speed = shownSpeed();
 	const auto pad = float64(S(20));
@@ -782,33 +782,39 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	p.drawText(QRectF(r.x() + pad, r.y() + S(9), r.width() / 2., S(28)), Qt::AlignLeft | Qt::AlignVCenter, Tr("Скорость", "Speed"));
 	p.setFont(Font(21, true));
 	p.setPen(c.text);
-	p.drawText(QRectF(r.x() + r.width() / 2., r.y() + S(8), r.width() / 2. - pad, S(30)), Qt::AlignRight | Qt::AlignVCenter, QString::number(speed, 'f', 2) + 'x');
+	p.drawText(QRectF(r.x() + r.width() / 2., r.y() + S(8), r.width() / 2. - pad, S(30)), Qt::AlignRight | Qt::AlignVCenter, QString::number(speed, 'f', 2) + QChar(0x00D7));
 
 	const auto slider = sliderRect();
 	const auto k = Clamp01((speed - kPanelSpeedMin) / (kPanelSpeedMax - kPanelSpeedMin));
-	const auto trackHeight = D(16.);
-	const auto track = QRectF(slider.x(), slider.center().y() - trackHeight / 2., slider.width(), trackHeight);
+	const auto trackHeight = D(14.);
+	const auto y = slider.center().y();
+	const auto handle = D(4.);
+	const auto x = slider.x() + k * slider.width();
+	const auto gap = handle / 2. + D(5.);
 	p.setPen(Qt::NoPen);
-	p.setBrush(c.track);
-	p.drawRoundedRect(track, trackHeight / 2., trackHeight / 2.);
-	const auto thumbX = slider.x() + slider.width() * k;
-	const auto filled = thumbX - track.left() - D(5.);
-	if (filled > 0.) {
+	const auto drawTrack = [&](float64 left, float64 right, QColor color) {
+		if (right <= left) {
+			return;
+		}
+		const auto radius = std::min(trackHeight, right - left) / 2.;
+		p.setBrush(color);
+		p.drawRoundedRect(QRectF(left, y - trackHeight / 2., right - left, trackHeight),
+			radius, radius);
+	};
+	drawTrack(slider.left(), x - gap, c.accent);
+	drawTrack(x + gap, slider.right(), c.track);
+	if (slider.right() - x > gap + D(10.)) {
 		p.setBrush(c.accent);
-		p.save();
-		p.setClipRect(QRectF(track.left(), track.top(), filled, trackHeight), Qt::IntersectClip);
-		p.drawRoundedRect(
-			QRectF(track.left(), track.top(), std::max(trackHeight, filled), trackHeight),
-			trackHeight / 2.,
-			trackHeight / 2.);
-		p.restore();
+		p.drawEllipse(QPointF(slider.right() - D(7.), y), D(2.), D(2.));
 	}
-	const auto thumbHeight = _dragging ? D(36.) : D(32.);
-	p.setBrush(c.text);
-	p.drawRoundedRect(
-		QRectF(thumbX - D(3.), slider.center().y() - thumbHeight / 2., D(6.), thumbHeight),
-		D(3.),
-		D(3.));
+	if (_dragging) {
+		p.setBrush(Alpha(c.accent, 0.13));
+		p.drawEllipse(QPointF(x, y), D(19.), D(19.));
+	}
+	const auto thumbHeight = _dragging ? D(36.) : D(30.);
+	p.setBrush(c.accent);
+	p.drawRoundedRect(QRectF(x - handle / 2., y - thumbHeight / 2., handle, thumbHeight),
+		handle / 2., handle / 2.);
 
 	p.setFont(Font(14, true));
 	for (auto i = 0; i != int(kPanelPresets.size()); ++i) {
@@ -816,9 +822,10 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 		const auto on = std::abs(_speed - kPanelPresets[i]) < 0.001;
 		p.setPen(Qt::NoPen);
 		p.setBrush(on ? c.accent : c.tonal);
-		p.drawRoundedRect(chip, D(8.), D(8.));
+		const auto radius = on ? chip.height() / 2. : D(10.);
+		p.drawRoundedRect(chip, radius, radius);
 		p.setPen(on ? c.onAccent : c.onTonal);
-		p.drawText(chip, Qt::AlignCenter, QString::number(kPanelPresets[i], 'g', 2) + 'x');
+		p.drawText(chip, Qt::AlignCenter, QString::number(kPanelPresets[i], 'g', 2) + QChar(0x00D7));
 	}
 	p.setPen(Qt::NoPen);
 	p.setBrush(Alpha(c.textSecondary, 0.2));
@@ -832,37 +839,18 @@ void SpeedPanel::paintEvent(QPaintEvent *e) {
 	for (auto i = 0; i != 2; ++i) {
 		const auto row = rowRect(i);
 		const auto value = _checkAnimations[i].value(_checked[i] ? 1. : 0.);
-		const auto side = D(22.);
-		const auto box = QRectF(row.right() - S(12) - side, row.center().y() - side / 2., side, side);
-		const auto labelRect = row.adjusted(S(12), 0, -S(22) - side, 0);
-		const auto label = p.fontMetrics().elidedText(
-			labels[i], Qt::ElideRight, int(labelRect.width()));
+		const auto track = QRectF(row.right() - S(58), row.center().y() - D(13.), D(46.), D(26.));
+		const auto labelRect = row.adjusted(S(12), 0, -S(70), 0);
 		p.setPen(c.text);
-		p.drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter, label);
-		if (value < 1.) {
-			p.setBrush(Qt::NoBrush);
-			p.setPen(QPen(Alpha(c.textSecondary, 1. - value), D(2.)));
-			p.drawRoundedRect(box.adjusted(D(1.), D(1.), -D(1.), -D(1.)), D(6.), D(6.));
-		}
-		if (value > 0.) {
-			p.setPen(Qt::NoPen);
-			p.setBrush(c.accent);
-			const auto inner = side * value;
-			p.drawRoundedRect(
-				QRectF(box.center().x() - inner / 2., box.center().y() - inner / 2., inner, inner),
-				D(6.),
-				D(6.));
-			auto check = QPainterPath();
-			check.moveTo(box.x() + side * 0.25, box.y() + side * 0.52);
-			check.lineTo(box.x() + side * 0.43, box.y() + side * 0.7);
-			check.lineTo(box.x() + side * 0.76, box.y() + side * 0.32);
-			auto pen = QPen(Alpha(c.onAccent, value), D(2.4));
-			pen.setCapStyle(Qt::RoundCap);
-			pen.setJoinStyle(Qt::RoundJoin);
-			p.setPen(pen);
-			p.setBrush(Qt::NoBrush);
-			p.drawPath(check);
-		}
+		p.drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter,
+			p.fontMetrics().elidedText(labels[i], Qt::ElideRight, int(labelRect.width())));
+		p.setPen(Qt::NoPen);
+		p.setBrush(Mix(c.track, c.accent, value));
+		p.drawRoundedRect(track, track.height() / 2., track.height() / 2.);
+		const auto radius = D(8.) + value * D(2.);
+		const auto center = QPointF(track.left() + D(13.) + value * D(20.), track.center().y());
+		p.setBrush(Mix(c.textSecondary, c.onAccent, value));
+		p.drawEllipse(center, radius, radius);
 	}
 }
 
@@ -1256,6 +1244,11 @@ private:
 	void switchWindow();
 	[[nodiscard]] Ui::RpWindow *playerWindow() const;
 	void createTitleTint();
+	void paintTitleBackground(QPainter &p, QRect rect);
+	void noteActivity();
+	void setControlsHidden(bool hidden);
+	void checkIdle();
+	bool eventFilter(QObject *watched, QEvent *event) override;
 #ifdef Q_OS_WIN
 	void updateCaptionStyle();
 	void restoreCaptionStyle();
@@ -1341,7 +1334,13 @@ private:
 	const QPointer<Ui::RpWidget> _mainParent;
 	QPointer<Ui::RpWindow> _detached;
 	rpl::lifetime _parentLifetime;
-	Ui::LayerManager _layers;
+	std::unique_ptr<Ui::LayerManager> _layers;
+	base::Timer _idleTimer;
+	crl::time _lastInput = 0;
+	bool _hideWhenIdle = false;
+	bool _controlsHidden = false;
+	Ui::Animations::Simple _headerAnimation;
+	base::unique_qptr<Ui::RpWidget> _titleCurtain;
 	Geometry _g;
 
 	PlayerPalette _from;
@@ -1501,7 +1500,6 @@ Screen::Screen(
 : RpWidget(parent)
 , _controller(controller)
 , _mainParent(parent.get())
-, _layers(this)
 , _rewindTimer([=] {
 	const auto now = crl::now();
 	const auto dt = now - _rewindLast;
@@ -1661,8 +1659,20 @@ Screen::Screen(
 		update();
 	});
 
-	_layers.setHideByBackgroundClick(true);
+	_idleTimer.setCallback([=] { checkIdle(); });
 	bindParent(parent);
+	Extera::Config::Instance().boolChanges(u"player_hide_controls"_q)
+		| rpl::on_next([=](bool enabled) {
+			_hideWhenIdle = enabled;
+			if (enabled && _shown) {
+				qApp->installEventFilter(this);
+				noteActivity();
+			} else {
+				qApp->removeEventFilter(this);
+				_idleTimer.cancel();
+				setControlsHidden(false);
+			}
+		}, lifetime());
 	// The body survives account switches. Destroy either player before
 	// the old controller and its session data become unavailable.
 	_controller->window().sessionControllerValue()
@@ -1765,13 +1775,18 @@ Screen::Screen(
 	// Creating the graphics surface may recreate the native window. Wait
 	// until the surface and caption are both ready before starting the fade.
 	_transitionOpacity = _transition.isNull() ? 1. : 0.;
-	createBackdrop();
+	// Cover both siblings before either can paint the new frame. Creating a
+	// native graphics surface can flush paint events synchronously on Windows.
+	if (!_transition.isNull()) {
+		showTransition();
+	}
 	createTitleTint();
+	createBackdrop();
 	show();
 	raise();
 	setFocus();
-	if (!_transition.isNull()) {
-		showTransition();
+	if (_transitionLayer) {
+		_transitionLayer->raise();
 		_showAnimation.start([=](float64 shown) {
 			setTransitionOpacity(shown);
 		}, 0., 1., kShowDuration, anim::easeOutCubic);
@@ -1779,6 +1794,11 @@ Screen::Screen(
 }
 
 Screen::~Screen() {
+	if (qApp) {
+		qApp->removeEventFilter(this);
+	}
+	_idleTimer.cancel();
+	_titleCurtain.reset();
 #ifdef Q_OS_WIN
 	_titleTint.reset();
 	restoreCaptionStyle();
@@ -1818,6 +1838,9 @@ void Screen::setTransitionOpacity(float64 value) {
 }
 
 void Screen::bindParent(not_null<Ui::RpWidget*> parent) {
+	// The modal dimmer must span both the title and the player body.
+	_layers = std::make_unique<Ui::LayerManager>(playerWindow());
+	_layers->setHideByBackgroundClick(true);
 	parent->sizeValue() | rpl::on_next([=](QSize size) {
 		setGeometry(QRect(QPoint(), size));
 	}, _parentLifetime);
@@ -1849,7 +1872,7 @@ bool Screen::activate() {
 		ActivatePlayerHost(_detached.data());
 	}
 	raise();
-	if (!_layers.setFocus()) {
+	if (!_layers->setFocus()) {
 		setFocus();
 	}
 	return true;
@@ -1865,6 +1888,8 @@ void Screen::switchWindow() {
 	delete _speedPanel.data();
 	_parentLifetime.destroy();
 	hide();
+	_layers.reset();
+	_titleCurtain.reset();
 	_titleTint.reset();
 	// The GL surface belongs to its native window. Only move the controls,
 	// keeping playback, search, lyrics, scroll positions and loaded art alive.
@@ -1926,19 +1951,25 @@ void Screen::createTitleTint() {
 	) | rpl::on_next([=](QSize size) {
 		tint->setGeometry(QRect(QPoint(), size));
 	}, tint->lifetime());
-	tint->paintRequest(
-	) | rpl::on_next([=] {
+	tint->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(tint);
-#ifdef Q_OS_WIN
-		if (!_captionEdge.isNull()) {
-			p.setRenderHint(QPainter::SmoothPixmapTransform);
-			p.drawImage(tint->rect(), _captionEdge);
-			return;
-		}
-#endif
-		p.fillRect(tint->rect(), pal().background);
+		paintTitleBackground(p, tint->rect());
 	}, tint->lifetime());
 	tint->lower();
+	// Cover the system glyphs without changing native frame margins or
+	// resizing the body. The caption still handles dragging and double-click.
+	_titleCurtain.reset(Ui::CreateChild<Ui::RpWidget>(title));
+	const auto curtain = _titleCurtain.get();
+	curtain->hide();
+	curtain->setAttribute(Qt::WA_TransparentForMouseEvents);
+	title->sizeValue() | rpl::on_next([=](QSize size) {
+		curtain->setGeometry(QRect(QPoint(), size));
+	}, curtain->lifetime());
+	curtain->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(curtain);
+		p.setOpacity(_headerAnimation.value(_controlsHidden ? 1. : 0.));
+		paintTitleBackground(p, curtain->rect());
+	}, curtain->lifetime());
 #ifdef Q_OS_WIN
 	title->shownValue() | rpl::on_next([=](bool shown) {
 		if (shown && _shown) {
@@ -1949,6 +1980,86 @@ void Screen::createTitleTint() {
 		}
 	}, tint->lifetime());
 #endif
+}
+
+void Screen::paintTitleBackground(QPainter &p, QRect rect) {
+#ifdef Q_OS_WIN
+	if (!_captionEdge.isNull()) {
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(rect, _captionEdge);
+		return;
+	}
+#endif
+	p.fillRect(rect, pal().background);
+}
+
+bool Screen::eventFilter(QObject *watched, QEvent *event) {
+	switch (event->type()) {
+	case QEvent::MouseMove:
+	case QEvent::NonClientAreaMouseMove:
+	case QEvent::MouseButtonPress:
+	case QEvent::NonClientAreaMouseButtonPress:
+	case QEvent::KeyPress:
+	case QEvent::Wheel:
+	case QEvent::TouchBegin:
+	case QEvent::Enter:
+		if (_shown && !_closing && _hideWhenIdle && watched->isWidgetType()
+				&& static_cast<QWidget*>(watched)->window() == window()) {
+			noteActivity();
+		}
+		break;
+	default: break;
+	}
+	return Ui::RpWidget::eventFilter(watched, event);
+}
+
+void Screen::noteActivity() {
+	_lastInput = crl::now();
+	setControlsHidden(false);
+	if (!_idleTimer.isActive()) {
+		_idleTimer.callOnce(60000);
+	}
+}
+
+void Screen::checkIdle() {
+	if (!_shown || _closing || !_hideWhenIdle) {
+		return;
+	}
+	const auto left = 60000 - (crl::now() - _lastInput);
+	if (left > 0) {
+		_idleTimer.callOnce(left);
+	} else if (_down != Id::None || _dragging || _seeking || _queueGrab >= 0.
+			|| (_menu && _menu->isVisible()) || _speedPanel || _layers->topShownLayer()
+			|| (_titleTint && _titleTint->rect().contains(_titleTint->mapFromGlobal(QCursor::pos())))) {
+		_idleTimer.callOnce(1000);
+	} else {
+		setControlsHidden(true);
+	}
+}
+
+void Screen::setControlsHidden(bool hidden) {
+	if (_controlsHidden == hidden) {
+		return;
+	}
+	const auto from = _headerAnimation.value(_controlsHidden ? 1. : 0.);
+	_controlsHidden = hidden;
+	const auto refresh = [=](float64 value) {
+		update(QRect(0, 0, width(), _g.headerBottom));
+		if (_titleCurtain) {
+			_titleCurtain->setVisible(value > 0.);
+			_titleCurtain->update();
+		}
+	};
+	if (_titleCurtain && hidden) {
+		_titleCurtain->raise();
+	}
+	_headerAnimation.stop();
+	if (!_shown || anim::Disabled() || Extera::Bool(u"am_reduce_motion"_q)) {
+		refresh(hidden ? 1. : 0.);
+	} else {
+		_headerAnimation.start(refresh, from, hidden ? 1. : 0.,
+			hidden ? 220 : 120, anim::easeOutCubic);
+	}
 }
 
 #ifdef Q_OS_WIN
@@ -2019,6 +2130,9 @@ void Screen::captureCaptionEdge(const BackdropState &state) {
 		PaintBackdropBase(_captionEdge, state);
 		PaintBackdropMotion(_captionEdge, state);
 		_titleTint->update();
+		if (_titleCurtain && _titleCurtain->isVisible()) {
+			_titleCurtain->update();
+		}
 	}
 }
 #endif
@@ -2031,6 +2145,7 @@ void Screen::close() {
 	const auto from = _transitionOpacity;
 	_showAnimation.stop();
 	_closing = true;
+	_layers->hideAll(anim::type::instant);
 	_frames.stop();
 	if (_detached || !_shown || anim::Disabled()
 		|| Extera::Bool(u"am_reduce_motion"_q) || from < 0.05) {
@@ -2062,6 +2177,9 @@ void Screen::close() {
 		paintContent(p, QRegion(rect()));
 	}
 	_colorAnimation.stop();
+	// Install the common snapshot before restoring either sibling.
+	showTransition();
+	_titleCurtain.reset();
 	_titleTint.reset();
 #ifdef Q_OS_WIN
 	restoreCaptionStyle();
@@ -2069,7 +2187,7 @@ void Screen::close() {
 	if (_backdrop) {
 		_backdrop->hide();
 	}
-	showTransition();
+	_transitionLayer->raise();
 	_showAnimation.start([=](float64 shown) {
 		setTransitionOpacity(shown);
 		if (shown <= 0.) {
@@ -2081,6 +2199,7 @@ void Screen::close() {
 void Screen::finishClose() {
 	_closing = true;
 	_transitionLayer.reset();
+	_titleCurtain.reset();
 	_titleTint.reset();
 	_transition = QPixmap();
 	if (_detached) {
@@ -2101,6 +2220,10 @@ void Screen::finishClose() {
 
 void Screen::showEvent(QShowEvent *e) {
 	_shown = true;
+	if (_hideWhenIdle && !_closing) {
+		qApp->installEventFilter(this);
+		noteActivity();
+	}
 	if (_titleTint && !_closing) {
 		_titleTint->show();
 	}
@@ -2117,6 +2240,13 @@ void Screen::showEvent(QShowEvent *e) {
 
 void Screen::hideEvent(QHideEvent *e) {
 	_shown = false;
+	qApp->removeEventFilter(this);
+	_idleTimer.cancel();
+	_headerAnimation.stop();
+	_controlsHidden = false;
+	if (_titleCurtain) {
+		_titleCurtain->hide();
+	}
 	cancelGesture();
 	if (_backdrop) {
 		_backdrop->hide();
@@ -2131,7 +2261,7 @@ void Screen::hideEvent(QHideEvent *e) {
 }
 
 void Screen::resizeEvent(QResizeEvent *e) {
-	if (_transitionLayer) {
+	if (_transitionLayer && _shown) {
 		_showAnimation.stop();
 		if (_closing) {
 			finishClose();
@@ -3083,6 +3213,10 @@ Id Screen::hitTest(QPoint point) const {
 		Id::LyricsArea,
 		Id::Cover,
 	}) {
+		if ((id == Id::Collapse && (_detached || _controlsHidden))
+				|| (id == Id::More && _controlsHidden)) {
+			continue;
+		}
 		if (rectOf(id).contains(point)) {
 			return id;
 		}
@@ -3500,7 +3634,7 @@ void Screen::showMoreMenu() {
 		Tr("Настройки плеера", "Player settings"),
 		[=] {
 			if (weak) {
-				ShowPlayerSettingsBox(&weak->_layers, weak->width(), weak->pal());
+				ShowPlayerSettingsBox(weak->_layers.get(), weak->width(), weak->pal());
 			}
 		},
 		&st::menuIconSettings);
@@ -3735,7 +3869,13 @@ void Screen::paintContent(QPainter &p, const QRegion &region) {
 			bounds.adjusted(-S(2), -S(2), S(2), S(2)).toAlignedRect());
 	};
 	if (dirty(QRectF(0, 0, width(), _g.headerBottom))) {
-		paintHeader(p, c);
+		const auto alpha = 1. - _headerAnimation.value(_controlsHidden ? 1. : 0.);
+		if (alpha > 0.) {
+			p.save();
+			p.setOpacity(p.opacity() * alpha);
+			paintHeader(p, c);
+			p.restore();
+		}
 	}
 	if (dirty(stageRect().adjusted(0, 0, 0, S(16)))) {
 		const auto mode = _g.landscape
@@ -4108,9 +4248,11 @@ void Screen::stepRhythm() {
 }
 
 void Screen::paintHeader(QPainter &p, const PlayerPalette &c) {
-	const auto collapse = rectOf(Id::Collapse);
-	paintButtonShape(p, Id::Collapse, collapse, c.text, QColor(), QColor(), false, D(12.), D(12.));
-	DrawIcon(p, u"arrow_more.png"_q, collapse.center(), S(24), c.text);
+	if (!_detached) {
+		const auto collapse = rectOf(Id::Collapse);
+		paintButtonShape(p, Id::Collapse, collapse, c.text, QColor(), QColor(), false, D(12.), D(12.));
+		DrawIcon(p, u"arrow_more.png"_q, collapse.center(), S(24), c.text);
+	}
 	const auto more = rectOf(Id::More);
 	paintButtonShape(p, Id::More, more, c.text, QColor(), QColor(), false, D(12.), D(12.));
 	DrawIcon(p, u"ic_ab_other.png"_q, more.center(), S(24), c.text);

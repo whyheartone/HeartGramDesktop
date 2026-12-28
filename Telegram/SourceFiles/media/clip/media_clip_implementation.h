@@ -26,6 +26,7 @@ public:
 	}
 	enum class Mode {
 		Silent,
+		Wallpaper, // Silent loop from an explicitly selected local file.
 		Inspecting, // Not playing video, but reading data.
 	};
 

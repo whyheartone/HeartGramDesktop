@@ -11,7 +11,13 @@ int main() {
 	using namespace Extera::SettingsBackup;
 	using namespace Qt::StringLiterals;
 	const auto defaults = QJsonObject{
-		{ u"wallpaper_snow"_s, false },
+		{ u"wallpaper_video"_s, QString() },
+		{ u"wallpaper_filter"_s, 0 },
+		{ u"wallpaper_intensity"_s, 100 },
+		{ u"wallpaper_effect"_s, 0 },
+		{ u"menu_effect"_s, 4 },
+		{ u"menu_effect_density"_s, 100 },
+		{ u"wallpaper_speed"_s, 100 },
 		{ u"md3_menus"_s, false },
 		{ u"md3_no_backing"_s, false },
 		{ u"md3_menu_backing"_s, true },
@@ -29,7 +35,11 @@ int main() {
 		{ u"feed_hidden"_s, QString() },
 	};
 	const auto source = QJsonObject{
-		{ u"wallpaper_snow"_s, true },
+		{ u"wallpaper_video"_s, u"local.mp4"_s },
+		{ u"wallpaper_filter"_s, 12 },
+		{ u"wallpaper_effect"_s, 2 },
+		{ u"menu_effect"_s, 3 },
+		{ u"menu_effect_density"_s, 75 },
 		{ u"player_font"_s, u"Test font"_s },
 		{ u"player_window_geometry"_s, u"local"_s },
 		{ u"player_mini_lyrics_animation"_s, 2 },
@@ -43,11 +53,20 @@ int main() {
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
 	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
 	const auto result = Read(defaults, data);
-	assert(result.size() == 11);
+	assert(result.size() == 16);
+	assert(Read(defaults, R"({"wallpaper_video":"local.mp4"})").isEmpty());
+	assert(result.value(u"wallpaper_filter"_s).toInt() == 12);
+	assert(result.value(u"wallpaper_intensity"_s).toInt() == 100);
 	assert(result.value(u"player_mini_lyrics_animation"_s).toInt() == 2);
 	assert(!result.contains(u"player_window_geometry"_s));
 	assert(Read(defaults, R"({"player_window_geometry":"other"})").isEmpty());
-	assert(result.value(u"wallpaper_snow"_s).toBool());
+	assert(result.value(u"wallpaper_effect"_s).toInt() == 2);
+	assert(result.value(u"menu_effect"_s).toInt() == 3);
+	assert(result.value(u"menu_effect_density"_s).toInt() == 75);
+	assert(result.value(u"wallpaper_speed"_s).toInt() == 100);
+	assert(Read(defaults, R"({"wallpaper_snow":true})").value(u"wallpaper_effect"_s).toInt() == 1);
+	assert(Read(defaults, R"({"wallpaper_effect":3,"wallpaper_snow":false})")
+		.value(u"wallpaper_effect"_s).toInt() == 3);
 	assert(result.value(u"player_font"_s).toString() == u"Test font");
 	assert(result.value(u"am_enabled"_s) == QJsonValue(false));
 	assert(result.value(u"player_rhythm"_s) == QJsonValue(true));
@@ -62,7 +81,7 @@ int main() {
 	}
 	const auto partial = Read(defaults,
 		R"({"wallpaper_snow":false,"unknown":true,"plugins_safe_mode":false})");
-	assert(partial.size() == 1 && partial.value(u"wallpaper_snow"_s) == QJsonValue(false));
+	assert(partial.size() == 1 && partial.value(u"wallpaper_effect"_s) == QJsonValue(0));
 	const auto legacy = Read(defaults,
 		R"({"bubble_dim":25,"bubble_out_dim":10,"md3_menus":true,"md3_no_backing":true})");
 	assert(legacy.value(u"bubble_in_dim"_s).toInt() == 25);

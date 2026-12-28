@@ -213,8 +213,9 @@ Reader::Reader(
 	init(location, data);
 }
 
-Reader::Reader(const QString &filepath, Callback &&callback)
-: _callback(std::move(callback)) {
+Reader::Reader(const QString &filepath, Callback &&callback, Mode mode)
+: _callback(std::move(callback))
+, _mode(mode) {
 	init(Core::FileLocation(filepath), QByteArray());
 }
 
@@ -475,8 +476,15 @@ Reader::~Reader() {
 
 class ReaderPrivate {
 public:
-	ReaderPrivate(Reader *reader, const Core::FileLocation &location, const QByteArray &data)
+	ReaderPrivate(
+			Reader *reader,
+			const Core::FileLocation &location,
+			const QByteArray &data,
+			Reader::Mode mode)
 	: _interface(reader)
+	, _mode(mode == Reader::Mode::Wallpaper
+		? internal::ReaderImplementation::Mode::Wallpaper
+		: internal::ReaderImplementation::Mode::Silent)
 	, _data(data) {
 		if (_data.isEmpty()) {
 			_location = std::make_unique<Core::FileLocation>(location);
@@ -500,7 +508,7 @@ public:
 
 				auto firstFramePositionMs = crl::time(0);
 				auto reader = std::make_unique<internal::FFMpegReaderImplementation>(_location.get(), &_data);
-				if (reader->start(internal::ReaderImplementation::Mode::Silent, firstFramePositionMs)) {
+				if (reader->start(_mode, firstFramePositionMs)) {
 					auto firstFrameReadResult = reader->readFramesTill(-1, ms);
 					if (firstFrameReadResult == internal::ReaderImplementation::ReadResult::Success) {
 						if (reader->renderFrame(frame()->original, frame()->alpha, frame()->index, QSize())) {
@@ -610,7 +618,7 @@ public:
 
 		_implementation = std::make_unique<internal::FFMpegReaderImplementation>(_location.get(), &_data);
 
-		return _implementation->start(internal::ReaderImplementation::Mode::Silent, _seekPositionMs);
+		return _implementation->start(_mode, _seekPositionMs);
 	}
 
 	void startedAt(crl::time ms) {
@@ -657,6 +665,7 @@ public:
 
 private:
 	Reader *_interface;
+	const internal::ReaderImplementation::Mode _mode;
 	State _state = State::Reading;
 	crl::time _seekPositionMs = 0;
 
@@ -714,7 +723,7 @@ Manager::Manager(not_null<QThread*> thread) {
 }
 
 void Manager::append(Reader *reader, const Core::FileLocation &location, const QByteArray &data) {
-	reader->_private = new ReaderPrivate(reader, location, data);
+	reader->_private = new ReaderPrivate(reader, location, data, reader->_mode);
 	_loadLevel.fetchAndAddRelaxed(kAverageGifSize);
 	update(reader);
 }

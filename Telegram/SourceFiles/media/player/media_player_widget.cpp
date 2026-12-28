@@ -121,7 +121,7 @@ Widget::Widget(
 		_speedToggle->setAccessibleName(tr::lng_mediaview_playback_speed(
 			tr::now,
 			lt_speed,
-			QString::number(base::SafeRound(speed * 10) / 10.) + "x"));
+			QString::number(base::SafeRound(speed * 20) / 20.) + "x"));
 	}, _speedToggle->lifetime());
 	_speedToggle->finishAnimating();
 
@@ -532,19 +532,9 @@ void Widget::resizeEvent(QResizeEvent *e) {
 }
 
 void Widget::updateControlsGeometry() {
-	_close->moveToRight(st::mediaPlayerCloseRight, st::mediaPlayerPlayTop);
-	auto right = 0;
-	if (hasPlaybackSpeedControl()) {
-		_speedToggle->moveToRight(right, 0); right += _speedToggle->width();
-	}
-	if (_type == AudioMsgId::Type::Song) {
-		_repeatToggle->moveToRight(right, 0); right += _repeatToggle->width();
-		_orderToggle->moveToRight(right, 0); right += _orderToggle->width();
-	}
-	_volumeToggle->moveToRight(right, 0); right += _volumeToggle->width();
-
+	// All right-aligned controls use their parent's final width.
 	updateControlsWrapGeometry();
-
+	_close->moveToRight(st::mediaPlayerCloseRight, st::mediaPlayerPlayTop);
 	updatePlayPrevNextPositions();
 
 	_playbackSlider->setGeometry(
@@ -560,6 +550,17 @@ void Widget::updateControlsWrapGeometry() {
 	const auto fade = st::mediaPlayerControlsFade.width();
 	const auto controls = getTimeRight() + _timeLabel->width() + fade;
 	rightControls()->resize(controls, _repeatToggle->height());
+	auto right = 0;
+	if (hasPlaybackSpeedControl()) {
+		_speedToggle->moveToRight(right, 0); right += _speedToggle->width();
+	}
+	if (_type == AudioMsgId::Type::Song) {
+		_repeatToggle->moveToRight(right, 0); right += _repeatToggle->width();
+		_orderToggle->moveToRight(right, 0); right += _orderToggle->width();
+	}
+	_volumeToggle->moveToRight(right, 0); right += _volumeToggle->width();
+	const auto top = (st::mediaPlayerHeight - _timeLabel->height()) / 2;
+	_timeLabel->moveToRight(getTimeRight(), top);
 	_rightControls->move(
 		width() - st::mediaPlayerCloseRight - _close->width() - controls,
 		st::mediaPlayerPlayTop);
@@ -954,9 +955,6 @@ void Widget::updateLabelsGeometry() {
 		- getNameRight();
 	_nameLabel->resizeToNaturalWidth(widthForName);
 	moveMiniText();
-
-	const auto right = getTimeRight();
-	_timeLabel->moveToRight(right, st::mediaPlayerNameTop - st::mediaPlayerTime.font->ascent);
 
 	updateControlsWrapGeometry();
 }

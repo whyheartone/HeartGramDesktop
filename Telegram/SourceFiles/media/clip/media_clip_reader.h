@@ -66,10 +66,11 @@ public:
 	enum class Mode {
 		Gif,
 		Video,
+		Wallpaper,
 	};
 
 	Reader(const Core::FileLocation &location, const QByteArray &data, Callback &&callback);
-	Reader(const QString &filepath, Callback &&callback);
+	Reader(const QString &filepath, Callback &&callback, Mode mode = Mode::Gif);
 	Reader(const QByteArray &data, Callback &&callback);
 
 	// Reader can be already deleted.
@@ -136,6 +137,7 @@ private:
 	void init(const Core::FileLocation &location, const QByteArray &data);
 
 	Callback _callback;
+	const Mode _mode = Mode::Gif;
 	State _state = State::Reading;
 
 	crl::time _durationMs = 0;

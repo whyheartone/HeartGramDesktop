@@ -55,7 +55,15 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"wallpaper_dim"_q, 0 },
 		{ u"wallpaper_tint"_q, 0 },
 		{ u"wallpaper_blur"_q, false },
-		{ u"wallpaper_snow"_q, false },
+		{ u"wallpaper_filter"_q, 0 },
+		{ u"wallpaper_intensity"_q, 100 },
+		{ u"wallpaper_video"_q, QString() },
+		{ u"wallpaper_effect"_q, 0 },
+		{ u"wallpaper_density"_q, 100 },
+		{ u"wallpaper_speed"_q, 100 },
+		{ u"menu_effect"_q, 4 }, // Follow Telegram's seasonal schedule.
+		{ u"menu_effect_density"_q, 100 },
+		{ u"menu_effect_speed"_q, 100 },
 		{ u"chat_highlight_tint"_q, QString() },
 		{ u"chat_highlight_brightness"_q, 0 },
 		{ u"chat_highlight_strength"_q, 60 },
@@ -200,6 +208,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"player_lyrics_glow_strength"_q, 100 },
 		{ u"player_lyrics_left"_q, false },
 		{ u"player_queue_right"_q, true },
+		{ u"player_hide_controls"_q, false },
 		{ u"player_lyrics_google_sans"_q, false },
 		{ u"player_google_sans"_q, false },
 		{ u"am_enabled"_q, true },
@@ -300,7 +309,11 @@ void Config::refreshAppearance() {
 	_incoming = read(false);
 	_outgoing = read(true);
 	_bubbleOtherThemes = boolValue(u"bubble_other_themes"_q);
-	_wallpaperSnow = boolValue(u"wallpaper_snow"_q);
+	_wallpaperCustom = !stringValue(u"wallpaper_video"_q).isEmpty()
+		|| (intValue(u"wallpaper_filter"_q) > 0 && intValue(u"wallpaper_intensity"_q) > 0);
+	_wallpaperEffect = std::clamp(intValue(u"wallpaper_effect"_q), 0, 3);
+	_wallpaperDensity = std::clamp(intValue(u"wallpaper_density"_q), 25, 200);
+	_wallpaperSpeed = std::clamp(intValue(u"wallpaper_speed"_q), 25, 200);
 	_wallpaperDim = std::clamp(intValue(u"wallpaper_dim"_q), 0, 100);
 	_wallpaperTint = std::clamp(intValue(u"wallpaper_tint"_q), 0, 40);
 	AyuUiSettings::setMenuBacking(boolValue(u"md3_menu_backing"_q));

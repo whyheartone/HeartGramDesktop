@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/power_saving.h"
 #include "extera/extera_config.h"
 #include "extera/extera_theme_colors.h"
+#include "extera/extera_wallpaper.h"
 
 #include "boxes/premium_preview_box.h"
 #include "core/application.h"
@@ -392,25 +393,39 @@ void SectionWidget::PaintBackground(
 		clip = clip.translated(0, -fromy);
 	}
 	const auto fill = QSize(widget->width(), fillHeight);
-	PaintBackground(p, theme, fill, clip, paused);
-	if (!Extera::Config::Instance().wallpaperSnow()) {
-		return;
+	const auto &config = Extera::Config::Instance();
+	const auto section = dynamic_cast<AbstractSectionWidget*>(widget.get());
+	auto wallpaper = section ? section->_wallpaper : nullptr;
+	if (section && config.wallpaperCustom() && !wallpaper) {
+		wallpaper = section->_wallpaper = section->lifetime().make_state<Extera::ChatWallpaper>(
+			section);
+		PowerSaving::Changes() | rpl::on_next([=] {
+			section->update();
+		}, section->lifetime());
+		section->controller()->gifPauseLevelChanged() | rpl::on_next([=] {
+			section->update();
+		}, section->lifetime());
 	}
-	if (const auto section = dynamic_cast<AbstractSectionWidget*>(widget.get())) {
+	if (wallpaper) {
+		wallpaper->configure(section->controller()->defaultChatTheme().get() == theme.get());
+	}
+	PaintBackground(p, theme, fill, clip, paused, wallpaper);
+	if (section && config.wallpaperEffect()) {
 		auto &snow = section->_wallpaperSnow;
 		if (!snow) {
-			snow = section->lifetime().make_state<Ui::WallpaperSnow>(section);
+			snow = section->lifetime().make_state<Ui::WallpaperSnow>(section, true);
 			rpl::merge(
 				section->controller()->gifPauseLevelChanged(),
 				PowerSaving::Changes()
 			) | rpl::on_next([=] {
-				if (Extera::Config::Instance().wallpaperSnow()) {
+				if (Extera::Config::Instance().wallpaperEffect()) {
 					section->update();
 				}
 			}, section->lifetime());
 		}
 		p.translate(0, -fromy);
-		snow->paint(p, paused || Extera::Bool(u"weak_device_mode"_q));
+		snow->paint(p, paused || Extera::Bool(u"weak_device_mode"_q),
+			config.wallpaperEffect(), config.wallpaperDensity(), config.wallpaperSpeed());
 	}
 }
 
@@ -419,7 +434,8 @@ void SectionWidget::PaintBackground(
 		not_null<Ui::ChatTheme*> theme,
 		QSize fill,
 		QRect clip,
-		bool paused) {
+		bool paused,
+		Extera::ChatWallpaper *wallpaper) {
 	// Composite once after the cache/gradient/tile path, before any text.
 	// Use the dirty rectangle and never filter the source on the paint path.
 	const auto finish = gsl::finally([&] {
@@ -434,14 +450,22 @@ void SectionWidget::PaintBackground(
 			p.fillRect(clip, QColor(c.r, c.g, c.b, overlay.alpha));
 		}
 	});
+	if (wallpaper && wallpaper->paintVideo(p, fill, paused)) {
+		return;
+	}
 	const auto &background = theme->background();
 	if (background.colorForFill) {
-		p.fillRect(clip, *background.colorForFill);
+		p.fillRect(clip, wallpaper
+			? wallpaper->solid(*background.colorForFill)
+			: QBrush(*background.colorForFill));
 		return;
 	}
 	const auto &gradient = background.gradientForFill;
 	const auto &state = theme->backgroundState(fill);
 	const auto paintCache = [&](const Ui::CachedBackground &cache) {
+		const auto &pixmap = wallpaper
+			? wallpaper->filtered(cache.pixmap, &cache == &state.now)
+			: cache.pixmap;
 		const auto to = QRect(
 			QPoint(cache.x, cache.y),
 			cache.pixmap.size() / style::DevicePixelRatio());
@@ -475,7 +499,7 @@ void SectionWidget::PaintBackground(
 			// But in case of negative patter opacity we just fill-black.
 			p.fillRect(to, Qt::black);
 		} else if (cache.area == fill) {
-			p.drawPixmap(to, cache.pixmap);
+			p.drawPixmap(to, pixmap);
 			if (background.giftId && !cache.giftArea.isEmpty()) {
 				paintGift(cache.giftArea.translated(to.topLeft()));
 			}
@@ -493,7 +517,7 @@ void SectionWidget::PaintBackground(
 				sto.y(),
 				round((to.x() + to.width()) * sx) - sto.x(),
 				round((to.y() + to.height()) * sy) - sto.y(),
-				cache.pixmap);
+				pixmap);
 			if (background.giftId && !cache.giftArea.isEmpty()) {
 				paintGift(QRect(
 					(to.x() + cache.giftArea.x()) * sx,

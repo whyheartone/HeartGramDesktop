@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/chat_theme.h"
 
+#include "extera/extera_config.h"
+
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme_readability.h"
 #include "ui/chat/message_bubble.h"
@@ -823,6 +825,11 @@ void ChatTheme::cacheBackgroundAsync(
 				} else {
 					_backgroundCachingRequest = {};
 					setCachedBackground(std::move(result));
+					// Still photos have no fade ticks to present the new cache.
+					if (!_backgroundFade.animating()
+							&& Extera::Config::Instance().wallpaperCustom()) {
+						_repaintBackgroundRequests.fire({});
+					}
 				}
 			}
 		});

@@ -8,6 +8,8 @@
 #include "ui/effects/snowflakes.h"
 #include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_theme_colors.h"
+#include "extera/extera_wallpaper.h"
+#include <QtCore/QFileInfo>
 #include "extera/extera_settings_backup.h"
 #include "settings/sections/settings_chat.h"
 #include <QtGui/QPainterPath>
@@ -349,7 +351,8 @@ void AddTextChoice(
 		SectionBuilder &builder,
 		const QString &key,
 		const QString &title,
-		QStringList options) {
+		QStringList options,
+		QStringList altIds = {}) {
 	const auto controller = builder.controller();
 	const auto optionText = [=](int index) {
 		return (index >= 0 && index < int(options.size()))
@@ -358,6 +361,7 @@ void AddTextChoice(
 	};
 	builder.addButton({
 		.id = u"extera/"_q + key,
+		.altIds = std::move(altIds),
 		.title = rpl::single(title),
 		.st = &st::settingsButtonNoIcon,
 		.label = Config().intChanges(key) | rpl::map(optionText),
@@ -717,6 +721,31 @@ void AddSlider(
 	});
 }
 
+void AddFallingEffects(SectionBuilder &builder, bool menu) {
+	auto choices = QStringList{
+		Extera::Text(u"Нет"_q, u"Off"_q),
+		Extera::Text(u"Снег"_q, u"Snow"_q),
+		Extera::Text(u"Лепестки сакуры"_q, u"Cherry blossoms"_q),
+		Extera::Text(u"Кленовые листья"_q, u"Maple leaves"_q),
+	};
+	if (menu) {
+		choices.push_back(Extera::Text(u"Авто · по праздникам"_q, u"Auto · holidays"_q));
+	}
+	AddTextChoice(builder, menu ? u"menu_effect"_q : u"wallpaper_effect"_q,
+		menu ? Extera::Text(u"Эффект в меню"_q, u"Menu effect"_q)
+			: Extera::Text(u"Эффект на обоях"_q, u"Wallpaper effect"_q),
+		std::move(choices),
+		menu ? QStringList() : QStringList{ u"extera/wallpaper_snow"_q });
+	const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
+	const auto steps = std::vector<int>{ 25, 50, 75, 100, 125, 150, 175, 200 };
+	AddSlider(builder, menu ? u"menu_effect_density"_q : u"wallpaper_density"_q, [] {
+		return rpl::single(Extera::Text(u"Количество частиц"_q, u"Particle density"_q));
+	}, steps, {}, percent);
+	AddSlider(builder, menu ? u"menu_effect_speed"_q : u"wallpaper_speed"_q, [] {
+		return rpl::single(Extera::Text(u"Скорость падения"_q, u"Fall speed"_q));
+	}, steps, {}, percent);
+}
+
 struct GroupEntry {
 	QString key;
 	const Phrase *title = nullptr;
@@ -751,7 +780,35 @@ void AddSwitchGroup(
 				object_ptr<Ui::VerticalLayout>(raw));
 			const auto inner = wrap->entity();
 			auto checks = std::vector<not_null<Ui::AbstractCheckView*>>();
+			const auto material = (id == u"material_design"_q);
 			for (const auto &entry : entries) {
+				if (material) {
+					const auto key = entry.key;
+					const auto label = entry.title ? (*entry.title)(tr::now) : entry.text;
+					const auto row = inner->add(object_ptr<Ui::SettingsButton>(
+						inner, rpl::single(label), st::settingsButtonNoIcon));
+					row->setAllowTextLines();
+					row->setProperty("hgJoinTop", true);
+					row->setProperty("hgJoinBottom", true);
+					// The aggregate control changes these views in one click.
+					const auto view = row->lifetime().make_state<Ui::ToggleView>(
+						st::settingsButtonNoIcon.toggle, Extera::Bool(key), [] {});
+					row->toggleOn(Config().boolChanges(key));
+					row->toggledChanges() | rpl::on_next([=](bool value) {
+						view->setChecked(value, anim::type::instant);
+					}, row->lifetime());
+					view->checkedChanges() | rpl::on_next([=](bool value) {
+						Config().setBool(key, value);
+						if (NeedsRestart(key)) {
+							AskRestart(controller);
+						}
+					}, row->lifetime());
+					if (highlights) {
+						highlights->push_back({ u"extera/option/"_q + key, { row, {} } });
+					}
+					checks.push_back(view);
+					continue;
+				}
 				const auto checkbox = inner->add(
 					object_ptr<Ui::Checkbox>(
 						inner,
@@ -792,7 +849,7 @@ void AddSwitchGroup(
 			}
 			const auto wrapRaw = wrap.data();
 			wrapRaw->hide(anim::type::instant);
-			AddInnerToggle(
+			const auto header = AddInnerToggle(
 				raw,
 				st::settingsButtonNoIcon,
 				std::move(checks),
@@ -800,6 +857,10 @@ void AddSwitchGroup(
 				title(),
 				std::nullopt,
 				{});
+			if (material) {
+				header->setProperty("hgJoinTop", true);
+				header->setProperty("hgJoinBottom", true);
+			}
 			raw->add(std::move(wrap));
 			if (controller && optionIds.contains(controller->window().highlightControlId())) {
 				wrapRaw->show(anim::type::instant);
@@ -1700,6 +1761,9 @@ void BindThemeSample(
 	const auto snow = (kind == SampleKind::Wallpaper)
 		? raw->lifetime().make_state<Ui::WallpaperSnow>(raw)
 		: nullptr;
+	const auto wallpaper = snow
+		? raw->lifetime().make_state<Extera::ChatWallpaper>(raw, true)
+		: nullptr;
 	// Never resize the active chat's wallpaper cache for a small preview.
 	const auto theme = (monet || chatHighlight) ? std::shared_ptr<Ui::ChatTheme>()
 		: std::shared_ptr<Ui::ChatTheme>(Window::Theme::DefaultChatThemeOn(raw->lifetime()));
@@ -1742,11 +1806,16 @@ void BindThemeSample(
 		};
 		p.fillRect(frame, tone("windowBg", st::windowBg));
 		if (theme) {
-			Window::SectionWidget::PaintBackground(p, theme.get(), frame.size(), frame, true);
+			if (wallpaper) {
+				wallpaper->configure(true);
+			}
+			Window::SectionWidget::PaintBackground(
+				p, theme.get(), frame.size(), frame, !wallpaper, wallpaper);
 		}
 		if (snow) {
-			if (Config().wallpaperSnow()) {
-				snow->paint(p, Extera::Bool(u"weak_device_mode"_q));
+			if (Config().wallpaperEffect()) {
+				snow->paint(p, Extera::Bool(u"weak_device_mode"_q),
+					Config().wallpaperEffect(), Config().wallpaperDensity(), Config().wallpaperSpeed());
 			}
 			return;
 		}
@@ -2000,7 +2069,64 @@ void BuildThemeEditor(SectionBuilder &builder) {
 	builder.card([&] {
 		AddThemeSample(builder, SampleKind::Wallpaper);
 		AddHeartGramWallpaperPicker(builder);
+		builder.addButton({
+			.id = u"extera/wallpaper_video"_q,
+			.title = rpl::single(Extera::Text(u"Живые обои"_q, u"Live wallpaper"_q)),
+			.st = &st::settingsButtonNoIcon,
+			.label = Config().stringChanges(u"wallpaper_video"_q) | rpl::map([](const QString &path) {
+				return path.isEmpty()
+					? Extera::Text(u"Выбрать видео"_q, u"Choose video"_q)
+					: st::normalFont->elided(QFileInfo(path).fileName(), style::ConvertScale(140));
+			}),
+			.onClick = [=] {
+				const auto choose = [] {
+					FileDialog::GetOpenPath(
+						Core::App().getFileDialogParent(),
+						Extera::Text(u"Выбрать видео"_q, u"Choose video"_q),
+						u"Video (*.mp4 *.m4v *.mov *.webm *.mkv *.gif)"_q,
+						[](FileDialog::OpenResult &&result) {
+							if (!result.paths.isEmpty()) {
+								Config().setString(u"wallpaper_video"_q, result.paths.front());
+							}
+						});
+				};
+				if (Extera::String(u"wallpaper_video"_q).isEmpty()) {
+					choose();
+					return;
+				}
+				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					box->setTitle(rpl::single(Extera::Text(u"Живые обои"_q, u"Live wallpaper"_q)));
+					box->addRow(object_ptr<Ui::SettingsButton>(box,
+						rpl::single(Extera::Text(u"Заменить видео"_q, u"Replace video"_q)),
+						st::settingsButtonNoIcon))->addClickHandler([=] {
+							box->closeBox();
+							choose();
+						});
+					box->addRow(object_ptr<Ui::SettingsButton>(box,
+						rpl::single(Extera::Text(u"Вернуть обычные обои"_q, u"Restore regular wallpaper"_q)),
+						st::settingsButtonNoIcon))->addClickHandler([=] {
+							Config().resetKey(u"wallpaper_video"_q);
+							box->closeBox();
+						});
+					box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+				}));
+			},
+		});
+		AddTextChoice(builder, u"wallpaper_filter"_q, Extera::Text(u"Стиль обоев"_q, u"Wallpaper style"_q), {
+			Extera::Text(u"Оригинал"_q, u"Original"_q), Extera::Text(u"Моно"_q, u"Mono"_q),
+			Extera::Text(u"Закат"_q, u"Sunset"_q), Extera::Text(u"Лёд"_q, u"Ice"_q),
+			Extera::Text(u"Плёнка"_q, u"Film"_q), Extera::Text(u"Сепия"_q, u"Sepia"_q),
+			Extera::Text(u"Сирень"_q, u"Lilac"_q), Extera::Text(u"Полночь"_q, u"Midnight"_q),
+			u"ASCII"_q, Extera::Text(u"Терминал"_q, u"Terminal"_q),
+			Extera::Text(u"Пиксели"_q, u"Pixels"_q), Extera::Text(u"Растр"_q, u"Halftone"_q),
+			Extera::Text(u"Дизеринг"_q, u"Dither"_q), Extera::Text(u"Кинескоп"_q, u"CRT"_q),
+			Extera::Text(u"Неон"_q, u"Neon"_q), Extera::Text(u"Сдвиг RGB"_q, u"RGB shift"_q),
+			Extera::Text(u"Тушь"_q, u"Ink"_q), Extera::Text(u"Постер"_q, u"Poster"_q),
+		});
 		const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
+		AddSlider(builder, u"wallpaper_intensity"_q, [] {
+			return rpl::single(Extera::Text(u"Интенсивность стиля"_q, u"Style strength"_q));
+		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 }, {}, percent);
 		AddSlider(builder, u"wallpaper_dim"_q, [] {
 			return rpl::single(Extera::Text(u"Затемнение обоев"_q, u"Wallpaper dimming"_q));
 		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100 }, {}, percent);
@@ -2009,18 +2135,19 @@ void BuildThemeEditor(SectionBuilder &builder) {
 		}, { 0, 5, 10, 15, 20, 25, 30, 35, 40 }, {}, percent);
 		AddToggle(builder, u"wallpaper_blur"_q, rpl::single(Extera::Text(
 			u"Размыть фоновое фото"_q, u"Blur default background photo"_q)));
-		AddToggle(builder, u"wallpaper_snow"_q, rpl::single(Extera::Text(
-			u"Снег на обоях"_q, u"Snow on wallpaper"_q)));
+		AddFallingEffects(builder, false);
 		AddThemeReset(builder, u"wallpaper_reset"_q,
 			Extera::Text(u"Сбросить эффекты обоев"_q, u"Reset wallpaper effects"_q),
 			{
+				u"wallpaper_filter"_q, u"wallpaper_intensity"_q,
 				u"wallpaper_dim"_q, u"wallpaper_tint"_q,
-				u"wallpaper_blur"_q, u"wallpaper_snow"_q,
+				u"wallpaper_blur"_q, u"wallpaper_effect"_q,
+				u"wallpaper_density"_q, u"wallpaper_speed"_q,
 			});
 	});
 	AddAbout(builder, rpl::single(Extera::Text(
-		u"Эффекты видны только на этом устройстве. Размытие применяется к общему фоновому фото, не к узорам."_q,
-		u"Local effects only. Blur applies to the default wallpaper photo, not to patterns."_q)));
+		u"Видео без звука повторяется в чатах со стандартным фоном. Не перемещайте исходный файл. Размытие применяется к фоновому фото."_q,
+		u"Muted video loops in chats using the default background. Keep the original file in place. Blur applies to the background photo."_q)));
 }
 
 void BuildChatList(SectionBuilder &builder) {
@@ -2798,6 +2925,10 @@ void BuildNavigation(SectionBuilder &builder) {
 			u"Hide the New badge on News"_q)));
 	});
 	builder.addSkip();
+	builder.addSubsectionTitle(rpl::single(Extera::Text(
+		u"Шапка бокового меню"_q, u"Side menu header"_q)));
+	builder.card([&] { AddFallingEffects(builder, true); });
+	builder.addSkip();
 	builder.add([=](const WidgetContext &ctx) {
 		auto list = object_ptr<Ui::VerticalLayout>(ctx.container);
 		Extera::Navigation::FillSettings(list.data());
@@ -3280,7 +3411,7 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 			{
 				u"md3_menu_backing"_q,
 				nullptr,
-				Extera::Text(u"Подложка меню"_q, u"Menu backing"_q),
+				Extera::Text(u"Полупрозрачная подложка меню"_q, u"Translucent menu background"_q),
 			},
 			{
 				u"md3_menu_stagger"_q,
@@ -3290,7 +3421,7 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 			{
 				u"md3_no_backing"_q,
 				nullptr,
-				Extera::Text(u"Убрать подложку MD3-кнопок"_q, u"Remove MD3 button backing"_q),
+				Extera::Text(u"Убрать фон кнопок MD3"_q, u"Remove MD3 button backgrounds"_q),
 			},
 			{
 				u"md3_settings"_q,

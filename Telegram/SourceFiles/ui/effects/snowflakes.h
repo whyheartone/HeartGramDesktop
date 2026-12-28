@@ -15,18 +15,30 @@ namespace Ui {
 
 class WallpaperSnow final {
 public:
-	explicit WallpaperSnow(not_null<QWidget*> host);
-	void paint(QPainter &p, bool paused);
+	explicit WallpaperSnow(not_null<QWidget*> host, bool anchorToWindow = false);
+	void paint(QPainter &p, bool paused, int kind, int density, int speed);
 
 private:
-	void layout();
+	[[nodiscard]] QRect canvas() const;
+	void layout(QRect canvas);
 
 	const not_null<QWidget*> _host;
-	QImage _sprite;
-	std::vector<QRectF> _flakes;
+	struct Flake {
+		QRectF rect;
+		float64 angle = 0.;
+		float64 tilt = 1.;
+		float64 opacity = 1.;
+	};
+	QImage _sprites[3];
+	std::vector<Flake> _flakes;
+	const bool _anchorToWindow;
+	QRect _canvas;
+	int _kind = 0;
+	int _density = 100;
+	int _speed = 100;
 	QRegion _area;
 	crl::time _last = 0;
-	crl::time _elapsed = 0;
+	float64 _elapsed = 0.;
 	bool _painted = false;
 	Animations::Basic _animation;
 

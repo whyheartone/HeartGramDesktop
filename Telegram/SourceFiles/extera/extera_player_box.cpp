@@ -355,8 +355,10 @@ void ShowPlayerSettingsBox(
 		int availableWidth,
 		const PlayerPalette &palette) {
 	const auto scale = [](int value) { return style::ConvertScale(value); };
-	const auto width = std::min(scale(440),
+	const auto width = std::min(scale(548),
 		std::max(1, availableWidth - scale(24)));
+	const auto height = std::clamp(layers->toastParent()->height() - scale(170),
+		scale(180), scale(472));
 	layers->showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		struct Style {
 			style::owned_color surface;
@@ -387,8 +389,8 @@ void ShowPlayerSettingsBox(
 		});
 		skin->box.bg = skin->surface.color();
 		skin->box.title.textFg = skin->text.color();
-		skin->box.button.textFg = skin->text.color();
-		skin->box.button.textFgOver = skin->text.color();
+		skin->box.button.textBg = skin->box.button.textBgOver = skin->accent.color();
+		skin->box.button.textFg = skin->box.button.textFgOver = skin->onAccent.color();
 		skin->row.textBg = skin->transparent.color();
 		skin->row.textBgOver = skin->hover.color();
 		skin->row.textFg = skin->text.color();
@@ -412,8 +414,8 @@ void ShowPlayerSettingsBox(
 		box->setStyle(skin->box);
 		box->setWidth(width);
 		// Keep the tabs under the pointer while rows expand and pages change.
-		box->setMinHeight(scale(328));
-		box->setMaxHeight(scale(328));
+		box->setMinHeight(height);
+		box->setMaxHeight(height);
 		box->setTitle(rpl::single(Tr("Настройки плеера", "Player settings")));
 		const auto tabs = box->setPinnedToTopContent(
 			object_ptr<Ui::SettingsSlider>(box, skin->tabs));
@@ -485,6 +487,9 @@ void ShowPlayerSettingsBox(
 		heading(player, Tr("На широком экране", "On wide screens"));
 		add(player, u"player_queue_right"_q, Tr("Очередь справа", "Queue on the right"));
 		add(player, u"player_lyrics_left"_q, Tr("Текст песни слева", "Lyrics on the left"));
+		heading(player, Tr("Верхняя панель", "Top bar"));
+		add(player, u"player_hide_controls"_q,
+			Tr("Скрывать кнопки через минуту бездействия", "Hide controls after a minute of inactivity"));
 		heading(player, Tr("Шрифт и звук", "Font and sound"));
 		add(player, u"player_google_sans"_q, Tr("Google Sans во всём плеере", "Google Sans throughout the player"));
 		add(player, u"player_lyrics_google_sans"_q, Tr("Google Sans для текста песни", "Google Sans for lyrics"));
@@ -527,7 +532,7 @@ void ShowPlayerSettingsBox(
 		) | rpl::on_next([=](int) {
 			box->scrollToY(0);
 		}, box->lifetime());
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); }, skin->box.button);
 	}));
 }
 

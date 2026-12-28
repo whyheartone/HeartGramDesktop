@@ -54,7 +54,8 @@ inline constexpr auto kSpedUpDefault = 1.7;
 }
 
 [[nodiscard]] inline bool EqualSpeeds(float64 a, float64 b) {
-	return int(base::SafeRound(a * 10.)) == int(base::SafeRound(b * 10.));
+	// The music slider advances in 0.05 steps, including 0.95 and 1.05.
+	return int(base::SafeRound(a * 20.)) == int(base::SafeRound(b * 20.));
 }
 
 } // namespace Media

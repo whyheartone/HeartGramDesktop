@@ -145,15 +145,22 @@ void AnchoredTooltip::showInlineResult(
 		p.setFont(main->f);
 		p.drawText(QRect(0, 0, width, main->height), Qt::AlignCenter, title);
 		if (!subtitle.isEmpty()) {
-			p.setOpacity(0.68);
+			p.setOpacity(0.76);
 			p.setFont(small->f);
 			p.drawText(QRect(0, main->height + gap, width, small->height),
 				Qt::AlignCenter, subtitle);
 		}
 	}, label->lifetime());
 
+	// A little more separation from the message under this particular
+	// tooltip. Keep the theme hue and leave other Telegram toasts alone.
+	auto background = stHint.bg->c;
+	background.setAlpha(std::min(255, background.alpha() + 12));
+	const auto fill = label->lifetime().make_state<style::owned_color>(background);
+	const auto hint = label->lifetime().make_state<style::ImportantTooltip>(stHint);
+	hint->bg = fill->color();
 	_tooltip = base::make_unique_q<Ui::ImportantTooltip>(
-		scroll, std::move(content), stHint);
+		scroll, std::move(content), *hint);
 	const auto raw = _tooltip.get();
 	raw->setAttribute(Qt::WA_TransparentForMouseEvents);
 	raw->toggleFast(false);
