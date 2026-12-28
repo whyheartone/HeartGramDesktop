@@ -166,6 +166,7 @@ public:
 	void reloadFromLookup();
 	void setQualities(std::vector<VideoQuality> qualities);
 	void setApplySpeed(Fn<void(float64)> apply);
+	void stopSpeedBoost();
 	void setMusicCheck(Fn<bool()> check) { _isMusic = std::move(check); }
 
 private:
@@ -181,7 +182,6 @@ private:
 
 	void handleSpeedBoostEvent(not_null<QEvent*> e);
 	void startSpeedBoost();
-	void stopSpeedBoost();
 	void commitSpeedBoost();
 
 	const style::MediaSpeedButton &_st;
@@ -206,6 +206,7 @@ private:
 	Fn<VideoQuality()> _lookupQuality;
 	Fn<void(VideoQuality)> _changeQuality;
 	rpl::variable<VideoQuality> _quality;
+	rpl::lifetime _speedBoostLifetime;
 
 };
 

@@ -21,6 +21,29 @@ void Check(bool ok, QStringView label) {
 	}
 }
 
+void TestMath() {
+	const auto result = [](QStringView text, QStringView expected) {
+		const auto value = MathPreview(text);
+		Check(value && *value == expected, text);
+	};
+	result(u"123+32=", u"155");
+	result(u"Итого, 1,5 × 4 =", u"6");
+	result(u"sqrt(16) + cbrt(8)=", u"6");
+	result(u"Текст 20\n(5-2)^3=", u"27");
+	result(u"2^3^2=", u"512");
+	result(u"0.1+0.2=", u"0.3");
+	result(u"1/10000000000=", u"1e-10");
+	result(u"10^300=", u"1e+300");
+	for (const auto text : {
+		u"10/0+2=", u"10 / 0 + 2 =", u"3 % 0 =", u"sqrt(-1) + 2=",
+		u"(10^310)^0=", u"2..5 + 2=", u"1 + (2=", u"3+=", u"1+2",
+		u"abc2+3=", u"42=", u"https://example.org/?q=1+2=",
+	}) {
+		Check(!MathPreview(text), text);
+	}
+	Check(!MathPreview(QString(256, u'-') + u"1="_s), u"formula length limit");
+}
+
 void TestValues() {
 	Check(Insertion(u"123+32=", u"155"_s) == u"155", u"compact expression");
 	Check(Insertion(u"123 + 32 =", u"155"_s) == u" 155", u"spaced expression");
@@ -209,6 +232,7 @@ void TestValues() {
 
 int main(int argc, char **argv) {
 	QCoreApplication app(argc, argv);
+	TestMath();
 	TestValues();
 	std::printf("Inline values: %d checks, %d failed.\n", Checks, Failed);
 	return Failed ? 1 : 0;

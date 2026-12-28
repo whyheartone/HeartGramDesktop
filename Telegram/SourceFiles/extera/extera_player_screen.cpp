@@ -60,6 +60,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
+#include <QtCore/QTextBoundaryFinder>
 #include <QtGui/QCursor>
 #include <QtGui/QOpenGLFunctions>
 #include <QtGui/QPaintEvent>
@@ -489,6 +490,7 @@ public:
 		Fn<void(float64)> apply);
 
 	void hideAnimated();
+	[[nodiscard]] bool hiding() const { return _hiding; }
 	void moveAnchor(QRectF anchor) {
 		_anchor = anchor;
 		setGeometry(parentWidget()->rect());
@@ -496,6 +498,8 @@ public:
 	}
 
 protected:
+	// All controls are painted here. Tab must not enter the chat underneath.
+	bool focusNextPrevChild(bool) override { return true; }
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
@@ -562,6 +566,13 @@ SpeedPanel::SpeedPanel(
 	_checked[0] = Extera::Bool(u"player_change_pitch"_q);
 	_checked[1] = Extera::Bool(u"player_rhythm"_q);
 	setGeometry(parent->rect());
+	events() | rpl::on_next([=](not_null<QEvent*> event) {
+		if (_dragging && (event->type() == QEvent::WindowDeactivate
+				|| event->type() == QEvent::UngrabMouse)) {
+			_dragging = false;
+			updatePanel();
+		}
+	}, lifetime());
 	setMouseTracking(true);
 	setFocusPolicy(Qt::StrongFocus);
 	show();
@@ -574,6 +585,7 @@ void SpeedPanel::hideAnimated() {
 	if (_hiding) {
 		return;
 	}
+	_dragging = false;
 	_hiding = true;
 	if (const auto parent = parentWidget()) {
 		parent->setFocus();
@@ -583,7 +595,7 @@ void SpeedPanel::hideAnimated() {
 		if (!_shown.animating()) {
 			deleteLater();
 		}
-	}, 1., 0., crl::time(160), anim::easeOutCirc);
+	}, _shown.value(1.), 0., crl::time(160), anim::easeOutCirc);
 }
 
 float64 SpeedPanel::fitScale() const {
@@ -698,7 +710,7 @@ void SpeedPanel::toggleRow(int index) {
 }
 
 void SpeedPanel::mousePressEvent(QMouseEvent *e) {
-	if (_hiding) {
+	if (_hiding || e->button() != Qt::LeftButton) {
 		return;
 	}
 	const auto hit = hitTest(QPointF(e->pos()));
@@ -716,6 +728,10 @@ void SpeedPanel::mousePressEvent(QMouseEvent *e) {
 }
 
 void SpeedPanel::mouseMoveEvent(QMouseEvent *e) {
+	if (_dragging && !(e->buttons() & Qt::LeftButton)) {
+		_dragging = false;
+		updatePanel();
+	}
 	if (_dragging) {
 		setFromSlider(e->pos().x());
 		return;
@@ -730,12 +746,15 @@ void SpeedPanel::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void SpeedPanel::mouseReleaseEvent(QMouseEvent *e) {
-	if (std::exchange(_dragging, false)) {
+	if (e->button() == Qt::LeftButton && std::exchange(_dragging, false)) {
 		updatePanel();
 	}
 }
 
 void SpeedPanel::keyPressEvent(QKeyEvent *e) {
+	if (_hiding) {
+		return;
+	}
 	if (e->key() == Qt::Key_Escape) {
 		hideAnimated();
 	} else if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Down) {
@@ -1192,8 +1211,11 @@ public:
 	void close();
 	void finishClose();
 	[[nodiscard]] bool activate();
+	bool focusPlayer();
 
 protected:
+	// All controls are painted here. Tab must not enter the chat underneath.
+	bool focusNextPrevChild(bool) override { return true; }
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
@@ -1241,6 +1263,7 @@ private:
 	void setTransitionOpacity(float64 value);
 	void paintContent(QPainter &p, const QRegion &region);
 	void bindParent(not_null<Ui::RpWidget*> parent);
+	void restoreFocus();
 	void switchWindow();
 	[[nodiscard]] Ui::RpWindow *playerWindow() const;
 	void createTitleTint();
@@ -1490,7 +1513,7 @@ private:
 	QPoint _downPoint;
 	float64 _dragStartX = 0.;
 	bool _dragging = false;
-	int _downRow = -1;
+	FullMsgId _downItem;
 
 };
 
@@ -1638,6 +1661,15 @@ Screen::Screen(
 		}
 	});
 
+	events() | rpl::on_next([=](not_null<QEvent*> event) {
+		if ((event->type() == QEvent::WindowDeactivate
+				|| event->type() == QEvent::UngrabMouse)
+				&& (_down != Id::None || _queueGrab >= 0.)) {
+			cancelGesture();
+			ensureFrames();
+		}
+	}, lifetime());
+
 	_frames.init([=](crl::time now) {
 		return frame(now);
 	});
@@ -1771,7 +1803,7 @@ Screen::Screen(
 	if (!anim::Disabled() && !Extera::Bool(u"am_reduce_motion"_q)) {
 		_transition = playerWindow()->grab();
 	}
-	_previousFocus = QApplication::focusWidget();
+	_previousFocus = playerWindow()->focusWidget();
 	// Creating the graphics surface may recreate the native window. Wait
 	// until the surface and caption are both ready before starting the fade.
 	_transitionOpacity = _transition.isNull() ? 1. : 0.;
@@ -1841,6 +1873,17 @@ void Screen::bindParent(not_null<Ui::RpWidget*> parent) {
 	// The modal dimmer must span both the title and the player body.
 	_layers = std::make_unique<Ui::LayerManager>(playerWindow());
 	_layers->setHideByBackgroundClick(true);
+	_layers->layerShownValue() | rpl::skip(1) | rpl::on_next([=](bool shown) {
+		if (!shown && !_closing) {
+			// LayerManager hands focus to its host after emitting false.
+			QMetaObject::invokeMethod(this, [=] {
+				const auto focus = window()->focusWidget();
+				if (!focus || focus == playerWindow()) {
+					focusPlayer();
+				}
+			}, Qt::QueuedConnection);
+		}
+	}, _parentLifetime);
 	parent->sizeValue() | rpl::on_next([=](QSize size) {
 		setGeometry(QRect(QPoint(), size));
 	}, _parentLifetime);
@@ -1872,10 +1915,35 @@ bool Screen::activate() {
 		ActivatePlayerHost(_detached.data());
 	}
 	raise();
+	focusPlayer();
+	return true;
+}
+
+bool Screen::focusPlayer() {
+	if (!_shown || _closing || !_layers || Core::App().passcodeLocked()
+			|| (!_detached && _controller->isLayerShown())) {
+		return false;
+	}
 	if (!_layers->setFocus()) {
-		setFocus();
+		if (_speedPanel && !_speedPanel->hiding()) {
+			_speedPanel->setFocus();
+		} else {
+			setFocus();
+		}
 	}
 	return true;
+}
+
+void Screen::restoreFocus() {
+	if (!_mainParent || Core::App().passcodeLocked() || _controller->isLayerShown()) {
+		return;
+	}
+	if (_previousFocus && _previousFocus->isVisible() && _previousFocus->isEnabled()
+			&& _previousFocus->window() == _mainParent->window()) {
+		_previousFocus->setFocus();
+	} else if (const auto content = _controller->content().get()) {
+		content->setFocus();
+	}
 }
 
 void Screen::switchWindow() {
@@ -1896,10 +1964,13 @@ void Screen::switchWindow() {
 	_backdrop.reset();
 	const auto old = _detached.data();
 	if (old) {
+		// The main window may now be editing a different conversation.
+		_previousFocus = _mainParent->window()->focusWidget();
 		_detached = nullptr;
 		setParent(_mainParent.data());
 		old->close();
 	} else {
+		restoreFocus();
 		const auto host = new Ui::RpWindow();
 		_detached = host;
 		host->setAttribute(Qt::WA_DeleteOnClose);
@@ -2198,6 +2269,12 @@ void Screen::close() {
 
 void Screen::finishClose() {
 	_closing = true;
+	if (_layers) {
+		_layers->hideAll(anim::type::instant);
+	}
+	if (_menu) {
+		_menu->hide();
+	}
 	_transitionLayer.reset();
 	_titleCurtain.reset();
 	_titleTint.reset();
@@ -2206,15 +2283,8 @@ void Screen::finishClose() {
 		_detached->close();
 		return;
 	}
-	// Without this the focus chain hands the focus to the chats search
-	// field, which then opens the search.
-	const auto previous = _previousFocus;
 	hide();
-	if (previous && previous->isVisible()) {
-		previous->setFocus();
-	} else if (const auto content = _controller->content().get()) {
-		content->setFocus();
-	}
+	restoreFocus();
 	deleteLater();
 }
 
@@ -2694,7 +2764,7 @@ const std::vector<int> &Screen::filteredQueue() const {
 	result.clear();
 	result.reserve(_queue.items.size());
 	const auto owner = _id.audio() ? &_id.audio()->owner() : nullptr;
-	const auto needle = _search.trimmed().toLower();
+	const auto needle = _search.trimmed();
 	const auto count = int(_queue.items.size());
 	for (auto k = 0; k != count; ++k) {
 		const auto i = _reversed ? (count - 1 - k) : k;
@@ -2705,7 +2775,8 @@ const std::vector<int> &Screen::filteredQueue() const {
 					if (const auto media = item->media()) {
 						if (const auto document = media->document()) {
 							if (const auto song = document->song()) {
-								text = song->title + ' ' + song->performer;
+								text = (song->title.isEmpty() ? document->filename() : song->title)
+									+ ' ' + song->performer;
 							} else {
 								text = document->filename();
 							}
@@ -2713,7 +2784,7 @@ const std::vector<int> &Screen::filteredQueue() const {
 					}
 				}
 			}
-			if (!text.toLower().contains(needle)) {
+			if (!text.contains(needle, Qt::CaseInsensitive)) {
 				continue;
 			}
 		}
@@ -2908,7 +2979,7 @@ bool Screen::frame(crl::time now) {
 		&& stepOne(_lyricScroll);
 	const auto scrolling = queueMoving || lyricsMoving;
 	const auto speed = Core::App().settings().audioPlaybackSpeed(false);
-	if (_playing && !_lyrics.empty()) {
+	if (_playing && _lyricsAlpha.value > 0.001 && !_lyrics.empty()) {
 		updateLyricIndex(true);
 	}
 	const auto levelsMoving = _levelsDirty
@@ -3293,7 +3364,8 @@ int Screen::lyricLineAt(QPoint point) const {
 }
 
 void Screen::mousePressEvent(QMouseEvent *e) {
-	if (_closing) {
+	if (_closing || _down != Id::None || _queueGrab >= 0.
+			|| (e->button() != Qt::LeftButton && e->button() != Qt::RightButton)) {
 		return;
 	}
 	const auto id = hitTest(e->pos());
@@ -3327,8 +3399,10 @@ void Screen::cancelGesture() {
 	_rewindTimer.cancel();
 	_rewindDirection = 0;
 	_holding = _seeking = _dragging = false;
-	_queueGrab = -1.;
-	_downRow = -1;
+	if (std::exchange(_queueGrab, -1.) >= 0. && _shown) {
+		update(queueRectOf(Id::QueueRow).toAlignedRect());
+	}
+	_downItem = FullMsgId();
 	if (_down != Id::None) {
 		const auto id = std::exchange(_down, Id::None);
 		_press[int(id)].to(0.);
@@ -3363,13 +3437,19 @@ void Screen::pressed(Id id, QPoint point) {
 		_dragging = false;
 		_dragStartX = point.x() - _drag.value;
 	} else if (id == Id::QueueRow) {
-		_downRow = queueRowAt(point);
+		const auto row = queueRowAt(point);
+		_downItem = (row >= 0) ? _queue.items[row] : FullMsgId();
 	}
 	ensureFrames();
 	updateControl(id);
 }
 
 void Screen::mouseMoveEvent(QMouseEvent *e) {
+	if ((_down != Id::None || _queueGrab >= 0.) && !(e->buttons() & Qt::LeftButton)) {
+		cancelGesture();
+		ensureFrames();
+		return;
+	}
 	if (_queueGrab >= 0.) {
 		dragQueue(e->position().y());
 		return;
@@ -3410,6 +3490,9 @@ void Screen::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void Screen::mouseReleaseEvent(QMouseEvent *e) {
+	if (_closing || e->button() != Qt::LeftButton) {
+		return;
+	}
 	if (_queueGrab >= 0.) {
 		dragQueue(e->position().y());
 		_queueGrab = -1.;
@@ -3459,7 +3542,7 @@ void Screen::released(Id id, QPoint point, bool inside) {
 	}
 	if (id == Id::QueueRow && inside) {
 		const auto row = queueRowAt(point);
-		if (row >= 0 && row == _downRow) {
+		if (row >= 0 && _queue.items[row] == _downItem) {
 			const auto fullId = _queue.items[row];
 			if (const auto document = _id.audio()) {
 				if (const auto item = document->owner().message(fullId)) {
@@ -3501,6 +3584,7 @@ void Screen::applySeek(float64 progress) {
 	}
 	if (_length > 0) {
 		_position = crl::time(Clamp01(progress) * _length);
+		_positionAt = crl::now();
 		updateLyricIndex(false);
 	}
 	_lastSeekApplied = crl::now();
@@ -3646,7 +3730,11 @@ void Screen::showMoreMenu() {
 			saved()
 				? Tr("Убрать из профиля", "Remove from profile")
 				: Tr("Сохранить в профиль", "Save to profile"),
-			[=] { if (weak) { weak->toggleSaved(); } },
+			[=] {
+				if (weak && weak->_id.contextId() == fullId) {
+					weak->toggleSaved();
+				}
+			},
 			&st::menuIconProfile);
 		_menu->addAction(
 			Tr("Переслать", "Forward"),
@@ -3734,6 +3822,9 @@ void Screen::showSpeedMenu() {
 }
 
 void Screen::wheelEvent(QWheelEvent *e) {
+	if (_closing || _queueGrab >= 0.) {
+		return;
+	}
 	const auto distance = e->pixelDelta().isNull()
 		? e->angleDelta().y() * 0.8
 		: float64(e->pixelDelta().y());
@@ -3768,24 +3859,31 @@ void Screen::wheelEvent(QWheelEvent *e) {
 
 void Screen::keyPressEvent(QKeyEvent *e) {
 	const auto key = e->key();
+	if (_closing || (key == Qt::Key_Escape && e->isAutoRepeat())) {
+		return;
+	}
+	if (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
+		return RpWidget::keyPressEvent(e);
+	}
 	if (_modeValue == 2) {
-		_queueLayer = QPixmap();
-		if (key == Qt::Key_Backspace && !_search.isEmpty()) {
-			_search.chop(1);
-			_queueScroll.jump(0.);
-			update(stageRect().toAlignedRect());
-			return;
-		} else if (key == Qt::Key_Escape && !_search.isEmpty()) {
-			_search = QString();
-			update(stageRect().toAlignedRect());
-			return;
-		}
 		const auto text = e->text();
-		if (!text.isEmpty()
-			&& text.at(0).isPrint()
-			&& !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier))
-			&& !(key == Qt::Key_Space && _search.isEmpty())) {
+		auto changed = true;
+		if (key == Qt::Key_Backspace && !_search.isEmpty()) {
+			auto boundary = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, _search);
+			boundary.toEnd();
+			_search.truncate(std::max<qsizetype>(0, boundary.toPreviousBoundary()));
+		} else if (key == Qt::Key_Escape && !_search.isEmpty()) {
+			_search.clear();
+		} else if (!text.isEmpty()
+				&& (text.front().isPrint() || (text.size() > 1
+					&& text.front().isHighSurrogate() && text.at(1).isLowSurrogate()))
+				&& !(key == Qt::Key_Space && _search.isEmpty())) {
 			_search += text;
+		} else {
+			changed = false;
+		}
+		if (changed) {
+			_queueLayer = QPixmap();
 			_queueScroll.jump(0.);
 			update(stageRect().toAlignedRect());
 			return;
@@ -3796,10 +3894,12 @@ void Screen::keyPressEvent(QKeyEvent *e) {
 	if (key == Qt::Key_Escape) {
 		close();
 	} else if (key == Qt::Key_Space) {
-		instance->playPause(type);
+		if (!e->isAutoRepeat()) {
+			instance->playPause(type);
+		}
 	} else if ((key == Qt::Key_Left || key == Qt::Key_Right) && _length > 0) {
 		const auto delta = (key == Qt::Key_Left) ? -5000 : 5000;
-		seekToProgress(float64(_position + delta) / _length);
+		seekToProgress(float64(shownPosition() + delta) / _length);
 	} else {
 		RpWidget::keyPressEvent(e);
 	}
@@ -5141,6 +5241,11 @@ QPointer<Screen> &CurrentScreen() {
 }
 
 } // namespace
+
+bool FocusPlayerScreen(not_null<QWidget*> widget) {
+	const auto screen = CurrentScreen().data();
+	return screen && screen->window() == widget->window() && screen->focusPlayer();
+}
 
 void StackBelowPlayer(not_null<QWidget*> widget) {
 	if (const auto screen = CurrentScreen().data()) {

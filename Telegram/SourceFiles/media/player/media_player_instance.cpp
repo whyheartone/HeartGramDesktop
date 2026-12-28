@@ -74,7 +74,9 @@ base::options::toggle OptionDisableAutoplayNext({
 		"Audio file / Voice Message / Video message.",
 });
 
-[[nodiscard]] float64 LookupPlaybackSpeed(const AudioMsgId &audioId) {
+[[nodiscard]] float64 LookupPlaybackSpeed(
+		const AudioMsgId &audioId,
+		std::optional<float64> requested = std::nullopt) {
 	if (!audioId.changeablePlaybackSpeed()) {
 		return 1.;
 	}
@@ -83,14 +85,15 @@ base::options::toggle OptionDisableAutoplayNext({
 		&& !document->isVoiceMessage()
 		&& !document->isVideoMessage();
 	if (song) {
-		const auto speed = Core::App().settings().audioPlaybackSpeed();
+		const auto speed = requested.value_or(
+			Core::App().settings().audioPlaybackSpeed());
 		const auto pitch = Extera::Bool(u"player_change_pitch"_q);
 		if (const auto mixer = Media::Player::mixer()) {
 			mixer->setSongPitch(pitch ? speed : 1.);
 		}
 		return pitch ? 1. : speed;
 	}
-	return Core::App().settings().voicePlaybackSpeed();
+	return requested.value_or(Core::App().settings().voicePlaybackSpeed());
 }
 
 } // namespace
@@ -1412,23 +1415,19 @@ void Instance::cancelSeeking(AudioMsgId::Type type) {
 }
 
 void Instance::updatePlaybackSpeed() {
-	if (const auto data = getData(getActiveType())) {
-		if (!data->current.changeablePlaybackSpeed()) {
-			return;
-		}
-		if (const auto streamed = data->streamed.get()) {
-			streamed->instance.setSpeed(LookupPlaybackSpeed(data->current));
-		}
-	}
+	setPlaybackSpeed(getActiveType(), std::nullopt);
 }
 
-void Instance::setPlaybackSpeed(float64 speed) {
-	if (const auto data = getData(getActiveType())) {
+void Instance::setPlaybackSpeed(
+		AudioMsgId::Type type,
+		std::optional<float64> speed) {
+	if (const auto data = getData(type)) {
 		if (!data->current.changeablePlaybackSpeed()) {
 			return;
 		}
 		if (const auto streamed = data->streamed.get()) {
-			streamed->instance.setSpeed(speed);
+			streamed->instance.setSpeed(
+				LookupPlaybackSpeed(data->current, speed));
 		}
 	}
 }

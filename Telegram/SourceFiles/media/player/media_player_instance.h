@@ -156,7 +156,9 @@ public:
 	void cancelSeeking(AudioMsgId::Type type);
 
 	void updatePlaybackSpeed();
-	void setPlaybackSpeed(float64 speed);
+	void setPlaybackSpeed(
+		AudioMsgId::Type type,
+		std::optional<float64> speed);
 
 	struct PlaylistView {
 		int index = -1;

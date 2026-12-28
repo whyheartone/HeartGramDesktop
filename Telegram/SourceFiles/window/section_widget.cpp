@@ -462,9 +462,13 @@ void SectionWidget::PaintBackground(
 	}
 	const auto &gradient = background.gradientForFill;
 	const auto &state = theme->backgroundState(fill);
+	const auto photoKey = (wallpaper && wallpaper->filtering()
+			&& gradient.isNull() && !background.isPattern && !background.tile)
+		? background.prepared.cacheKey()
+		: 0;
 	const auto paintCache = [&](const Ui::CachedBackground &cache) {
 		const auto &pixmap = wallpaper
-			? wallpaper->filtered(cache.pixmap, &cache == &state.now)
+			? wallpaper->filtered(cache.pixmap, &cache == &state.now, photoKey)
 			: cache.pixmap;
 		const auto to = QRect(
 			QPoint(cache.x, cache.y),
@@ -529,7 +533,7 @@ void SectionWidget::PaintBackground(
 	};
 	const auto hasNow = !state.now.pixmap.isNull();
 	const auto goodNow = hasNow && (state.now.area == fill);
-	const auto useCache = goodNow || !gradient.isNull();
+	const auto useCache = goodNow || !gradient.isNull() || (hasNow && photoKey);
 	if (useCache) {
 		const auto fade = (state.shown < 1. && !gradient.isNull());
 		const auto initialOpacity = p.opacity();

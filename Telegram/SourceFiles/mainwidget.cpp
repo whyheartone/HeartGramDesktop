@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mainwidget.h"
 
+#include "extera/extera_player_box.h"
+
 #include "api/api_news_feed.h"
 #include "api/api_updates.h"
 #include "api/api_views.h"
@@ -1396,6 +1398,9 @@ Image *MainWidget::newBackgroundThumb() {
 }
 
 void MainWidget::setInnerFocus() {
+	if (Extera::FocusPlayerScreen(this)) {
+		return;
+	}
 	const auto setTo = [&](auto &&widget) {
 		if (widget->isHidden()) {
 			// If we try setting focus inside a hidden widget, we may
@@ -3530,7 +3535,7 @@ bool MainWidget::contentOverlapped(const QRect &globalRect) {
 }
 
 void MainWidget::activate() {
-	if (_showAnimation) {
+	if (_showAnimation || Extera::FocusPlayerScreen(this)) {
 		return;
 	}
 	if (_firstSection && Ui::InFocusChain(_firstSection.data())) {

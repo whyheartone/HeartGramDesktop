@@ -113,7 +113,7 @@ Widget::Widget(
 		[=](float64 speed) { saveSpeed(speed); })) {
 	_speedController->setMusicCheck([=] { return _type == AudioMsgId::Type::Song; });
 	_speedController->setApplySpeed([=](float64 speed) {
-		instance()->setPlaybackSpeed(speed);
+		instance()->setPlaybackSpeed(_type, speed);
 	});
 	_speedController->realtimeValue(
 	) | rpl::on_next([=](float64 speed) {
@@ -607,6 +607,7 @@ void Widget::enterEventHook(QEnterEvent *e) {
 }
 
 void Widget::leaveEventHook(QEvent *e) {
+	_labelsDown = false;
 	markOver(false);
 }
 
@@ -658,12 +659,16 @@ void Widget::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void Widget::mousePressEvent(QMouseEvent *e) {
-	_labelsDown = _labelsOver;
+	if (e->button() == Qt::LeftButton) {
+		updateOverLabelsState(e->pos());
+		_labelsDown = _labelsOver;
+	}
 }
 
 void Widget::mouseReleaseEvent(QMouseEvent *e) {
-	if (auto downLabels = base::take(_labelsDown)) {
-		if (_labelsOver != downLabels) {
+	if (e->button() == Qt::LeftButton && base::take(_labelsDown)) {
+		updateOverLabelsState(e->pos());
+		if (!_labelsOver) {
 			return;
 		}
 		if (_type == AudioMsgId::Type::Song
@@ -694,15 +699,18 @@ void Widget::updateOverLabelsState(QPoint pos) {
 		+ getTimeRight();
 	const auto labels = myrtlrect(left, 0, width() - right - left, height() - sliderHeight());
 	const auto over = labels.contains(pos);
-	updateOverLabelsState(over);
+	if (over != _labelsOver) {
+		updateOverLabelsState(over);
+	}
 }
 
 void Widget::updateOverLabelsState(bool over) {
 	_labelsOver = over;
-	const auto pressShowsItem = _labelsOver
+	const auto clickable = over
 		&& ((_type == AudioMsgId::Type::Voice)
-			|| _lastSongFromAnotherSession);
-	setCursor(pressShowsItem ? style::cur_pointer : style::cur_default);
+			|| _lastSongFromAnotherSession
+			|| (_type == AudioMsgId::Type::Song && Extera::Bool(u"player_md3"_q)));
+	setCursor(clickable ? style::cur_pointer : style::cur_default);
 	_togglePlaylistRequests.fire(over && (_type == AudioMsgId::Type::Song));
 }
 
@@ -1011,6 +1019,7 @@ void Widget::updateControlsVisibility() {
 
 void Widget::setType(AudioMsgId::Type type) {
 	if (_type != type) {
+		_speedController->stopSpeedBoost();
 		_type = type;
 		updateVolumeToggleIcon();
 		handleSongChange();
@@ -1156,6 +1165,7 @@ void Widget::handleSongChange() {
 		&& (_lastSongId.contextId() == current.contextId())) {
 		return;
 	}
+	_labelsDown = false;
 	_lastSongId = current;
 	_speedController->reloadFromLookup();
 

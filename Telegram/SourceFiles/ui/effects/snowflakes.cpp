@@ -166,6 +166,8 @@ void WallpaperSnow::layout(QRect canvas) {
 	const auto count = std::max(2, int(std::round(base * _density / 100.
 		* (snow ? 1. : petals ? 0.75 : 0.6))));
 	const auto t = _elapsed / 1000.;
+	const auto delta = (_elapsed - _lastLayout) / 1000.;
+	_lastLayout = _elapsed;
 	_flakes.resize(count);
 	_area = QRegion();
 	for (auto i = 0; i != count; ++i) {
@@ -180,12 +182,21 @@ void WallpaperSnow::layout(QRect canvas) {
 			: (petals ? 10. : 14.) + depth * 8.);
 		const auto span = h + side * 2.;
 		const auto flow = (snow ? 17. : 24.) + depth * (snow ? 24. : 34.);
-		const auto y = std::fmod(span * phase + t * unit * flow
+		// Integrate only the latest step. Wrapping the total travel by a new
+		// height would scatter all particles after a long playback session.
+		auto &flake = _flakes[i];
+		if (flake.distance < 0.) {
+			flake.distance = span * phase;
+		}
+		flake.distance += delta * unit * flow;
+		if (flake.distance >= span) {
+			flake.distance = std::fmod(flake.distance, span);
+		}
+		const auto y = std::fmod(flake.distance
 			+ unit * 3. * (1. + std::cos(sway * 1.7)), span) - side + canvas.top();
 		const auto x = w * ((seed >> 16) / 65536.) + unit * (
 			(snow ? 10. : 19.) * std::sin(sway)
 			+ (snow ? 13. : 21.) * std::sin(0.31 * t + phase * 4.));
-		auto &flake = _flakes[i];
 		flake.rect = QRectF(x - side / 2., y - side / 2., side, side);
 		flake.angle = (snow ? 30. : 78.) * std::sin(sway) + i * 47.;
 		flake.tilt = snow ? 1. : 0.68 + 0.32 * std::cos(2. * sway);
@@ -212,6 +223,7 @@ void WallpaperSnow::paint(
 	const auto changed = (_kind != kind || _density != density || _canvas != field);
 	if (_kind != kind) {
 		_kind = kind;
+		_flakes.clear();
 		if (kind == 1) {
 			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255));
 		} else {

@@ -1800,7 +1800,7 @@ void BindThemeSample(
 			PaintChatHighlightSample(p, frame, *draft);
 			return;
 		}
-		const auto palette = CurrentMonet(monet ? *draft : QColor());
+		const auto palette = monet ? CurrentMonet(*draft) : Monet{};
 		const auto tone = [&](const char *name, const style::color &fallback) {
 			return monet ? SampleColor(palette, QByteArray(name), fallback->c) : fallback->c;
 		};
@@ -2024,6 +2024,7 @@ void BuildChatHighlight(SectionBuilder &builder) {
 }
 
 void BuildThemeEditor(SectionBuilder &builder) {
+	const auto controller = builder.controller();
 	BuildMonet(builder);
 	BuildChatHighlight(builder);
 	builder.addSkip();

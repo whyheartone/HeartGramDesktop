@@ -873,14 +873,9 @@ void SpeedController::setApplySpeed(Fn<void(float64)> apply) {
 		commitSpeedBoost();
 	});
 	button()->events(
-	) | rpl::filter([=](not_null<QEvent*> e) {
-		const auto type = e->type();
-		return (type == QEvent::MouseButtonPress)
-			|| (type == QEvent::MouseButtonRelease)
-			|| (type == QEvent::MouseMove);
-	}) | rpl::on_next([=](not_null<QEvent*> e) {
-		handleSpeedBoostEvent(e.get());
-	}, button()->lifetime());
+	) | rpl::on_next([=](not_null<QEvent*> e) {
+		handleSpeedBoostEvent(e);
+	}, _speedBoostLifetime);
 }
 
 void SpeedController::showMenu() {
@@ -891,26 +886,30 @@ void SpeedController::showMenu() {
 }
 
 void SpeedController::handleSpeedBoostEvent(not_null<QEvent*> e) {
-	const auto mouse = static_cast<QMouseEvent*>(e.get());
 	switch (e->type()) {
-	case QEvent::MouseButtonPress:
+	case QEvent::Hide:
+	case QEvent::UngrabMouse:
+	case QEvent::WindowDeactivate:
+		stopSpeedBoost();
+		break;
+	case QEvent::MouseButtonPress: {
+		const auto mouse = static_cast<QMouseEvent*>(e.get());
 		if (mouse->button() == Qt::LeftButton) {
 			_speedBoostConsumedClick = false;
 			_speedBoostLastPosition = mouse->pos();
 			_speedBoostTimer.callOnce(kSpeedBoostHoldDelay);
 		}
-		break;
+	} break;
 	case QEvent::MouseButtonRelease:
-		if (mouse->button() == Qt::LeftButton) {
+		if (static_cast<QMouseEvent*>(e.get())->button() == Qt::LeftButton) {
 			_speedBoostTimer.cancel();
-			if (_speedBoostActive) {
-				_speedBoostConsumedClick = true;
-				stopSpeedBoost();
-			}
+			stopSpeedBoost();
 		}
 		break;
 	case QEvent::MouseMove: {
+		const auto mouse = static_cast<QMouseEvent*>(e.get());
 		if (!(mouse->buttons() & Qt::LeftButton)) {
+			stopSpeedBoost();
 			return;
 		}
 		const auto position = mouse->pos();
@@ -962,12 +961,15 @@ void SpeedController::startSpeedBoost() {
 }
 
 void SpeedController::stopSpeedBoost() {
-	if (!_speedBoostActive) {
+	if (!_speedBoostActive && !_speedBoostTimer.isActive()) {
 		return;
 	}
-	_speedBoostActive = false;
+	_speedBoostConsumedClick = true;
 	_speedBoostTimer.cancel();
 	_speedBoostSettleTimer.cancel();
+	if (!base::take(_speedBoostActive)) {
+		return;
+	}
 	if (_applySpeed && _lookup) {
 		_applySpeed(_lookup(false));
 	}

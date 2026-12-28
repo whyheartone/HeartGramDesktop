@@ -16,11 +16,15 @@ public:
 
 	void configure(bool allowVideo);
 	bool paintVideo(QPainter &p, QSize fill, bool paused);
-	[[nodiscard]] const QPixmap &filtered(const QPixmap &source, bool current);
+	[[nodiscard]] bool filtering() const { return bool(_filter); }
+	[[nodiscard]] const QPixmap &filtered(
+		const QPixmap &source,
+		bool current,
+		qint64 photoKey = 0);
 	[[nodiscard]] QBrush solid(QColor color);
 
 private:
-	void process(QImage image, qint64 key, bool video);
+	void process(QImage image, qint64 key, bool video, qint64 photoKey = 0);
 
 	const not_null<QWidget*> _host;
 	const bool _preview;
@@ -33,7 +37,9 @@ private:
 	QBrush _solid;
 	QColor _solidColor;
 	qint64 _key = 0;
+	qint64 _photoKey = 0;
 	int _generation = 0;
+	bool _stillDirty = false;
 	bool _busy = false;
 	bool _next = false;
 	bool _paused = false;

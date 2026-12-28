@@ -378,6 +378,148 @@ QString TimePreview(const QString &body, const Options &options) {
 		: QString();
 }
 
+class MathParser final {
+public:
+	explicit MathParser(const QString &text) : _text(text) {
+	}
+
+	[[nodiscard]] std::optional<double> parse() {
+		const auto result = expression();
+		skipSpaces();
+		if (!result || _position != _text.size()) {
+			return std::nullopt;
+		}
+		return result;
+	}
+
+private:
+	[[nodiscard]] static std::optional<double> checked(double value) {
+		return std::isfinite(value) ? std::make_optional(value) : std::nullopt;
+	}
+
+	void skipSpaces() {
+		while (_position < _text.size() && _text[_position].isSpace()) {
+			++_position;
+		}
+	}
+
+	[[nodiscard]] bool take(QChar ch) {
+		skipSpaces();
+		if (_position < _text.size() && _text[_position] == ch) {
+			++_position;
+			return true;
+		}
+		return false;
+	}
+
+	[[nodiscard]] std::optional<double> number() {
+		skipSpaces();
+		const auto start = _position;
+		while (_position < _text.size()
+			&& (_text[_position].isDigit()
+				|| _text[_position] == '.'
+				|| _text[_position] == ',')) {
+			++_position;
+		}
+		if (start == _position) {
+			return std::nullopt;
+		}
+		auto ok = false;
+		const auto value = _text.mid(start, _position - start).replace(
+			',',
+			'.').toDouble(&ok);
+		return ok ? std::make_optional(value) : std::nullopt;
+	}
+
+	[[nodiscard]] bool takeWord(const QString &word) {
+		skipSpaces();
+		if (_text.mid(_position, word.size()).compare(
+				word,
+				Qt::CaseInsensitive) == 0) {
+			_position += word.size();
+			return true;
+		}
+		return false;
+	}
+
+	[[nodiscard]] std::optional<double> root(int degree) {
+		const auto value = factor();
+		if (!value || (degree == 2 && *value < 0.)) {
+			return std::nullopt;
+		}
+		return (degree == 2) ? std::sqrt(*value) : std::cbrt(*value);
+	}
+
+	[[nodiscard]] std::optional<double> factor() {
+		if (take('-')) {
+			const auto value = factor();
+			return value ? std::make_optional(-*value) : std::nullopt;
+		} else if (take(QChar(0x221A)) || takeWord(u"sqrt"_s)) {
+			return root(2);
+		} else if (take(QChar(0x221B)) || takeWord(u"cbrt"_s)) {
+			return root(3);
+		} else if (take('(')) {
+			const auto value = expression();
+			return (value && take(')')) ? value : std::nullopt;
+		}
+		return number();
+	}
+
+	[[nodiscard]] std::optional<double> power() {
+		auto left = factor();
+		if (left && take('^')) {
+			const auto right = power();
+			return right
+				? checked(std::pow(*left, *right))
+				: std::nullopt;
+		}
+		return left;
+	}
+
+	[[nodiscard]] std::optional<double> term() {
+		auto left = power();
+		while (left) {
+			if (take('*') || take(QChar(0x00D7))) {
+				const auto right = power();
+				left = right ? checked(*left * *right) : std::nullopt;
+			} else if (take('/') || take(QChar(0x00F7))) {
+				const auto right = power();
+				left = (right && *right != 0.)
+					? checked(*left / *right)
+					: std::nullopt;
+			} else if (take('%')) {
+				const auto right = power();
+				left = (right && *right != 0.)
+					? std::make_optional(std::fmod(*left, *right))
+					: std::nullopt;
+			} else {
+				break;
+			}
+		}
+		return left;
+	}
+
+	[[nodiscard]] std::optional<double> expression() {
+		auto left = term();
+		while (left) {
+			if (take('+')) {
+				const auto right = term();
+				left = right ? checked(*left + *right) : std::nullopt;
+			} else if (take('-')) {
+				const auto right = term();
+				left = right ? checked(*left - *right) : std::nullopt;
+			} else {
+				break;
+			}
+		}
+		return left;
+	}
+
+	const QString _text;
+	int _position = 0;
+
+};
+
 } // namespace
 
 QStringList Currencies() {
@@ -462,6 +604,54 @@ std::vector<Hit> Find(
 		}
 	}
 	return result;
+}
+
+std::optional<QString> MathPreview(QStringView text) {
+	if (!text.endsWith(u'=')) {
+		return std::nullopt;
+	}
+	const auto body = text.chopped(1);
+	// Parse one complete formula. Retrying suffixes after a failure can
+	// silently turn e.g. "10/0+2=" into "0+2=".
+	auto start = body.size();
+	auto hasOperator = false;
+	while (start > 0) {
+		const auto ch = body[start - 1];
+		if (ch == u'\n' || ch == u'\r') {
+			break;
+		} else if (ch.isDigit() || ch.isSpace() || ch == u'(' || ch == u')') {
+			--start;
+		} else if (ch == u'.' || ch == u',') {
+			if (start < body.size() && body[start].isSpace()
+					&& start > 1 && body[start - 2].isLetter()) {
+				break;
+			}
+			--start;
+		} else if (QStringView(u"+-*/^%\u00D7\u00F7\u221A\u221B").contains(ch)) {
+			hasOperator = true;
+			--start;
+		} else if (body.left(start).endsWith(u"sqrt"_s, Qt::CaseInsensitive)
+				|| body.left(start).endsWith(u"cbrt"_s, Qt::CaseInsensitive)) {
+			hasOperator = true;
+			start -= 4;
+		} else {
+			if (ch.isLetter() && start < body.size() && !body[start].isSpace()) {
+				return std::nullopt;
+			}
+			break;
+		}
+		if (body.size() - start > 256) {
+			return std::nullopt;
+		}
+	}
+	if (!hasOperator || InsideLink(body, int(start))) {
+		return std::nullopt;
+	}
+	const auto value = MathParser(body.mid(start).toString()).parse();
+	if (!value || !std::isfinite(*value)) {
+		return std::nullopt;
+	}
+	return QString::number(*value, 'g', 15);
 }
 
 QString Insertion(QStringView text, QString value) {

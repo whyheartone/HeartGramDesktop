@@ -25,6 +25,7 @@ private:
 	const not_null<QWidget*> _host;
 	struct Flake {
 		QRectF rect;
+		float64 distance = -1.;
 		float64 angle = 0.;
 		float64 tilt = 1.;
 		float64 opacity = 1.;
@@ -39,6 +40,7 @@ private:
 	QRegion _area;
 	crl::time _last = 0;
 	float64 _elapsed = 0.;
+	float64 _lastLayout = 0.;
 	bool _painted = false;
 	Animations::Basic _animation;
 

@@ -4242,7 +4242,10 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		_menu = nullptr;
 		return;
 	}
-	Extera::ApplyQuickActions(_menu.get());
+	// Keep keyboard-accessible actions instead of the pointer-only strip.
+	if (e->reason() != QContextMenuEvent::Keyboard) {
+		Extera::ApplyQuickActions(_menu.get());
+	}
 	using namespace HistoryView::Reactions;
 	const auto desiredPosition = e->globalPos();
 	const auto reactItem = Element::Hovered()

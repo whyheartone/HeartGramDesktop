@@ -32,18 +32,24 @@ void ChatWallpaper::configure(bool allowVideo) {
 	_filter = filter;
 	_solidColor = QColor();
 	_solid = QBrush();
-	_still = QPixmap();
-	_frame = QImage();
-	_key = 0;
+	_stillDirty = true;
 	_next = true;
-	if (_path != path || (resize && !_preview)) {
+	if (!_filter || _path != path) {
+		_still = QPixmap();
+		_key = _photoKey = 0;
+	}
+	if (_path != path) {
 		_path = path;
+		_frame = QImage();
 		_reader.reset();
 		_request = {};
+	} else if (resize && !_preview) {
+		// current() can resize a running reader without seeking to the start.
+		_request.frame = QSize();
 	}
 }
 
-void ChatWallpaper::process(QImage image, qint64 key, bool video) {
+void ChatWallpaper::process(QImage image, qint64 key, bool video, qint64 photoKey) {
 	// Consume at most one frame at a time. Never queue frames behind a
 	// slow filter and never let a previous selection replace a newer one.
 	_busy = true;
@@ -62,6 +68,8 @@ void ChatWallpaper::process(QImage image, qint64 key, bool video) {
 				} else {
 					_still = QPixmap::fromImage(result.isNull() ? image : std::move(result));
 					_key = key;
+					_photoKey = photoKey;
+					_stillDirty = false;
 				}
 			}
 			_host->update();
@@ -69,17 +77,24 @@ void ChatWallpaper::process(QImage image, qint64 key, bool video) {
 	});
 }
 
-const QPixmap &ChatWallpaper::filtered(const QPixmap &source, bool current) {
+const QPixmap &ChatWallpaper::filtered(
+		const QPixmap &source,
+		bool current,
+		qint64 photoKey) {
 	if (!_filter || source.isNull()) {
 		return source;
 	}
-	if (_key == source.cacheKey()) {
+	const auto same = (_key == source.cacheKey() && _photoKey == photoKey);
+	if (same && !_stillDirty) {
 		return _still;
 	}
 	if (current && !_busy && !_reader) {
-		process(source.toImage(), source.cacheKey(), false);
+		process(source.toImage(), source.cacheKey(), false, photoKey);
 	}
-	return source;
+	// A filter change can reuse this pixmap. A resize also needs proof
+	// that the replacement pixmap came from the very same source photo.
+	const auto resized = (photoKey && photoKey == _photoKey);
+	return (current && (same || resized) && !_still.isNull()) ? _still : source;
 }
 
 QBrush ChatWallpaper::solid(QColor color) {
@@ -135,13 +150,16 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 	if (!_reader->ready()) {
 		return false;
 	}
-	if (!_reader->started()) {
+	const auto started = _reader->started();
+	if (!started || _request.frame.isEmpty()) {
 		// Bound the decoded surface independently of the size of the original.
 		const auto size = QSize(_reader->width(), _reader->height());
 		const auto limit = (_preview ? 480 : _filter ? 960 : 1920) / style::DevicePixelRatio();
 		_request.frame = size.scaled(std::min(limit, size.width()),
 			std::min(limit, size.height()), Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
-		_reader->start(_request);
+		if (!started) {
+			_reader->start(_request);
+		}
 		_next = true;
 	}
 	if (paused != _paused || (!paused && _reader->autoPausedGif())) {

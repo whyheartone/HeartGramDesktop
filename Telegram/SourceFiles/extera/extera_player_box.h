@@ -50,6 +50,7 @@ void LoadPlayerCover(
 	Fn<void(const PlayerCover &)> done);
 
 void ShowPlayerBox(not_null<Window::SessionController*> controller);
+[[nodiscard]] bool FocusPlayerScreen(not_null<QWidget*> widget);
 void StackBelowPlayer(not_null<QWidget*> widget);
 void ShowPlayerScreen(not_null<Window::SessionController*> controller);
 void ShowPlayerSettingsBox(

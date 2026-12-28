@@ -489,11 +489,11 @@ void SettingsButton::prepareFrame() {
 		hq.reset();
 	}
 
-	const auto rounded = int(base::SafeRound(_speed * 10));
-	if (rounded != 10) {
-		const auto text = (rounded % 10)
-			? QString::number(rounded / 10.)
-			: u"%1X"_q.arg(rounded / 10);
+	const auto rounded = int(base::SafeRound(_speed * 20));
+	if (rounded != 20) {
+		const auto text = (rounded % 20)
+			? QString::number(rounded / 20.)
+			: u"%1X"_q.arg(rounded / 20);
 		paintBadge(p, text, RectPart::TopLeft, color);
 	}
 	const auto height = _quality.height;

@@ -3,7 +3,6 @@
 #include "extera/extera_config.h"
 #include "extera/extera_inline_rates.h"
 #include "extera/extera_text.h"
-#include "extera/extera_utils.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "ui/widgets/fields/input_field.h"
@@ -14,6 +13,7 @@
 #include <QtCore/QTimer>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
+#include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
 
@@ -48,6 +48,7 @@ public:
 		hide();
 		setAttribute(Qt::WA_TransparentForMouseEvents);
 		_edit->installEventFilter(this);
+		_edit->viewport()->installEventFilter(this);
 		_field->changes() | rpl::on_next([=] {
 			refresh();
 		}, lifetime());
@@ -94,8 +95,10 @@ private:
 				return;
 			}
 		}
-		if (const auto result = InlineMathPreview(original)) {
-			display(*result);
+		if (Bool(u"inline_math"_q)) {
+			if (const auto result = MathPreview(original)) {
+				display(*result);
+			}
 		}
 	}
 
@@ -114,16 +117,16 @@ private:
 		const auto &font = _field->st().style.font;
 		const auto cursor = _edit->cursorRect();
 		const auto width = font->width(_result) + font->spacew;
-		const auto x = cursor.x() + cursor.width();
-		if (x + width > _edit->viewport()->width() && cursor.y() >= cursor.height()) {
-			setGeometry(
-				std::max(0, _edit->viewport()->width() - width),
-				cursor.y() - cursor.height(),
-				width,
-				cursor.height());
-		} else {
-			setGeometry(x, cursor.y(), width, cursor.height());
+		const auto rtl = (_edit->textCursor().block().textDirection()
+			== Qt::RightToLeft);
+		const auto x = rtl ? cursor.x() - width : cursor.x() + cursor.width();
+		const auto bounds = QRect(x, cursor.y(), width, cursor.height());
+		// Never cover a previous line or accept an off-screen result on Space.
+		if (!_edit->viewport()->rect().contains(bounds)) {
+			hide();
+			return;
 		}
+		setGeometry(bounds);
 		show();
 		update();
 	}
@@ -137,6 +140,11 @@ private:
 
 	bool eventFilter(QObject *watched, QEvent *event) override {
 		if (watched != _edit) {
+			if (event->type() == QEvent::Resize && !_result.isEmpty()) {
+				// QTextEdit reflows the document after the viewport filter.
+				hide();
+				QTimer::singleShot(0, this, [=] { position(); });
+			}
 			return RpWidget::eventFilter(watched, event);
 		}
 		switch (event->type()) {
@@ -148,13 +156,12 @@ private:
 			_result.clear();
 			hide();
 			break;
-		case QEvent::Resize:
-			position();
-			break;
 		case QEvent::KeyPress: {
 			const auto key = static_cast<QKeyEvent*>(event);
 			if (key->key() == Qt::Key_Space && key->modifiers() == Qt::NoModifier
-					&& isVisible() && !_result.isEmpty() && !_edit->isReadOnly()
+					&& isVisible() && !_result.isEmpty() && _edit->hasFocus()
+					&& !_edit->isReadOnly()
+					&& _edit->viewport()->rect().contains(geometry())
 					&& atEnd() && _field->getLastText().endsWith(u'=')) {
 				auto cursor = _edit->textCursor();
 				const auto insertion = _result;
