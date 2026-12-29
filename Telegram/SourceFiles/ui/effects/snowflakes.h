@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "ui/effects/animations.h"
 
+#include <QtCore/QTimer>
 #include <QtGui/QRegion>
 
 namespace Ui {
@@ -34,6 +35,7 @@ private:
 	std::vector<Flake> _flakes;
 	const bool _anchorToWindow;
 	QRect _canvas;
+	QTimer _seasonTimer;
 	int _kind = 0;
 	int _density = 100;
 	int _speed = 100;

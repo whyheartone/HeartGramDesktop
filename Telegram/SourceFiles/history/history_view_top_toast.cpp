@@ -120,9 +120,10 @@ void AnchoredTooltip::showInlineResult(
 	const auto edge = stHint.arrow + stHint.arrowSkipMin + stHint.margin.left();
 	const auto inset = stHint.margin.left() + stHint.padding.left();
 	const auto available = scroll->width() - 2 * inset;
+	const auto initial = anchor().intersected(scroll->rect());
 	if (scroll->width() < 2 * edge
 			|| available <= 0
-			|| !scroll->rect().intersects(anchor())) {
+			|| initial.isEmpty()) {
 		return;
 	}
 	const auto &main = st::semiboldFont;
@@ -159,6 +160,13 @@ void AnchoredTooltip::showInlineResult(
 	const auto fill = label->lifetime().make_state<style::owned_color>(background);
 	const auto hint = label->lifetime().make_state<style::ImportantTooltip>(stHint);
 	hint->bg = fill->color();
+	// ImportantTooltip normally travels towards its anchor. Start the arrow
+	// at the number instead, on either side of the line. Its side selection
+	// adds shift to the required space, so compensate in the vertical margins.
+	const auto travel = gap + initial.height() / 2;
+	hint->shift = -travel;
+	hint->margin.setTop(stHint.margin.top() + travel);
+	hint->margin.setBottom(stHint.margin.bottom() + travel);
 	_tooltip = base::make_unique_q<Ui::ImportantTooltip>(
 		scroll, std::move(content), *hint);
 	const auto raw = _tooltip.get();
@@ -177,7 +185,13 @@ void AnchoredTooltip::showInlineResult(
 			// Leave room for the arrow and rounded corners at either edge.
 			// ImportantTooltip flips below when space above is insufficient.
 			const auto x = std::clamp(area.center().x(), edge, originalWidth - edge);
-			raw->pointAt(QRect(x, area.y() - gap, 1, area.height() + 2 * gap),
+			// A line can be almost entirely scrolled out of view. Respect the
+			// viewport margins even when only one pixel remains visible.
+			const auto top = std::min(area.y() - gap,
+				scroll->height() - stHint.margin.bottom());
+			const auto bottom = std::max(area.y() + area.height() + gap,
+				stHint.margin.top());
+			raw->pointAt(QRect(x, top, 1, bottom - top),
 				RectPart::Top | RectPart::Center);
 		}
 	};

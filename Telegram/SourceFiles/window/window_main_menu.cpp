@@ -497,9 +497,10 @@ MainMenu::MainMenu(
 		Window::Theme::IsNightModeValue(),
 		_showFinished.value()
 	) | rpl::on_next([=](int choice, bool night, bool shown) {
+		// Menu id 4 is the existing holiday schedule, absent on wallpapers.
 		*kind = (choice == 4)
 			? int(night && CanCheckSpecialEvent() && CheckSpecialEvent())
-			: std::clamp(choice, 0, 3);
+			: std::clamp(choice > 4 ? choice - 1 : choice, 0, 5);
 		effects->setVisible(shown && *kind != 0);
 		effects->update();
 	}, effects->lifetime());

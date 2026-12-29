@@ -731,6 +731,8 @@ void AddFallingEffects(SectionBuilder &builder, bool menu) {
 	if (menu) {
 		choices.push_back(Extera::Text(u"Авто · по праздникам"_q, u"Auto · holidays"_q));
 	}
+	choices.push_back(Extera::Text(u"Светлячки"_q, u"Fireflies"_q));
+	choices.push_back(Extera::Text(u"Авто · по сезонам"_q, u"Auto · seasons"_q));
 	AddTextChoice(builder, menu ? u"menu_effect"_q : u"wallpaper_effect"_q,
 		menu ? Extera::Text(u"Эффект в меню"_q, u"Menu effect"_q)
 			: Extera::Text(u"Эффект на обоях"_q, u"Wallpaper effect"_q),
@@ -748,7 +750,7 @@ void AddFallingEffects(SectionBuilder &builder, bool menu) {
 		return rpl::single(Extera::Text(u"Количество частиц"_q, u"Particle density"_q));
 	}, steps, {}, percent);
 	AddSlider(builder, menu ? u"menu_effect_speed"_q : u"wallpaper_speed"_q, [] {
-		return rpl::single(Extera::Text(u"Скорость падения"_q, u"Fall speed"_q));
+		return rpl::single(Extera::Text(u"Скорость движения"_q, u"Motion speed"_q));
 	}, steps, {}, percent);
 }
 

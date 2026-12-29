@@ -313,7 +313,7 @@ void Config::refreshAppearance() {
 	_bubbleOtherThemes = boolValue(u"bubble_other_themes"_q);
 	_wallpaperCustom = !stringValue(u"wallpaper_video"_q).isEmpty()
 		|| (intValue(u"wallpaper_filter"_q) > 0 && intValue(u"wallpaper_intensity"_q) > 0);
-	_wallpaperEffect = std::clamp(intValue(u"wallpaper_effect"_q), 0, 3);
+	_wallpaperEffect = std::clamp(intValue(u"wallpaper_effect"_q), 0, 5);
 	_wallpaperDensity = std::clamp(intValue(u"wallpaper_density"_q), 25, 200);
 	_wallpaperSpeed = std::clamp(intValue(u"wallpaper_speed"_q), 25, 200);
 	_wallpaperDim = std::clamp(intValue(u"wallpaper_dim"_q), 0, 100);

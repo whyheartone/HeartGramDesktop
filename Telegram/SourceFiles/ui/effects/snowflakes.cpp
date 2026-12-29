@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <array>
 #include <cmath>
 
+#include <QtCore/QDateTime>
 #include <QtCore/QtMath>
 
 namespace Ui {
@@ -75,6 +76,28 @@ namespace {
 		}
 	}
 	return result;
+}
+
+[[nodiscard]] constexpr int SeasonalEffect(int month) {
+	return (month == 12 || month <= 2) ? 1
+		: (month <= 5) ? 2
+		: (month <= 8) ? 4
+		: 3;
+}
+
+[[nodiscard]] QImage PrepareFirefly() {
+	auto image = QImage(48, 48, QImage::Format_ARGB32_Premultiplied);
+	auto glow = QRadialGradient(QPointF(24., 24.), 24.);
+	glow.setColorAt(0., QColor(255, 255, 227));
+	glow.setColorAt(0.10, QColor(255, 250, 169, 250));
+	glow.setColorAt(0.20, QColor(239, 247, 118, 135));
+	glow.setColorAt(0.52, QColor(212, 245, 90, 43));
+	glow.setColorAt(1., QColor(212, 245, 90, 0));
+	auto p = QPainter(&image);
+	p.setCompositionMode(QPainter::CompositionMode_Source);
+	p.fillRect(image.rect(), glow);
+	p.end();
+	return image;
 }
 
 // Render the three colour variations only when the effect changes.
@@ -142,6 +165,11 @@ WallpaperSnow::WallpaperSnow(not_null<QWidget*> host, bool anchorToWindow)
 	_host->update(previous.united(_area));
 	return true;
 }) {
+	_seasonTimer.setSingleShot(true);
+	_seasonTimer.setTimerType(Qt::PreciseTimer);
+	QObject::connect(&_seasonTimer, &QTimer::timeout, &_seasonTimer, [this] {
+		_host->update();
+	});
 }
 
 QRect WallpaperSnow::canvas() const {
@@ -162,6 +190,7 @@ void WallpaperSnow::layout(QRect canvas) {
 	const auto unit = style::ConvertScaleExact(1.);
 	const auto snow = (_kind == 1);
 	const auto petals = (_kind == 2);
+	const auto fireflies = (_kind == 4);
 	const auto base = std::clamp(w * double(h) / (24000. * unit * unit), 8., 48.);
 	const auto count = std::max(2, int(std::round(base * _density / 100.
 		* (snow ? 1. : petals ? 0.75 : 0.6))));
@@ -181,7 +210,8 @@ void WallpaperSnow::layout(QRect canvas) {
 			? ((i % 5) ? 2. + depth * 3. : 9. + depth * 4.)
 			: (petals ? 10. : 14.) + depth * 8.);
 		const auto span = h + side * 2.;
-		const auto flow = (snow ? 17. : 24.) + depth * (snow ? 24. : 34.);
+		const auto flow = fireflies ? 4. + depth * 7.
+			: (snow ? 17. : 24.) + depth * (snow ? 24. : 34.);
 		// Integrate only the latest step. Wrapping the total travel by a new
 		// height would scatter all particles after a long playback session.
 		auto &flake = _flakes[i];
@@ -192,15 +222,21 @@ void WallpaperSnow::layout(QRect canvas) {
 		if (flake.distance >= span) {
 			flake.distance = std::fmod(flake.distance, span);
 		}
-		const auto y = std::fmod(flake.distance
-			+ unit * 3. * (1. + std::cos(sway * 1.7)), span) - side + canvas.top();
+		const auto drift = fireflies ? 12. : 3.;
+		const auto offset = std::fmod(flake.distance
+			+ unit * drift * (1. + std::cos(sway * 1.7)), span) - side;
+		const auto y = canvas.top() + (fireflies ? h - offset : offset);
 		const auto x = w * ((seed >> 16) / 65536.) + unit * (
 			(snow ? 10. : 19.) * std::sin(sway)
 			+ (snow ? 13. : 21.) * std::sin(0.31 * t + phase * 4.));
 		flake.rect = QRectF(x - side / 2., y - side / 2., side, side);
-		flake.angle = (snow ? 30. : 78.) * std::sin(sway) + i * 47.;
-		flake.tilt = snow ? 1. : 0.68 + 0.32 * std::cos(2. * sway);
-		flake.opacity = (snow ? 0.32 : 0.55) + depth * 0.32;
+		if (fireflies) {
+			flake.opacity = (0.65 + 0.35 * depth) * (0.56 + 0.39 * std::sin(2.1 * sway));
+		} else {
+			flake.angle = (snow ? 30. : 78.) * std::sin(sway) + i * 47.;
+			flake.tilt = snow ? 1. : 0.68 + 0.32 * std::cos(2. * sway);
+			flake.opacity = (snow ? 0.32 : 0.55) + depth * 0.32;
+		}
 		const auto pad = int(std::ceil(side * 0.21)) + 1;
 		_area += flake.rect.toAlignedRect().adjusted(-pad, -pad, pad, pad)
 			.intersected(_host->rect());
@@ -213,7 +249,22 @@ void WallpaperSnow::paint(
 		int kind,
 		int density,
 		int speed) {
-	if (kind <= 0 || kind > 3) {
+	// Resolve once per local day, including when animations are paused.
+	// An obscured host can wait until its next paint to rearm the timer.
+	if (kind == 5) {
+		if (!_seasonTimer.isActive()) {
+			const auto now = QDateTime::currentDateTime();
+			kind = SeasonalEffect(now.date().month());
+			const auto next = now.date().addDays(1).startOfDay();
+			const auto delay = now.msecsTo(next);
+			_seasonTimer.start(delay > 0 ? int(delay) : 60000);
+		} else {
+			kind = _kind;
+		}
+	} else if (_seasonTimer.isActive()) {
+		_seasonTimer.stop();
+	}
+	if (kind <= 0 || kind > 4) {
 		_animation.stop();
 		return;
 	}
@@ -226,6 +277,8 @@ void WallpaperSnow::paint(
 		_flakes.clear();
 		if (kind == 1) {
 			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255));
+		} else if (kind == 4) {
+			_sprites[0] = PrepareFirefly();
 		} else {
 			for (auto i = 0; i != 3; ++i) {
 				_sprites[i] = PrepareLeaf(kind == 2, i);
@@ -255,7 +308,9 @@ void WallpaperSnow::paint(
 	for (auto i = 0; i != int(_flakes.size()); ++i) {
 		const auto &flake = _flakes[i];
 		p.setOpacity(opacity * flake.opacity);
-		if (kind == 1 && i % 5) {
+		if (kind == 4) {
+			p.drawImage(flake.rect, _sprites[0]);
+		} else if (kind == 1 && i % 5) {
 			p.drawEllipse(flake.rect);
 		} else {
 			p.save();

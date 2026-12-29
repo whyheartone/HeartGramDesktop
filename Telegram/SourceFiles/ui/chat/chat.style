@@ -322,7 +322,6 @@ historyInlineResult: ImportantTooltip(defaultImportantTooltip) {
 	radius: 12px;
 	arrow: 6px;
 	arrowSkipMin: 12px;
-	shift: 4px;
 	duration: 150;
 }
 historyInfoToast: Toast(defaultToast) {
