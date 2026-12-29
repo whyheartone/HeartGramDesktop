@@ -23,7 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Ui {
 namespace {
 
-[[nodiscard]] QImage PrepareSnowflake(QBrush brush) {
+[[nodiscard]] QImage PrepareSnowflake(QBrush brush, bool contrast = false) {
 	constexpr auto kPenWidth = 1.;
 	constexpr auto kTailCount = 6;
 	constexpr auto kAngle = (-M_PI / 2.);
@@ -64,16 +64,26 @@ namespace {
 	{
 		auto p = QPainter(&result);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(pen);
 		p.setBrush(Qt::NoBrush);
 		p.translate(x, y);
 		const auto step = 360. / kTailCount;
-		for (auto i = 0; i < kTailCount; i++) {
-			p.rotate(step);
-			p.drawLine(QPointF(), endTail);
-			p.drawLine(startSubtail, endSubtail1);
-			p.drawLine(startSubtail, endSubtail2);
+		const auto draw = [&](const QPen &stroke) {
+			p.setPen(stroke);
+			for (auto i = 0; i < kTailCount; i++) {
+				p.rotate(step);
+				p.drawLine(QPointF(), endTail);
+				p.drawLine(startSubtail, endSubtail1);
+				p.drawLine(startSubtail, endSubtail2);
+			}
+		};
+		// Bake contrast into the sprite once, including for bright video frames.
+		if (contrast) {
+			auto edge = pen;
+			edge.setColor(QColor(16, 33, 54, 100));
+			edge.setWidthF(pen.widthF() * 2.4);
+			draw(edge);
 		}
+		draw(pen);
 	}
 	return result;
 }
@@ -276,7 +286,7 @@ void WallpaperSnow::paint(
 		_kind = kind;
 		_flakes.clear();
 		if (kind == 1) {
-			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255));
+			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255), true);
 		} else if (kind == 4) {
 			_sprites[0] = PrepareFirefly();
 		} else {
@@ -302,8 +312,10 @@ void WallpaperSnow::paint(
 	_painted = true;
 	p.save();
 	p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(246, 250, 255));
+	if (kind == 1) {
+		p.setPen(QPen(QColor(16, 33, 54, 112), style::ConvertScaleExact(0.8)));
+		p.setBrush(QColor(246, 250, 255));
+	}
 	const auto opacity = p.opacity();
 	for (auto i = 0; i != int(_flakes.size()); ++i) {
 		const auto &flake = _flakes[i];

@@ -77,6 +77,7 @@ void BuildAppIcon(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		}, preview->lifetime());
 	}
 
+	BuildInterfaceIcons(builder);
 #if defined Q_OS_WIN || defined Q_OS_MAC
 	builder.addDivider();
 	builder.addSkip();

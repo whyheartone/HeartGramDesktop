@@ -60,6 +60,7 @@ inline void MigrateAppearance(QJsonObject &values) {
 		|| key.startsWith(u"am_"_s)
 		|| key.startsWith(u"glow_"_s)
 		|| key.startsWith(u"ta_"_s)
+		|| key == u"interface_icon_pack"_s
 		|| key == u"media_glow"_s
 		|| key == u"typing_animation"_s;
 }

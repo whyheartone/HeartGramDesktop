@@ -20,6 +20,7 @@ void BuildAyuTranslator(Builder::SectionBuilder &builder);
 // Content of exteraGram's pages, appended to AyuGram's pages of the same name
 // (HeartGram has one General / Appearance / Chats / Other page, not two).
 void BuildExteraGeneral(Builder::SectionBuilder &builder);
+void BuildInterfaceIcons(Builder::SectionBuilder &builder);
 void BuildExteraAppearance(Builder::SectionBuilder &builder);
 void AddExteraMaterialGroup(Builder::SectionBuilder &builder);
 void AddHeartGramThemeEditor(Builder::SectionBuilder &builder);

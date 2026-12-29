@@ -6,6 +6,12 @@
 #include "ayu/features/project_badges/badge_secrets.example.h"
 #endif
 #include "ayu/ui/boxes/donate_info_box.h"
+#include "ayu/ui/toasts.h"
+#include "ui/painter.h"
+#include "ui/text/text_custom_emoji.h"
+#include "styles/style_premium.h"
+#include <QtGui/QTextCursor>
+#include <QtGui/QPainterPath>
 #include "ayu/features/project_badges/badge_content.h"
 #include "boxes/sticker_pack_picker.h"
 #include "data/stickers/data_custom_emoji.h"
@@ -44,6 +50,7 @@
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/wrap/padding_wrap.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 #include "styles/style_layers.h"
@@ -63,6 +70,10 @@
 #include <openssl/evp.h>
 
 #include <map>
+
+object_ptr<Ui::RpWidget> HeartGramBadgeToastIcon(
+	not_null<PeerData*> peer,
+	Info::Profile::Badge::Content content);
 
 namespace ProjectBadges {
 namespace {
@@ -683,7 +694,11 @@ Fn<void()> ClickHandler(not_null<PeerData*> peer) {
 	};
 }
 
-void ShowDonateInfo(not_null<Window::SessionController*> controller) {
+namespace {
+
+void ShowSupport(
+		not_null<Window::SessionController*> controller,
+		Fn<void(not_null<Ui::GenericBox*>)> addBadge) {
 	const auto support = Support();
 	auto rubles = support.amount;
 	auto ton = QString();
@@ -705,10 +720,9 @@ void ShowDonateInfo(not_null<Window::SessionController*> controller) {
 		controller,
 		rubles,
 		ton,
-		support.contact));
+		support.contact,
+		std::move(addBadge)));
 }
-
-namespace {
 
 [[nodiscard]] bool IsNameChar(QChar c) {
 	return (c.isLetterOrNumber() && c.unicode() < 128) || (c == QChar('_'));
@@ -790,10 +804,8 @@ void AppendBadgeMarkup(TextWithEntities &result, const QString &text, bool allow
 		QString text,
 		const QString &name,
 		const QString &project,
-		int number,
-		DocumentId emoji) {
-	auto result = Ui::Text::SingleCustomEmoji(Data::SerializeCustomEmojiId(emoji));
-	result.append(u"  "_q);
+		int number) {
+	auto result = TextWithEntities();
 	const auto serial = number ? QString::number(number) : QString();
 	text = Content::Decode(text);
 	text.replace(u"{name}"_q, u"**"_q + name + u"**"_q);
@@ -808,6 +820,80 @@ Ui::SettingsButton *BadgeAction(not_null<Ui::GenericBox*> box, QString text) {
 	return box->addRow(object_ptr<Ui::SettingsButton>(
 		box, rpl::single(std::move(text)), st::settingsButtonNoIcon), QMargins());
 }
+
+class BadgePreview final : public Ui::AbstractButton {
+public:
+	explicit BadgePreview(QWidget *parent)
+	: Ui::AbstractButton(parent)
+	, _caption(this, st::starrefCenteredText) {
+		setPointerCursor(true);
+		setAccessibleName(Extera::Text(u"Выбрать эмодзи"_q, u"Choose emoji"_q));
+		_caption.setAttribute(Qt::WA_TransparentForMouseEvents);
+	}
+
+	void setPreview(Main::Session &session, DocumentId id, const TextWithEntities &text) {
+		if (_id != id) {
+			_id = id;
+			_emoji = session.data().customEmojiManager().create(
+				id, [=] { update(); }, Data::CustomEmojiSizeTag::Isolated, style::ConvertScale(72));
+		}
+		_caption.setMarkedText(text, Core::TextContext({ .session = &session }));
+		resizeToWidth(width());
+		update();
+	}
+
+private:
+	int resizeGetHeight(int w) override {
+		const auto gap = style::ConvertScale(14);
+		const auto top = style::ConvertScale(98);
+		_caption.resizeToWidth(std::max(1, w - 2 * gap));
+		_caption.move((w - _caption.width()) / 2, top);
+		return top + _caption.height() + gap;
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		auto p = QPainter(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgOver->c);
+		const auto radius = style::ConvertScale(20);
+		p.drawRoundedRect(rect(), radius, radius);
+		const auto center = QPoint(width() / 2, style::ConvertScale(49));
+		const auto accent = st::activeButtonBg->c;
+		p.setBrush(accent);
+		for (const auto offset : { QPoint(-66, -17), QPoint(59, -24), QPoint(74, 9), QPoint(-52, 18) }) {
+			const auto at = center + QPoint(style::ConvertScale(offset.x()), style::ConvertScale(offset.y()));
+			const auto r = style::ConvertScale(offset.y() < 0 ? 5 : 3);
+			auto star = QPainterPath();
+			star.moveTo(at.x(), at.y() - r);
+			star.quadTo(at, at + QPoint(r, 0));
+			star.quadTo(at, at + QPoint(0, r));
+			star.quadTo(at, at - QPoint(r, 0));
+			star.quadTo(at, at - QPoint(0, r));
+			p.drawPath(star);
+		}
+		if (_emoji) {
+			const auto half = style::ConvertScale(72) / 2;
+			p.save();
+			_emoji->paint(p, {
+				.textColor = st::windowFg->c,
+				.now = crl::now(),
+				.position = center - QPoint(half, half),
+			});
+			p.restore();
+		}
+		const auto pencil = center + QPoint(style::ConvertScale(29), style::ConvertScale(25));
+		const auto r = style::ConvertScale(14);
+		p.setBrush(isOver() ? st::activeButtonBgOver->c : accent);
+		p.drawEllipse(pencil, r, r);
+		st::menuIconEdit.paintInCenter(p, QRect(pencil - QPoint(r, r), QSize(2 * r, 2 * r)),
+			st::activeButtonFg->c);
+	}
+
+	Ui::FlatLabel _caption;
+	DocumentId _id = 0;
+	std::unique_ptr<Ui::Text::CustomEmoji> _emoji;
+};
 
 // One instance per open editor. Its network replies and temporary session
 // belong to this dialog only, never to the public badge list or settings.
@@ -826,7 +912,11 @@ public:
 	, _project(std::move(project))
 	, _fallback(std::move(fallback))
 	, _number(number) {
-		_box->setTitle(rpl::single(Extera::Text(u"Мой значок"_q, u"My badge"_q)));
+		auto title = Extera::Text(u"Мой значок"_q, u"My badge"_q);
+		if (number > 0) {
+			title += u"   #"_q + QString::number(number);
+		}
+		_box->setTitle(rpl::single(std::move(title)));
 		_box->setWidth(st::boxWideWidth);
 		_box->setCloseByOutsideClick(false);
 		_box->addButton(tr::lng_cancel(), [=] {
@@ -994,10 +1084,15 @@ private:
 		}
 		_limit = std::clamp(self.value(u"limits"_q).toObject()
 			.value(u"captionMax"_q).toInt(200), 1, 4096);
-		_status->setText(Extera::Text(u"Предпросмотр"_q, u"Preview"_q));
-		_preview = _box->addRow(object_ptr<Ui::FlatLabel>(_box));
-		_choose = BadgeAction(_box, Extera::Text(u"Выбрать эмодзи"_q, u"Choose emoji"_q));
-		_choose->setClickedCallback([=] {
+		_status->setText(QString());
+		_status->hide();
+		_box->addTopButton(st::boxTitleClose, [=] {
+			if (!_saving) {
+				_box->closeBox();
+			}
+		});
+		_preview = _box->addRow(object_ptr<BadgePreview>(_box));
+		_preview->setClickedCallback([=] {
 			if (!active() || _saving) {
 				return;
 			}
@@ -1009,19 +1104,44 @@ private:
 					}
 				}));
 		});
+		_box->addSkip(style::ConvertScale(12));
+		const auto heading = _box->addRow(object_ptr<Ui::FixedHeightWidget>(
+			_box, style::ConvertScale(28)));
+		const auto label = Ui::CreateChild<Ui::FlatLabel>(heading,
+			Extera::Text(u"Подпись"_q, u"Caption"_q));
+		_counter = Ui::CreateChild<Ui::FlatLabel>(heading, st::defaultSubTextLabel);
+		rpl::combine(heading->widthValue(), _counter->widthValue()
+		) | rpl::on_next([=](int w, int) {
+			label->moveToLeft(0, 0, w);
+			_counter->moveToRight(0, 0, w);
+		}, heading->lifetime());
 		_field = _box->addRow(object_ptr<Ui::InputField>(
-			_box, st::defaultInputField, Ui::InputField::Mode::MultiLine,
-			rpl::single(Extera::Text(u"Подпись"_q, u"Caption"_q)), _original));
+			_box, st::badgeCaptionField, Ui::InputField::Mode::MultiLine,
+			rpl::single(Extera::Text(u"Оставьте пустым для стандартной подписи"_q,
+				u"Leave blank for the default caption"_q)), _original));
 		_field->setSubmitSettings(Ui::InputField::SubmitSettings::None);
-		_field->setMinHeight(style::ConvertScale(86));
-		_field->setMaxHeight(style::ConvertScale(180));
-		_counter = _box->addRow(object_ptr<Ui::FlatLabel>(_box, st::defaultSubTextLabel));
-		_save = _box->addButton(tr::lng_settings_save(), [=] { save(); });
-		_box->addButton(tr::lng_cancel(), [=] {
-			if (!_saving) {
-				_box->closeBox();
-			}
+		_field->setMinHeight(style::ConvertScale(76));
+		_field->setMaxHeight(style::ConvertScale(160));
+		const auto tools = _box->addRow(object_ptr<Ui::FixedHeightWidget>(
+			_box, style::ConvertScale(42)));
+		auto left = 0;
+		const auto tool = [&](QString title, Fn<void()> callback) {
+			const auto button = Ui::CreateChild<Ui::RoundButton>(
+				tools, rpl::single(std::move(title)), st::defaultBoxButton);
+			button->moveToLeft(left, (tools->height() - button->height()) / 2);
+			left += button->width();
+			button->setClickedCallback(std::move(callback));
+		};
+		tool(Extera::Text(u"Жирный"_q, u"Bold"_q), [=] {
+			insert(_field->textCursor(), u"**"_q, u"**"_q);
 		});
+		tool(Extera::Text(u"Ссылка"_q, u"Link"_q), [=] { link(); });
+		tool(u"@"_q, [=] { insert(_field->textCursor(), u"@"_q, QString()); });
+		_tools = tools;
+		_box->addRow(object_ptr<Ui::FlatLabel>(_box,
+			Extera::Text(u"Подпись видна всем, кто откроет значок."_q,
+				u"Anyone who opens your badge can see the caption."_q), st::defaultSubTextLabel));
+		_save = _box->addButton(tr::lng_settings_save(), [=] { save(); }, st::defaultActiveButton);
 		_reset = _box->addLeftButton(rpl::single(Extera::Text(u"Сбросить"_q, u"Reset"_q)), [=] {
 			if (!_saving) {
 				if (_undoReset) {
@@ -1044,6 +1164,54 @@ private:
 		_field->setFocus();
 	}
 
+	void insert(QTextCursor cursor, QString prefix, QString suffix, QString placeholder = {}) {
+		if (!active() || _saving || !_field) {
+			return;
+		}
+		const auto start = cursor.selectionStart();
+		auto end = cursor.selectionEnd();
+		cursor.beginEditBlock();
+		if (start == end && !placeholder.isEmpty()) {
+			cursor.insertText(placeholder);
+			end = cursor.position();
+		}
+		cursor.setPosition(end);
+		cursor.insertText(suffix);
+		cursor.setPosition(start);
+		cursor.insertText(prefix);
+		cursor.endEditBlock();
+		cursor.setPosition(end + int(prefix.size()), QTextCursor::KeepAnchor);
+		_field->setTextCursor(cursor);
+		_field->setFocus();
+	}
+
+	void link() {
+		if (!active() || _saving) {
+			return;
+		}
+		const auto cursor = _field->textCursor();
+		_controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			box->setTitle(rpl::single(Extera::Text(u"Ссылка"_q, u"Link"_q)));
+			const auto url = box->addRow(object_ptr<Ui::InputField>(
+				box, st::defaultInputField, Ui::InputField::Mode::SingleLine,
+				rpl::single(u"https://…"_q)));
+			box->setFocusCallback([=] { url->setFocus(); });
+			const auto apply = crl::guard(this, [=] {
+				const auto value = Content::Link(url->getLastText());
+				if (value.isEmpty() || value.contains(')')) {
+					url->showError();
+					return;
+				}
+				insert(cursor, u"["_q, u"]("_q + value + u")"_q,
+					Extera::Text(u"ссылка"_q, u"link"_q));
+				box->closeBox();
+			});
+			box->addButton(tr::lng_settings_save(), apply);
+			box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+			url->submits() | rpl::on_next([=] { apply(); }, url->lifetime());
+		}));
+	}
+
 	void updatePreview() {
 		if (!active()) {
 			return;
@@ -1052,12 +1220,9 @@ private:
 		const auto caption = raw.trimmed();
 		const auto ref = _emoji.isEmpty() ? _defaultEmoji : _emoji;
 		auto &session = _controller->session();
-		_preview->setMarkedText(BadgeCaption(caption.isEmpty() ? _fallback : caption,
-			session.user()->name(), _project, _number, EmojiIdFor(ref)),
-			Core::TextContext({ .session = &session }));
-		_counter->setText(QString::number(raw.size()) + u" / "_q + QString::number(_limit)
-			+ Extera::Text(u"   ·   **жирный**   [текст](ссылка)   @имя"_q,
-				u"   ·   **bold**   [text](link)   @name"_q));
+		_preview->setPreview(session, EmojiIdFor(ref), BadgeCaption(
+			caption.isEmpty() ? _fallback : caption, session.user()->name(), _project, _number));
+		_counter->setText(QString::number(raw.size()) + u" / "_q + QString::number(_limit));
 		_save->setDisabled(_saving || raw.size() > _limit
 			|| (caption == _original.trimmed() && _emoji == _originalEmoji));
 		if (!raw.isEmpty() || !_emoji.isEmpty()) {
@@ -1070,7 +1235,8 @@ private:
 				: Extera::Text(u"Сбросить"_q, u"Reset"_q)));
 		}
 		_reset->setDisabled(_saving || (!_undoReset && raw.isEmpty() && _emoji.isEmpty()));
-		_choose->setDisabled(_saving);
+		_preview->setDisabled(_saving);
+		_tools->setEnabled(!_saving);
 	}
 
 	void save() {
@@ -1121,9 +1287,9 @@ private:
 	QNetworkAccessManager _network;
 	QByteArray _token;
 	Ui::FlatLabel *_status = nullptr;
-	Ui::FlatLabel *_preview = nullptr;
+	BadgePreview *_preview = nullptr;
 	Ui::FlatLabel *_counter = nullptr;
-	Ui::SettingsButton *_choose = nullptr;
+	Ui::FixedHeightWidget *_tools = nullptr;
 	Ui::InputField *_field = nullptr;
 	QPointer<Ui::RoundButton> _retry, _save, _reset;
 	QString _original, _originalEmoji, _emoji, _defaultEmoji;
@@ -1135,6 +1301,10 @@ private:
 };
 
 } // namespace
+
+void ShowDonateInfo(not_null<Window::SessionController*> controller) {
+	ShowSupport(controller, nullptr);
+}
 
 void ShowAbout(
 		not_null<Window::SessionController*> controller,
@@ -1184,41 +1354,76 @@ void ShowAbout(
 			buttons.push_back({ Extera::Text(u"Открыть бота"_q, u"Open bot"_q), link });
 		}
 	}
-	const auto showSupport = allowDefault && buttons.empty() && !hasCustom
-		&& (i->second.kind == Kind::Supporter || i->second.owner);
 	const auto editable = peer->isSelf() && (&peer->session() == &controller->session())
 		&& (i->second.owner || i->second.kind == Kind::Developer
 			|| i->second.kind == Kind::Supporter);
-	const auto caption = BadgeCaption(hasCustom ? custom->second : fallback,
-		peer->name(), levelProject, number,
-		EmojiIdFor(RefFor(key, i->second)));
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(Extera::Text(u"Значок HeartGram"_q, u"HeartGram badge"_q)));
-		box->setWidth(st::boxWideWidth);
-		const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box));
-		label->setMarkedText(caption, Core::TextContext({ .session = &controller->session() }));
-		label->setSelectable(true);
-		for (const auto &button : buttons) {
-			BadgeAction(box, button.text)->setClickedCallback([url = button.url] {
-				UrlClickHandler::Open(url);
-			});
+	const auto edit = [weak = base::make_weak(controller.get()), levelProject, fallback, number] {
+		if (const auto window = weak.get()) {
+			window->show(Box([=](not_null<Ui::GenericBox*> editor) {
+				new BadgeEditor(editor, window, levelProject, fallback, number);
+			}));
 		}
-		if (showSupport) {
-			BadgeAction(box, tr::lng_collectible_learn_more(tr::now))->setClickedCallback([=] {
-				ShowDonateInfo(controller);
-			});
+	};
+	auto caption = BadgeCaption(hasCustom ? custom->second : fallback,
+		peer->name(), levelProject, number);
+	const auto emoji = EmojiIdFor(RefFor(key, i->second));
+	const auto editText = Extera::Text(u"Изменить"_q, u"Edit"_q);
+	if (i->second.kind == Kind::Supporter && !i->second.owner) {
+		ShowSupport(controller, [=](not_null<Ui::GenericBox*> box) {
+			auto text = Ui::Text::SingleCustomEmoji(Data::SerializeCustomEmojiId(emoji));
+			text.append(u"  "_q).append(caption);
+			const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box, st::starrefCenteredText));
+			label->setMarkedText(text, Core::TextContext({ .session = &controller->session() }));
+			if (editable) {
+				BadgeAction(box, Extera::Text(u"Изменить значок"_q, u"Edit badge"_q))
+					->setClickedCallback(edit);
+			}
+			for (const auto &button : buttons) {
+				BadgeAction(box, button.text)->setClickedCallback([url = button.url] {
+					UrlClickHandler::Open(url);
+				});
+			}
+		});
+		return;
+	}
+
+	// Reserve the right edge for one short action. Other links stay in
+	// the caption, including labels too long for the narrow toast.
+	auto action = QString();
+	auto callback = Fn<void()>();
+	if (editable) {
+		action = editText;
+		callback = edit;
+	}
+	for (const auto &button : buttons) {
+		if (action.isEmpty() && st::historyPremiumViewSet.style.font->width(button.text)
+				<= st::exteraBadgeToast.maxWidth / 3) {
+			action = button.text;
+			callback = [url = button.url] { UrlClickHandler::Open(url); };
+		} else {
+			caption.append(u"\n"_q).append(Ui::Text::Link(button.text, button.url));
 		}
-		if (editable) {
-			box->addLeftButton(rpl::single(Extera::Text(
-				u"Изменить значок"_q, u"Edit badge"_q)), [=] {
-				box->closeBox();
-				controller->show(Box([=](not_null<Ui::GenericBox*> editor) {
-					new BadgeEditor(editor, controller, levelProject, fallback, number);
-				}));
-			});
-		}
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	}));
+	}
+	const auto interactive = !action.isEmpty() || std::any_of(
+		caption.entities.begin(), caption.entities.end(), [](const EntityInText &entity) {
+			return entity.type() == EntityType::CustomUrl;
+		});
+	auto config = Ui::Toast::Config{
+		.text = std::move(caption),
+		.textContext = Core::TextContext({ .session = &controller->session() }),
+		.iconContent = HeartGramBadgeToastIcon(peer, Info::Profile::Badge::Content{
+			.badge = Info::Profile::BadgeType::ExteraCustom,
+			.emojiStatusId = EmojiStatusId{ .documentId = emoji },
+		}),
+		.st = &st::exteraBadgeToast,
+		.adaptive = true,
+		.duration = (interactive ? 9 : 4) * crl::time(1000),
+	};
+	if (callback) {
+		Ayu::Ui::ShowToastWithAction(std::move(config), action, std::move(callback));
+	} else {
+		controller->showToast(std::move(config));
+	}
 }
 
 } // namespace ProjectBadges

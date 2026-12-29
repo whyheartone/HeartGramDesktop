@@ -37,6 +37,28 @@ add_subdirectory(lib_webrtc)
 add_subdirectory(lib_webview)
 add_subdirectory(codegen)
 
+# Keep named icon masks in the generated styles and resolve built-in packs
+# inside the existing lib_ui cache. Leave both pinned submodules unchanged.
+set(hg_icon_generator "${CMAKE_CURRENT_SOURCE_DIR}/codegen/codegen/style/generator.cpp")
+set(hg_icon_renderer "${CMAKE_CURRENT_SOURCE_DIR}/lib_ui/ui/style/style_core_icon.cpp")
+set(hg_icon_script "${CMAKE_CURRENT_SOURCE_DIR}/../heartgram-tools/icon_packs.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${hg_icon_generator}" "${hg_icon_renderer}" "${hg_icon_script}")
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${hg_icon_script}"
+        "${hg_icon_generator}" "${hg_icon_renderer}" "${CMAKE_CURRENT_BINARY_DIR}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+get_target_property(hg_style_sources codegen_style SOURCES)
+list(FILTER hg_style_sources EXCLUDE REGEX "(^|/)generator[.]cpp$")
+set_property(TARGET codegen_style PROPERTY SOURCES "${hg_style_sources}")
+target_sources(codegen_style PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/heartgram_style_generator.cpp")
+get_target_property(hg_ui_sources lib_ui SOURCES)
+list(FILTER hg_ui_sources EXCLUDE REGEX "(^|/)style_core_icon[.]cpp$")
+set_property(TARGET lib_ui PROPERTY SOURCES "${hg_ui_sources}")
+target_sources(lib_ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/heartgram_style_icon.cpp")
+target_include_directories(lib_ui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/SourceFiles/extera/icons")
+
 # AyuGram filters
 add_subdirectory(lib_icu)
 # AyuGram filters

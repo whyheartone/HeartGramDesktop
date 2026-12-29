@@ -22,6 +22,7 @@ void FillProjectDonateInfoBox(
 	not_null<Window::SessionController*> controller,
 	const QString &rubles,
 	const QString &ton,
-	const QString &contact);
+	const QString &contact,
+	Fn<void(not_null<Ui::GenericBox*>)> addBadge);
 
 } // namespace Ui

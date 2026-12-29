@@ -16,7 +16,7 @@ class GenericBox;
 class IconPicker : public Ui::RpWidget
 {
 public:
-	IconPicker(QWidget *parent, bool extera = false);
+	IconPicker(QWidget *parent, const QVector<QString> &icons);
 	~IconPicker() = default;
 
 	static constexpr int kColumns = 4;
@@ -29,7 +29,7 @@ private:
 	void drawIcon(QPainter &p, const QImage &icon, int x, int y, float strokeOpacity);
 	[[nodiscard]] int cellWidth() const;
 
-	const QVector<QString> *_icons = nullptr;
+	const QVector<QString> _icons;
 	int _rows = 0;
 	Ui::Animations::Simple _animation;
 	QString _wasSelected;

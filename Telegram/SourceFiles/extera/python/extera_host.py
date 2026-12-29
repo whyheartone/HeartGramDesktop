@@ -1,6 +1,7 @@
 import ast
 import json
 import os
+import re
 import sys
 import threading
 import traceback
@@ -23,7 +24,7 @@ _safe_mode = False
 META_KEYS = (
     "__id__", "__name__", "__description__", "__author__", "__version__",
     "__icon__", "__min_version__", "__app_version__", "__sdk_version__",
-    "__requirements__",
+    "__requirements__", "__desktop__", "__desktop_os__", "__ported_from__",
 )
 
 
@@ -39,20 +40,29 @@ def log(message):
 # Metadata
 
 def read_metadata(path):
-    with open(path, encoding="utf-8") as f:
+    with open(path, "rb") as f:
         source = f.read()
-    tree = ast.parse(source, filename=path)
+    tree = ast.parse(source.decode("utf-8-sig"), filename=path)
     meta = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in META_KEYS:
-                try:
-                    meta[target.id.strip("_")] = ast.literal_eval(node.value)
-                except Exception:
-                    pass
-    if not meta.get("id"):
-        raise ValueError("Plugin has no __id__")
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target = node.target
+        else:
+            continue
+        if isinstance(target, ast.Name) and target.id in META_KEYS:
+            try:
+                meta[target.id.strip("_")] = ast.literal_eval(node.value)
+            except (TypeError, ValueError, SyntaxError):
+                continue
+    # The id becomes both a module name and a filename on every supported OS.
+    # Allow existing dotted ids but never paths, drive names or Windows devices.
+    key = meta.get("id")
+    if (not isinstance(key, str) or not re.fullmatch(r"[\w-][\w.-]{0,127}", key)
+            or key.endswith(".") or re.fullmatch(
+                r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", key.partition(".")[0], re.I)):
+        raise ValueError("Invalid plugin __id__")
     return meta, source
 
 
@@ -230,7 +240,7 @@ def _instantiate(record):
     sys.modules[module.__name__] = module
     if record.id not in sys.modules:
         sys.modules[record.id] = module
-    with open(record.path, encoding="utf-8") as f:
+    with open(record.path, encoding="utf-8-sig") as f:
         source = f.read()
     exec(compile(source, record.path, "exec"), module.__dict__)
     plugin_class = None
@@ -440,20 +450,29 @@ def _menu_click(args):
 
 
 def _install(args):
-    import shutil
+    import tempfile
     path = args["path"]
-    meta, _ = read_metadata(path)
+    meta, source = read_metadata(path)
     os.makedirs(PLUGINS_DIR, exist_ok=True)
-    target = os.path.join(PLUGINS_DIR, meta["id"] + ".plugin")
     old = _records.get(meta["id"])
+    target = old.path if old else os.path.join(PLUGINS_DIR, meta["id"] + ".plugin")
+    if os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(target)):
+        # Publish exactly the parsed source. A failed write leaves the installed
+        # version and its registered callbacks intact.
+        temp = tempfile.NamedTemporaryFile(dir=PLUGINS_DIR, delete=False)
+        try:
+            with temp:
+                temp.write(source)
+            os.replace(temp.name, target)
+        finally:
+            if os.path.exists(temp.name):
+                os.unlink(temp.name)
     if old:
         _deactivate(old)
-    if os.path.abspath(path) != os.path.abspath(target):
-        shutil.copyfile(path, target)
-    record = Record(target, meta)
+    record = Record(target, meta, enabled=old.enabled if old else True)
     _records[record.id] = record
-    _set_enabled_state(record.id, True)
-    if not _safe_mode:
+    _set_enabled_state(record.id, record.enabled)
+    if record.enabled and not _safe_mode:
         _activate(record)
     return record.info()
 

@@ -3348,50 +3348,6 @@ void BuildSources(SectionBuilder &builder) {
 			return SectionBuilder::WidgetToAdd{ .widget = std::move(info) };
 		});
 	});
-	builder.addDivider();
-	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_links());
-	builder.card([&] {
-		if (!HeartGram::IsLite()) {
-			AddLink(
-				builder,
-				u"credit_ayugram"_q,
-				rpl::single(Extera::Text(
-					u"Основа: AyuGram Desktop"_q,
-					u"Based on AyuGram Desktop"_q)),
-				u"Radolyn Labs"_q,
-				u"https://t.me/ayugram"_q,
-				{ &st::exteraIconChannel });
-		}
-		AddLink(
-			builder,
-			u"channel"_q,
-			tr::lng_extera_channel(),
-			u"@exteraGram"_q,
-			u"https://t.me/exteraGram"_q,
-			{ &st::exteraIconChannel });
-		AddLink(
-			builder,
-			u"forum"_q,
-			tr::lng_extera_forum(),
-			u"@exteraForum"_q,
-			u"https://t.me/exteraForum"_q,
-			{ &st::exteraIconForum });
-		AddLink(
-			builder,
-			u"crowdin"_q,
-			tr::lng_extera_crowdin(),
-			u"Crowdin"_q,
-			u"https://crowdin.com/project/exteralocales"_q,
-			{ &st::exteraIconTranslate });
-		AddLink(
-			builder,
-			u"website"_q,
-			tr::lng_extera_website(),
-			u"exteraGram.app"_q,
-			u"https://exteragram.app"_q,
-			{ &st::exteraIconWebsite });
-	});
 }
 
 template <int Index>
@@ -3689,6 +3645,13 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 				Extera::Text(u"Аватар в шапке чата"_q, u"Avatar in the chat header"_q),
 			},
 		});
+}
+
+void BuildInterfaceIcons(Builder::SectionBuilder &builder) {
+	AddTextChoice(builder, u"interface_icon_pack"_q,
+		Extera::Text(u"Иконки интерфейса"_q, u"Interface icons"_q),
+		{ u"Telegram"_q, u"Solar"_q, u"Remix"_q, u"Lucide"_q, u"Tabler"_q,
+			u"Phosphor"_q, u"Phosphor Fill"_q, u"Phosphor Duotone"_q });
 }
 
 void BuildExteraAppearance(Builder::SectionBuilder &builder) {

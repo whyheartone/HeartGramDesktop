@@ -4,14 +4,33 @@
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_ui_settings.h"
 
+#include <array>
 #include <QtCore/QHash>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QFile>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
 
+namespace style::internal {
+void SetHeartGramIconPack(const QJsonObject &pack);
+} // namespace style::internal
+
 namespace Extera {
 namespace {
+
+void ApplyInterfaceIcons(int index) {
+	const auto names = std::array{
+		"", "solar", "remix", "lucide", "tabler", "phosphor", "phosphor_fill", "phosphor_duotone"
+	};
+	auto pack = QJsonObject();
+	if (index > 0 && index < int(names.size())) {
+		auto file = QFile(u":/gui/heartgram/icons/"_q + QString::fromLatin1(names[index]) + u".json"_q);
+		if (file.open(QIODevice::ReadOnly)) {
+			pack = QJsonDocument::fromJson(file.readAll()).object();
+		}
+	}
+	style::internal::SetHeartGramIconPack(pack);
+}
 
 constexpr auto kSaveDelay = crl::time(1000);
 
@@ -153,6 +172,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"pause_on_minimize_voice"_q, false },
 		{ u"pause_on_minimize_round"_q, false },
 
+		{ u"interface_icon_pack"_q, 0 },
 		{ u"md3_switches"_q, true },
 		{ u"md3_sliders"_q, true },
 		{ u"md3_chat_list"_q, false },
@@ -284,6 +304,7 @@ void Config::setWorkingDir(const QString &path) {
 	load();
 	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
 	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
+	ApplyInterfaceIcons(intValue(u"interface_icon_pack"_q));
 	refreshAppearance();
 	refreshChatHighlight();
 	_inlineHighlights = boolValue(u"inline_highlights"_q);
@@ -312,7 +333,8 @@ void Config::refreshAppearance() {
 	_incoming = read(false);
 	_outgoing = read(true);
 	_bubbleOtherThemes = boolValue(u"bubble_other_themes"_q);
-	_wallpaperCustom = !stringValue(u"wallpaper_video"_q).isEmpty()
+	_wallpaperVideo = !stringValue(u"wallpaper_video"_q).isEmpty();
+	_wallpaperCustom = _wallpaperVideo
 		|| (intValue(u"wallpaper_filter"_q) > 0 && intValue(u"wallpaper_intensity"_q) > 0);
 	_wallpaperEffect = std::clamp(intValue(u"wallpaper_effect"_q), 0, 5);
 	_wallpaperDensity = std::clamp(intValue(u"wallpaper_density"_q), 25, 200);
@@ -383,7 +405,10 @@ void Config::set(const QString &key, QJsonValue value) {
 	}
 	_dirty = true;
 	_saveTimer.callOnce(kSaveDelay);
-	if (key == u"ta_duration"_q) {
+	if (key == u"interface_icon_pack"_q) {
+		ApplyInterfaceIcons(intValue(key));
+		QueueAppearanceUpdate();
+	} else if (key == u"ta_duration"_q) {
 		qApp->setProperty("hgTypingDuration", intValue(key));
 	} else if (key == u"ta_character"_q) {
 		qApp->setProperty("hgTypingStyle", intValue(key));

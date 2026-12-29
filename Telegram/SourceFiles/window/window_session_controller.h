@@ -21,6 +21,10 @@ class PhotoData;
 class MainWidget;
 class MainWindow;
 
+namespace Extera {
+class ChatWallpaper;
+} // namespace Extera
+
 namespace Adaptive {
 enum class WindowLayout;
 } // namespace Adaptive
@@ -699,6 +703,7 @@ public:
 	void toggleFiltersMenu(bool enabled);
 	[[nodiscard]] rpl::producer<> filtersMenuChanged() const;
 
+	[[nodiscard]] Extera::ChatWallpaper *liveWallpaper(not_null<QWidget*> host);
 	[[nodiscard]] auto defaultChatTheme() const
 	-> const std::shared_ptr<Ui::ChatTheme> & {
 		return _defaultChatTheme;
@@ -931,6 +936,7 @@ private:
 
 	rpl::event_stream<> _filtersMenuChanged;
 
+	Extera::ChatWallpaper *_liveWallpaper = nullptr;
 	const std::shared_ptr<Ui::ChatTheme> _defaultChatTheme;
 	std::vector<QColor> _defaultChatThemeBubblesColors;
 	base::flat_map<CachedThemeKey, CachedTheme> _customChatThemes;

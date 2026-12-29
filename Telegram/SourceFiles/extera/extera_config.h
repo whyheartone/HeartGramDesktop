@@ -34,6 +34,7 @@ public:
 		return outgoing ? _outgoing : _incoming;
 	}
 	[[nodiscard]] bool bubbleOtherThemes() const { return _bubbleOtherThemes; }
+	[[nodiscard]] bool wallpaperVideo() const { return _wallpaperVideo; }
 	[[nodiscard]] bool wallpaperCustom() const { return _wallpaperCustom; }
 	[[nodiscard]] int wallpaperEffect() const { return _wallpaperEffect; }
 	[[nodiscard]] int wallpaperDensity() const { return _wallpaperDensity; }
@@ -87,6 +88,7 @@ private:
 	BubbleAppearance _outgoing;
 	ChatHighlightAppearance _chatHighlight;
 	bool _bubbleOtherThemes = false;
+	bool _wallpaperVideo = false;
 	bool _wallpaperCustom = false;
 	int _wallpaperEffect = 0;
 	int _wallpaperDensity = 100;

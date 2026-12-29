@@ -13,6 +13,18 @@ using "ui/widgets/widgets.style";
 using "info/info.style";
 using "settings/settings.style";
 
+badgeCaptionField: InputField(defaultInputField) {
+	textBg: windowBgOver;
+	textBgActive: windowBgOver;
+	textMargins: margins(14px, 12px, 14px, 12px);
+	placeholderMargins: margins(0px, 0px, 0px, 0px);
+	placeholderShift: 0px;
+	placeholderScale: 1.0;
+	borderRadius: 16px;
+	border: 0px;
+	borderActive: 1px;
+}
+
 iconPickerSelectedPadding: 2px;
 iconPickerSelectedRounding: 12px;
 iconPickerImagePadding: 4px;

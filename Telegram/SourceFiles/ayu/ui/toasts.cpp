@@ -34,6 +34,8 @@ void ShowToastWithAction(
 		widget.get());
 	clickableBackground->setPointerCursor(false);
 	clickableBackground->setAcceptBoth();
+	// Leave links in the toast label clickable.
+	clickableBackground->lower();
 	clickableBackground->show();
 	clickableBackground->addClickHandler([=](Qt::MouseButton button) {
 		if (button == Qt::RightButton) {

@@ -97,6 +97,44 @@ class HostTest(unittest.TestCase):
         host._settings_cache.clear()
         sys.path.remove(str(self.plugins))
 
+    def test_update_keeps_disabled_state_and_accepts_mobile_metadata(self):
+        call("set_enabled", id="hg_test", enabled=False)
+        call("set_safe_mode", enabled=False)
+        path = self.root / "mobile.plugin"
+        updated = PLUGIN.replace("__id__ =", "__id__: str =") + (
+            '\n__version__ = "2"\n__desktop_os__ = "windows"\n')
+        path.write_text(updated, encoding="utf-8-sig")
+        self.assertEqual(call("metadata", path=str(path))["desktop_os"], "windows")
+        row = call("install", path=str(path))
+        self.assertFalse(row["enabled"] or row["loaded"])
+        self.assertEqual(row["version"], "2")
+        self.assertEqual(Path(row["path"]).read_bytes(), path.read_bytes())
+        self.assertFalse(host._load_state()["hg_test"])
+        self.assertTrue(call("set_enabled", id="hg_test", enabled=True)["loaded"])
+
+    def test_invalid_filename_is_rejected_before_install(self):
+        path = self.root / "broken.plugin"
+        for key in ("../outside", "a/b", r"a\\b", "C:test", "nul", "com1.test", "", 7):
+            with self.subTest(key=key):
+                path.write_text(f"__id__ = {key!r}", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    host._install({"path": str(path)})
+        self.assertEqual([p.name for p in self.plugins.iterdir()], ["hg_test.plugin"])
+
+    def test_failed_upgrade_leaves_active_plugin_running(self):
+        from unittest.mock import patch
+        call("set_safe_mode", enabled=False)
+        path = self.root / "update.plugin"
+        path.write_text(PLUGIN + '\n__version__ = "2"', encoding="utf-8")
+        installed = self.plugins / "hg_test.plugin"
+        before = installed.read_bytes()
+        with patch("os.replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                host._install({"path": str(path)})
+        self.assertTrue(call("list")[0]["loaded"])
+        self.assertEqual(installed.read_bytes(), before)
+        self.assertEqual(list(self.plugins.iterdir()), [installed])
+
     def test_safe_mode_resume_and_unload(self):
         self.assertFalse(call("list")[0]["loaded"])
         self.assertIsNone(host.module_for("hg_test"))

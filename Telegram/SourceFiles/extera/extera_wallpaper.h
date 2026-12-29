@@ -4,16 +4,18 @@
 #include "extera/extera_wallpaper_filter.h"
 #include "media/clip/media_clip_reader.h"
 
+#include <QtCore/QPointer>
 #include <QtGui/QBrush>
 #include <QtGui/QPixmap>
 
 namespace Extera {
 
-// One instance per visible chat or preview. Holds no references to a session.
+// The window owns the shared video. Previews and static filters are independent.
 class ChatWallpaper final : public base::has_weak_ptr {
 public:
 	explicit ChatWallpaper(not_null<QWidget*> host, bool preview = false);
 
+	void setHost(not_null<QWidget*> host);
 	void configure(bool allowVideo);
 	bool paintVideo(QPainter &p, QSize fill, bool paused);
 	[[nodiscard]] const QImage &poster() const { return _poster; }
@@ -27,7 +29,7 @@ public:
 private:
 	void process(QImage image, qint64 key, bool video, qint64 photoKey = 0);
 
-	const not_null<QWidget*> _host;
+	QPointer<QWidget> _host;
 	const bool _preview;
 	WallpaperFilter _filter;
 	QString _path;

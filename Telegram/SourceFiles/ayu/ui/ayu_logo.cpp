@@ -69,7 +69,7 @@ void loadAppIco() {
 		f.remove();
 	}
 	f.close();
-	if (IsExteraIcon(settings.appIcon())) {
+	if (IsExteraIcon(settings.appIcon()) || settings.appIcon().startsWith(HEARTGRAM_PREFIX)) {
 		WriteIco(CreateImage(settings.appIcon(), Size(256)), iconPath);
 		return;
 	}
@@ -79,9 +79,11 @@ void loadAppIco() {
 QImage CreateImage(const QString &name, const QSize resultImageSize, const int padding) {
 	const auto iconSize = resultImageSize.shrunkBy(QMargins(padding, padding, padding, padding));
 
-	if (IsExteraIcon(name)) {
-		const auto source = QImage(
-			qsl(":/gui/art/extera_icons/%1.png").arg(name.mid(EXTERA_PREFIX.size())));
+	const auto heartGram = name.startsWith(HEARTGRAM_PREFIX);
+	if (heartGram || IsExteraIcon(name)) {
+		const auto source = QImage(heartGram
+			? qsl(":/gui/art/heartgram_icons/%1.png").arg(name.mid(HEARTGRAM_PREFIX.size()))
+			: qsl(":/gui/art/extera_icons/%1.png").arg(name.mid(EXTERA_PREFIX.size())));
 		if (source.isNull()) {
 			return {};
 		}

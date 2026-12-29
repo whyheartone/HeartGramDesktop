@@ -31,8 +31,21 @@
 
 namespace {
 
-const QVector<QString> ayuIcons{
+const QVector<QString> heartGramIcons{
 	AyuAssets::DEFAULT_ICON,
+	AyuAssets::HEARTGRAM_PREFIX + u"midnight"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"lavender"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"mint"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"ocean"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"snow"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"sunset"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"orbit"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"ruby"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"letter"_q,
+	AyuAssets::HEARTGRAM_PREFIX + u"monet"_q,
+};
+
+const QVector<QString> ayuIcons{
 	AyuAssets::ALT_ICON,
 	AyuAssets::DISCORD_ICON,
 	AyuAssets::SPOTIFY_ICON,
@@ -84,10 +97,10 @@ std::vector<IconPicker*> &Pickers() {
 	return result;
 }
 
-IconPicker::IconPicker(QWidget *parent, bool extera)
+IconPicker::IconPicker(QWidget *parent, const QVector<QString> &icons)
 	: RpWidget(parent)
-	, _icons(extera ? &exteraIcons : &ayuIcons)
-	, _rows(RowsFor(*_icons)) {
+	, _icons(icons)
+	, _rows(RowsFor(_icons)) {
 	Pickers().push_back(this);
 	lifetime().add([=] {
 		auto &list = Pickers();
@@ -140,11 +153,11 @@ void IconPicker::paintEvent(QPaintEvent *e) {
 	const auto iconSize = st::iconPickerIconSize;
 
 	for (int row = 0; row < _rows; row++) {
-		const auto columns = std::min(kColumns, static_cast<int>(_icons->size()) - row * kColumns);
+		const auto columns = std::min(kColumns, static_cast<int>(_icons.size()) - row * kColumns);
 		for (int i = 0; i < columns; i++) {
 			auto const idx = i + row * kColumns;
 
-			const auto &iconName = (*_icons)[idx];
+			const auto &iconName = _icons[idx];
 			if (iconName.isEmpty()) {
 				continue;
 			}
@@ -174,7 +187,7 @@ void IconPicker::mousePressEvent(QMouseEvent *e) {
 	const auto iconSize = st::iconPickerIconSize;
 
 	for (int row = 0; row < _rows; row++) {
-		const auto columns = std::min(kColumns, static_cast<int>(_icons->size()) - row * kColumns);
+		const auto columns = std::min(kColumns, static_cast<int>(_icons.size()) - row * kColumns);
 		for (int i = 0; i < columns; i++) {
 			auto const idx = i + row * kColumns;
 
@@ -183,7 +196,7 @@ void IconPicker::mousePressEvent(QMouseEvent *e) {
 
 			if (e->pos().x() >= x && e->pos().x() <= x + iconSize
 				&& e->pos().y() >= y && e->pos().y() <= y + iconSize) {
-				const auto &iconName = (*_icons)[idx];
+				const auto &iconName = _icons[idx];
 				if (iconName.isEmpty()) {
 					break;
 				}
@@ -236,14 +249,19 @@ void ShowIconPickerBox(not_null<Ui::GenericBox*> box) {
 		u"Иконка приложения"_q,
 		u"App icon"_q)));
 	const auto content = box->verticalLayout();
+	Ui::AddSubsectionTitle(content, rpl::single(u"HeartGram"_q));
+	content->add(
+		object_ptr<IconPicker>(content, heartGramIcons),
+		st::settingsButtonNoIcon.padding);
+	Ui::AddSkip(content);
 	Ui::AddSubsectionTitle(content, rpl::single(u"AyuGram"_q));
 	content->add(
-		object_ptr<IconPicker>(content, false),
+		object_ptr<IconPicker>(content, ayuIcons),
 		st::settingsButtonNoIcon.padding);
 	Ui::AddSkip(content);
 	Ui::AddSubsectionTitle(content, rpl::single(u"exteraGram"_q));
 	content->add(
-		object_ptr<IconPicker>(content, true),
+		object_ptr<IconPicker>(content, exteraIcons),
 		st::settingsButtonNoIcon.padding);
 	Ui::AddSkip(content);
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });

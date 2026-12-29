@@ -273,7 +273,8 @@ void FillProjectDonateInfoBox(
 		not_null<Window::SessionController*> controller,
 		const QString &rubles,
 		const QString &ton,
-		const QString &contact) {
+		const QString &contact,
+		Fn<void(not_null<Ui::GenericBox*>)> addBadge) {
 	const auto session = &controller->session();
 	const auto content = box->verticalLayout();
 	box->setStyle(st::giveawayGiftCodeBox);
@@ -287,6 +288,10 @@ void FillProjectDonateInfoBox(
 	const auto logo = content->add(CreateTopLogoWidget(content, true));
 	logo->resize(st::supportLogoSize, st::supportLogoSize);
 	Ui::AddSkip(content);
+	if (addBadge) {
+		addBadge(box);
+		Ui::AddSkip(content);
+	}
 
 	content->add(
 		object_ptr<Ui::FlatLabel>(

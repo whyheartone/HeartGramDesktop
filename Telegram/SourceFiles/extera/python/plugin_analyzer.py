@@ -355,7 +355,7 @@ def _function_flags(tree, scan):
 def analyze(path, lang="ru"):
     with open(path, "rb") as f:
         data = f.read()
-    text = data.decode("utf-8", "replace")
+    text = data.decode("utf-8-sig", "replace")
     lines = text.splitlines()
     scan = _Scan(lines)
     tree = None

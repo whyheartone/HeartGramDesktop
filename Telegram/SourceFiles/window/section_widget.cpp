@@ -290,6 +290,9 @@ void AbstractSectionWidget::setupFallingOverlay(
 		}
 		if (_fallingOverlay) {
 			_fallingOverlay->setVisible(enabled);
+			if (enabled) {
+				_fallingOverlay->raise();
+			}
 			_fallingOverlay->update();
 		}
 	};
@@ -395,6 +398,20 @@ QPixmap SectionWidget::grabForShowAnimation(
 	return Ui::GrabWidget(this);
 }
 
+Extera::ChatWallpaper *SessionController::liveWallpaper(not_null<QWidget*> host) {
+	if (!_liveWallpaper) {
+		_liveWallpaper = lifetime().make_state<Extera::ChatWallpaper>(host);
+		// Release the old reader even if a private theme covers the video.
+		Extera::Config::Instance().changes() | rpl::on_next([this](const QString &key) {
+			if (key == u"wallpaper_video"_q) {
+				_liveWallpaper->configure(true);
+			}
+		}, lifetime());
+	}
+	_liveWallpaper->setHost(host);
+	return _liveWallpaper;
+}
+
 void SectionWidget::PaintBackground(
 		not_null<Window::SessionController*> controller,
 		not_null<Ui::ChatTheme*> theme,
@@ -456,11 +473,17 @@ void SectionWidget::PaintBackground(
 		}, section->lifetime());
 	}
 	if (wallpaper) {
-		wallpaper->configure(section->controller()->defaultChatTheme().get() == theme.get());
+		const auto controller = section->controller();
+		const auto video = config.wallpaperVideo()
+			&& controller->defaultChatTheme().get() == theme.get();
+		if (video) {
+			wallpaper = controller->liveWallpaper(section);
+		}
+		wallpaper->configure(video);
 	}
 	PaintBackground(p, theme, fill, clip, paused, wallpaper);
 	if (section && config.wallpaperEffect()
-			&& (!section->_fallingOverlay || section->_fallingOverlay->isHidden())) {
+			&& (!section->_fallingOverlay || !section->_fallingOverlay->isVisibleTo(section))) {
 		auto &snow = section->_wallpaperSnow;
 		if (!snow) {
 			snow = section->lifetime().make_state<Ui::WallpaperSnow>(section, true);

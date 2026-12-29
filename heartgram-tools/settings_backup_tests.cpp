@@ -15,6 +15,7 @@ int main() {
 		{ u"wallpaper_filter"_s, 0 },
 		{ u"wallpaper_intensity"_s, 100 },
 		{ u"wallpaper_effect"_s, 0 },
+		{ u"interface_icon_pack"_s, 0 },
 		{ u"wallpaper_density"_s, 100 },
 		{ u"wallpaper_dialogs_density"_s, 0 },
 		{ u"menu_effect"_s, 4 },
@@ -57,7 +58,8 @@ int main() {
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
 	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
 	const auto result = Read(defaults, data);
-	assert(result.size() == 18);
+	assert(result.size() == 19);
+	assert(result.value(u"interface_icon_pack"_s).toInt(-1) == 0);
 	assert(Read(defaults, R"({"wallpaper_video":"local.mp4"})").isEmpty());
 	assert(result.value(u"wallpaper_filter"_s).toInt() == 12);
 	assert(result.value(u"wallpaper_intensity"_s).toInt() == 100);

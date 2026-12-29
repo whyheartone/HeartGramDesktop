@@ -1,0 +1,6 @@
+HeartGram Desktop interface icons
+SVG sets and Telegram icon mappings adapted from exteraDesktop by metawka.
+https://github.com/metawka/exteraDesktop/tree/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/Telegram/Resources
+Solar and Remix were filtered for available paths and grouped by identical SVG.
+Phosphor Regular, Fill and Duotone are covered by phosphor-LICENSE.txt.
+See the license notices alongside the packs.

@@ -13,8 +13,15 @@
 namespace Extera {
 
 ChatWallpaper::ChatWallpaper(not_null<QWidget*> host, bool preview)
-: _host(host)
+: _host(host.get())
 , _preview(preview) {
+}
+
+void ChatWallpaper::setHost(not_null<QWidget*> host) {
+	if (_host.data() != host.get()) {
+		_host = host.get();
+		_next = true;
+	}
 }
 
 void ChatWallpaper::configure(bool allowVideo) {
@@ -73,7 +80,9 @@ void ChatWallpaper::process(QImage image, qint64 key, bool video, qint64 photoKe
 					_stillDirty = false;
 				}
 			}
-			_host->update();
+			if (_host) {
+				_host->update();
+			}
 		});
 	});
 }
@@ -115,7 +124,7 @@ QBrush ChatWallpaper::solid(QColor color) {
 
 bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 	using namespace Media::Clip;
-	if (_path.isEmpty() || fill.isEmpty() || _reader.isBad()) {
+	if (!_host || _path.isEmpty() || fill.isEmpty() || _reader.isBad()) {
 		return false;
 	}
 	paused = paused || anim::Disabled() || PowerSaving::On(PowerSaving::kChatBackground)
@@ -123,7 +132,7 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 	if (!_reader) {
 		_paused = paused;
 		_reader = MakeReader(_path, [=](Notification notification) {
-			if (!_reader) {
+			if (!_reader || !_host) {
 				return;
 			}
 			if (_reader->state() == State::Error || _reader->state() == State::Finished) {
@@ -132,7 +141,7 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 				_poster = QImage();
 				++_generation;
 				if (_preview) {
-					Ui::Toast::Show(_host, Text(u"Не удалось открыть видеообои"_q,
+					Ui::Toast::Show(_host.data(), Text(u"Не удалось открыть видеообои"_q,
 						u"Could not open video wallpaper"_q));
 				}
 				_host->update();

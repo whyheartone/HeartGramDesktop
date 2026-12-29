@@ -24,6 +24,7 @@ ICON(CHIBI2, "chibi2");
 ICON(EXTERA2, "extera2");
 
 // exteraGram's icons, stored as "extera_<id>" next to AyuGram's own.
+inline const auto HEARTGRAM_PREFIX = QStringLiteral("heartgram_");
 inline const auto EXTERA_PREFIX = QStringLiteral("extera_");
 
 [[nodiscard]] bool IsExteraIcon(const QString &name);
