@@ -324,6 +324,9 @@ def _deactivate(record):
             _compat.call_plugin(record, None, record.instance.on_plugin_unload)
         except BaseException:
             log(f"plugin {record.id} unload failed:\n{traceback.format_exc(limit=4)}")
+        # Signal even if on_plugin_unload failed. A stale worker obtaining
+        # stop_event for the first time after unload must see it set.
+        _base().BasePlugin.stop_event.fget(record.instance).set()
         for fn in reversed(record.instance.__dict__.pop("_desktop_cleanups", [])):
             try:
                 _compat.call_plugin(record, None, fn)

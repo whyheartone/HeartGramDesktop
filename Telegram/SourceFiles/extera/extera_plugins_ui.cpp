@@ -33,6 +33,8 @@
 #include "extera/extera_config.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "history/history_item_components.h"
+#include "history/history_item_reply_markup.h"
 #include "lang/lang_keys.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
@@ -1833,6 +1835,91 @@ void ShowAnalyzedPlugin(
 	}));
 }
 
+// Only serialize button payloads after an explicit plugin action. Menu
+// discovery and passive updates don't need callback data or Web App URLs.
+[[nodiscard]] QJsonObject SelectedButton(const HistoryMessageMarkupButton &button) {
+	using Type = HistoryMessageMarkupButton::Type;
+	using Color = HistoryMessageMarkupButton::Color;
+	auto result = QJsonObject{ { u"text"_q, button.text } };
+	const auto type = [&]() -> QString {
+		switch (button.type) {
+		case Type::Url:
+		case Type::WebView:
+		case Type::SimpleWebView:
+			result.insert(u"url"_q, QString::fromUtf8(button.data));
+			return (button.type == Type::Url) ? u"Url"_q
+				: (button.type == Type::WebView) ? u"WebView"_q
+				: u"SimpleWebView"_q;
+		case Type::Auth:
+			return u"UrlAuth"_q;
+		case Type::Callback:
+			result.insert(u"data"_q, QString::fromLatin1(button.data.toBase64()));
+			return u"Callback"_q;
+		case Type::CallbackWithPassword:
+			result.insert(u"requires_password"_q, true);
+			return u"Callback"_q;
+		case Type::SwitchInline:
+		case Type::SwitchInlineSame:
+			result.insert(u"query"_q, QString::fromUtf8(button.data));
+			result.insert(u"same_peer"_q, button.type == Type::SwitchInlineSame);
+			return u"SwitchInline"_q;
+		case Type::UserProfile:
+			result.insert(u"user_id"_q, QString::fromLatin1(button.data));
+			return u"UserProfile"_q;
+		case Type::CopyText:
+			result.insert(u"copy_text"_q, QString::fromUtf8(button.data));
+			return u"Copy"_q;
+		case Type::Game: return u"Game"_q;
+		case Type::Buy: return u"Buy"_q;
+		case Type::Default: return u"Default"_q;
+		case Type::RequestPhone: return u"RequestPhone"_q;
+		case Type::RequestLocation: return u"RequestGeoLocation"_q;
+		case Type::RequestPoll: return u"RequestPoll"_q;
+		case Type::RequestPeer: return u"RequestPeer"_q;
+		default: return u"Disabled"_q;
+		}
+	}();
+	result.insert(u"type"_q, type);
+	if (button.visual.iconId) {
+		result.insert(u"icon"_q, QString::number(button.visual.iconId));
+	}
+	switch (button.visual.color) {
+	case Color::Primary: result.insert(u"bg_primary"_q, true); break;
+	case Color::Danger: result.insert(u"bg_danger"_q, true); break;
+	case Color::Success: result.insert(u"bg_success"_q, true); break;
+	default: break;
+	}
+	return result;
+}
+
+[[nodiscard]] QJsonObject SelectedMessageContext(not_null<HistoryItem*> item) {
+	auto result = MenuContext(item);
+	const auto markup = item->Get<HistoryMessageReplyMarkup>();
+	if (!markup || markup->data.rows.empty()) {
+		return result;
+	}
+	const auto &data = markup->data;
+	auto rows = QJsonArray();
+	for (const auto &row : data.rows) {
+		auto buttons = QJsonArray();
+		for (const auto &button : row) {
+			buttons.append(SelectedButton(button));
+		}
+		rows.append(buttons);
+	}
+	result.insert(u"reply_markup"_q, QJsonObject{
+		{ u"rows"_q, rows },
+		{ u"inline"_q, bool(data.flags & ReplyMarkupFlag::Inline) },
+		{ u"resize"_q, bool(data.flags & ReplyMarkupFlag::Resize) },
+		{ u"single_use"_q, bool(data.flags & ReplyMarkupFlag::SingleUse) },
+		{ u"selective"_q, bool(data.flags & ReplyMarkupFlag::Selective) },
+		{ u"is_persistent"_q, bool(data.flags & ReplyMarkupFlag::Persistent) },
+		{ u"force_reply"_q, bool(data.flags & ReplyMarkupFlag::ForceReply) },
+		{ u"placeholder"_q, data.placeholder },
+	});
+	return result;
+}
+
 } // namespace
 
 void ShowInstallBox(
@@ -1907,7 +1994,7 @@ void AddMessageMenuItems(
 			const auto item = session ? session->data().message(itemId) : nullptr;
 			if (item && !item->isEphemeral() && !item->ttlDestroyAt() && item->allowsForward()
 				&& Subscription(Event::Menus)) {
-				ClickMenuItem(entry, MenuContext(item));
+				ClickMenuItem(entry, SelectedMessageContext(item));
 			}
 		});
 	}

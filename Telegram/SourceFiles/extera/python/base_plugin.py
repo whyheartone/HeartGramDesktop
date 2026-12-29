@@ -1,5 +1,6 @@
 import _compat
 import sys
+import threading
 from enum import Enum
 from typing import Any, Callable, List, Optional
 
@@ -180,6 +181,17 @@ class BasePlugin:
     @client.deleter
     def client(self):
         self.__dict__.pop("_client_override", None)
+
+    @property
+    def stop_event(self):
+        """For cooperative cancellation of a plugin's own worker threads."""
+        event = self.__dict__.get("_desktop_stop_event")
+        if event is None:
+            event = self.__dict__.setdefault("_desktop_stop_event", threading.Event())
+        return event
+
+    def log_exception(self, msg, exception=None):
+        self.log(str(msg) if exception is None else f"{msg}: {exception!r}")
 
     def register_cleanup(self, callback):
         if not callable(callback):

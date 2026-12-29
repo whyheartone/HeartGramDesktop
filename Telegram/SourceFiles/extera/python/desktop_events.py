@@ -1,5 +1,6 @@
 """Translate the supported Telegram Desktop events to Android SDK objects."""
 from collections import deque
+from copy import copy
 import json
 import threading
 import re
@@ -167,6 +168,13 @@ def menu_context(data, kind=None, preview=False):
                    fragment=fragment, user_id=max(peer, 0), chat_id=max(-peer, 0))
     if context.get("message_id") and "message" not in context:
         context["message"] = compat.MessageObject.from_context(context, notify=not preview)
+        # Attach private button data after constructor hooks, for the selected
+        # action only. Other plugins can still advertise their menu entries.
+        markup = context.pop("reply_markup", None)
+        if markup and not preview:
+            message = context["message"] = copy(context["message"])
+            message.messageOwner = copy(message.messageOwner)
+            message.messageOwner.reply_markup = compat.reply_markup(markup)
     context.setdefault("message", None)
     context["message_object"] = context["message"]
     context["messageObject"] = context["message"]

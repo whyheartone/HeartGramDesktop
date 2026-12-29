@@ -1056,6 +1056,158 @@ class Consumer(BasePlugin):
         self.assertEqual(finish(), "RuntimeError")
         self.assertEqual(len(SENT), 1)
 
+    def test_selected_keyboard_legacy_and_current_views(self):
+        from base_plugin import MenuItemData
+        from java import jclass
+        from org.telegram.tgnet import TLRPC as TL
+        from org.telegram.tgnet.tl import TL_keyboard as KB
+        plugin, = self.hook_fixture()
+        received, constructed = [], []
+        plugin.hook_method(("MessageObject", "<init>"), lambda p: constructed.append(p.args[1]))
+        plugin.add_menu_item(MenuItemData("message_context_menu", "Inspect",
+            on_click=lambda ctx: received.append(ctx["message"])))
+        data = dict(account=8, peer=-80, message_id=15, via_bot_id=343, reply_markup=dict(
+            rows=[[dict(type="Callback", text="Run", data="YQD/", icon="9007199254740997", bg_primary=True),
+                   dict(type="Url", text="Browse", url="https://example.test/")],
+                  [dict(type="SwitchInline", text="Search", same_peer=True, query="q"),
+                   dict(type="Callback", requires_password=True, data="YQD/")]]))
+        items = call("menu_list", type="message_context_menu", context=data)
+        self.assertFalse(constructed)
+        item = next(i for i in items if i["text"] == "Inspect")
+        self.assertTrue(call("menu_click", id=item["id"], token=item["token"], context=data))
+        self.assertEqual(len(constructed), 1)
+        self.assertIsNone(constructed[0].reply_markup)
+        msg, = received
+        self.assertTrue(msg.hasInlineBotButtons())
+        self.assertEqual(msg.messageOwner.via_bot_id, 343)
+        markup = msg.messageOwner.reply_markup
+        self.assertIsInstance(markup, TL.ReplyMarkup)
+        self.assertIsInstance(markup, TL.TL_replyInlineMarkup)
+        self.assertIsInstance(markup.rows.get(0), KB.KeyboardInlineButtonRow)
+        callback, link = markup.rows.get(0).buttons
+        self.assertIsInstance(callback, TL.TL_keyboardButtonCallback)
+        self.assertIsInstance(callback, KB.TL_keyboardInlineButton)
+        self.assertIsInstance(callback.type, KB.TL_inlineButtonTypeCallback)
+        self.assertIsInstance(callback.type, jclass("org.telegram.tgnet.tl.TL_keyboard$InlineButtonType"))
+        self.assertEqual(callback.data, b"a\0\xff")
+        self.assertEqual(callback.data, callback.type.data)
+        self.assertEqual(callback.style.icon, 9007199254740997)
+        self.assertTrue(callback.style.bg_primary)
+        self.assertEqual(link.type.url, "https://example.test/")
+        switch, protected = markup.rows.get(1).buttons
+        self.assertTrue(switch.type.same_peer)
+        self.assertEqual(switch.query, "q")
+        self.assertTrue(protected.requires_password)
+        self.assertIsNone(protected.data)
+        data["reply_markup"] = dict(resize=True, single_use=True, placeholder="Phone",
+                                   rows=[[dict(type="RequestPhone", text="Number")]])
+        data["reply_markup"]["inline"] = False
+        self.assertTrue(call("menu_click", id=item["id"], token=item["token"], context=data))
+        self.assertFalse(received[-1].hasInlineBotButtons())
+        keyboard = received[-1].messageOwner.reply_markup
+        self.assertIsInstance(keyboard, TL.TL_replyKeyboardMarkup)
+        self.assertTrue(keyboard.single_use and keyboard.resize)
+        self.assertEqual(keyboard.placeholder, "Phone")
+        self.assertIsInstance(keyboard.rows[0].buttons[0].type, KB.TL_buttonTypeRequestPhone)
+
+    def test_deferred_hook_is_not_a_nested_hook(self):
+        from android_utils import run_on_ui_thread
+        plugin, = self.hook_fixture()
+        tasks, seen = [], []
+        def before(param):
+            seen.append(param.thisObject.getId())
+            if len(seen) == 1:
+                run_on_ui_thread(param.thisObject.getId)
+        plugin.hook_method(("MessageObject", "getId"), before)
+        message = _compat.MessageObject.from_context(dict(account=2, peer=-1, message_id=42))
+        with patch.object(native, "run_on_main", lambda fn, delay: tasks.append(fn), create=True):
+            self.assertEqual(message.getId(), 42)
+            self.assertEqual(seen, [42])
+            tasks.pop()()
+            self.assertEqual(seen, [42, 42])
+
+    def test_mobile_stop_event_and_cleanup_even_on_failure(self):
+        plugin, = self.hook_fixture()
+        event = plugin.stop_event
+        self.assertIs(event, plugin.stop_event)
+        self.assertFalse(event.is_set())
+        trace = []
+        def unload():
+            trace.append(("unload", event.is_set()))
+            raise ValueError("unload failed")
+        plugin.on_plugin_unload = unload
+        plugin.register_cleanup(lambda: trace.append(("cleanup", event.is_set())))
+        call("set_enabled", id=plugin.id, enabled=False)
+        self.assertEqual(trace, [("unload", False), ("cleanup", True)])
+        self.assertTrue(event.is_set())
+        call("set_enabled", id=plugin.id, enabled=True)
+        other = host._records[plugin.id].instance
+        self.assertFalse(other.stop_event.is_set())
+        call("set_safe_mode", enabled=True)
+        self.assertTrue(other.stop_event.is_set())
+
+    def test_account_client_cached_at_load_and_captured_from_hook(self):
+        plugin, = self.hook_fixture()
+        call("active_account", account=0, self_id=33)
+        cached = plugin.client
+        pinned = plugin.client(0)
+        self.assertEqual(cached.account, 0)
+        with client.hook_scope(7):
+            captured = plugin.client
+            self.assertEqual(cached.get_account_instance().getUserConfig().currentAccount, 7)
+            self.assertEqual(pinned.account, 0)
+            self.assertEqual(cached.get_messages_controller().currentAccount, 7)
+        call("active_account", account=1, self_id=44)
+        self.assertEqual(cached.account, 1)
+        self.assertEqual(captured.account, 7)
+        self.assertEqual(pinned.account, 0)
+        call("active_account")
+
+    def test_mobile_send_options_and_invalid_schedules(self):
+        photo = self.root / "sample.png"
+        photo.write_bytes(b"fixture")
+        peer = _compat.DialogId(-44, 2, 73)
+        client.send_text(peer, "https://example.test", searchLinks=False)
+        self.assertEqual(SENT[-1][5:], (2, 73, False, True, 0))
+        when = 2000000000
+        client.send_message(dict(peer=peer, message="test", notify=False, scheduleDate=when))
+        self.assertEqual(SENT[-1][5:], (2, 73, True, False, when))
+        client.send_message(dict(peer=peer, path=str(photo), notify=False, hasMediaSpoilers=True,
+                                 scheduleDate=when, sendingHighQuality=True))
+        self.assertEqual(SENT[-1][4:], (True, "", "[]", 2, 73, True, True, when))
+        client.get_client(2).send_photo(peer, str(photo), hasMediaSpoilers=True)
+        self.assertEqual(SENT[-1][7:], (2, 73, False, True, 0))
+        for value in (True, -3, 0x80000000, "invalid"):
+            with self.assertRaises(ValueError):
+                client.send_message(dict(peer=peer, message="test", scheduleDate=value))
+        with self.assertRaises(ValueError):
+            client.send_message(dict(peer=peer, message="test", ttl=5))
+        self.assertEqual(len(SENT), 4)
+
+    def test_bad_method_handler_cannot_swallow_the_next_command(self):
+        from base_plugin import HookResult
+        offender, normal = self.hook_fixture("next_command")
+        site = ("SendMessagesHelper", "sendMessage")
+        def broken_before(p):
+            if p.args[0].message == ".private":
+                p.args.clear()
+        def broken_after(p):
+            if p.getResult() is not None:
+                p.getResult().message = "leaked partial edit"
+                raise RuntimeError("interrupted")
+        offender.hook_method(site, before=broken_before, after=broken_after)
+        normal.add_on_send_message_hook()
+        normal.on_send_message_hook = lambda a, p: (
+            HookResult("CANCEL") if p.message == ".private" else None)
+        self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+        self.assertEqual(call("send_hook", text="ordinary", peer=7), {"strategy": "default"})
+        def invalid(a, params):
+            params.message = ["wrong type"]
+            return HookResult("MODIFY", params=params)
+        offender.on_send_message_hook = invalid
+        offender.add_on_send_message_hook(priority=300)
+        self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+
 
 if __name__ == "__main__":
     unittest.main()

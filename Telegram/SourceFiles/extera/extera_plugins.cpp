@@ -6,6 +6,7 @@
 #pragma pop_macro("slots")
 
 #include "api/api_common.h"
+#include "ayu/ayu_settings.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "api/api_toggling_media.h"
@@ -322,13 +323,29 @@ void ShowToast(const QString &text) {
 }
 
 
+void ConfigurePluginSend(Api::SendAction &action, bool silent, int scheduled) {
+	// A reply can arrive well after its command was consumed. Leave any
+	// new draft, reply and link the user has since composed alone.
+	action.clearDraft = false;
+	action.options.skipComposerCleanup = true;
+	action.options.scheduled = scheduled;
+	if (silent) {
+		// ShouldSendSilent inverts the option when ghost mode does so too.
+		action.options.silent = !AyuSettings::ghost(
+			&action.history->session()).shouldSendWithoutSound();
+	}
+}
+
 void SendFromPlugin(
 		int64 dialogId,
 		const QString &text,
 		const QString &entities,
 		int64 replyTo,
 		int account,
-		int64 topic) {
+		int64 topic,
+		bool silent,
+		bool noWebpage,
+		int scheduled) {
 	const auto session = SendSession(account);
 	if (!session) {
 		return;
@@ -340,6 +357,8 @@ void SendFromPlugin(
 	}
 	const auto history = session->data().history(peer);
 	auto message = Api::MessageToSend(Api::SendAction(history));
+	ConfigurePluginSend(message.action, silent, scheduled);
+	message.webPage.removed = noWebpage;
 	auto parsed = TextWithEntities{ text, ParseEntities(
 		QJsonDocument::fromJson(entities.toUtf8()).array(), text) };
 	message.textWithTags = TextWithTags{
@@ -427,7 +446,10 @@ void SendFileFromPlugin(
 		const QString &caption,
 		const QString &entities,
 		int account,
-		int64 topic) {
+		int64 topic,
+		bool silent,
+		bool spoiler,
+		int scheduled) {
 	auto temporary = TemporaryUpload(path);
 	const auto session = SendSession(account);
 	if (!session) {
@@ -455,6 +477,8 @@ void SendFileFromPlugin(
 	}
 	PluginSentNames().emplace(QFileInfo(path).completeBaseName().toLower());
 	auto action = Api::SendAction(session->data().history(peer));
+	ConfigurePluginSend(action, silent, scheduled);
+	list.files.front().spoiler = spoiler;
 	if (replyTo > 0) {
 		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
 	}
@@ -943,13 +967,18 @@ PyObject *NativeSendMessage(PyObject *self, PyObject *args) {
 	long long reply = 0;
 	int account = -1;
 	long long topic = 0;
-	if (!PyArg_ParseTuple(args, "LssL|iL", &dialog, &text, &entities, &reply, &account, &topic)) {
+	int silent = 0;
+	int noWebpage = 0;
+	int scheduled = 0;
+	if (!PyArg_ParseTuple(args, "LssL|iLppi", &dialog, &text, &entities, &reply,
+			&account, &topic, &silent, &noWebpage, &scheduled)) {
 		return nullptr;
 	}
 	const auto textValue = QString::fromUtf8(text);
 	const auto entitiesValue = QString::fromUtf8(entities);
 	crl::on_main([=] {
-		SendFromPlugin(dialog, textValue, entitiesValue, reply, account, topic);
+		SendFromPlugin(dialog, textValue, entitiesValue, reply, account, topic,
+			silent != 0, noWebpage != 0, scheduled);
 	});
 	return Py_BuildValue("");
 }
@@ -963,15 +992,20 @@ PyObject *NativeSendFile(PyObject *self, PyObject *args) {
 	const char *entities = "[]";
 	int account = -1;
 	long long topic = 0;
-	if (!PyArg_ParseTuple(args, "Ls|LpssiL", &dialog, &path, &reply,
-			&asDocument, &caption, &entities, &account, &topic)) {
+	int silent = 0;
+	int spoiler = 0;
+	int scheduled = 0;
+	if (!PyArg_ParseTuple(args, "Ls|LpssiLppi", &dialog, &path, &reply,
+			&asDocument, &caption, &entities, &account, &topic,
+			&silent, &spoiler, &scheduled)) {
 		return nullptr;
 	}
 	const auto value = QString::fromUtf8(path);
 	const auto text = QString::fromUtf8(caption);
 	const auto tags = QString::fromUtf8(entities);
 	crl::on_main([=] {
-		SendFileFromPlugin(dialog, value, reply, asDocument != 0, text, tags, account, topic);
+		SendFileFromPlugin(dialog, value, reply, asDocument != 0, text, tags, account, topic,
+			silent != 0, spoiler != 0, scheduled);
 	});
 	return Py_BuildValue("");
 }
@@ -1356,6 +1390,9 @@ QJsonObject MenuContext(not_null<HistoryItem*> item, bool exportFile) {
 	result.insert(u"silent"_q, item->isSilent());
 	result.insert(u"pinned"_q, item->isPinned());
 	result.insert(u"mentioned"_q, item->mentionsMe());
+	if (const auto bot = item->viaBot()) {
+		result.insert(u"via_bot_id"_q, double(DialogId(bot)));
+	}
 	if (const auto edit = item->Get<HistoryMessageEdited>()) {
 		result.insert(u"edit_date"_q, double(edit->date));
 	}
@@ -1453,7 +1490,8 @@ bool OnSendMessage(Api::MessageToSend &message) {
 		message.textWithTags = TextWithTags{ std::move(next), std::move(tags) };
 	}
 	if (const auto silent = result.value(u"silent"_q); silent.isBool()) {
-		message.action.options.silent = silent.toBool();
+		message.action.options.silent = (silent.toBool()
+			!= AyuSettings::ghost(&history->session()).shouldSendWithoutSound());
 	}
 	if (const auto hide = result.value(u"no_webpage"_q); hide.isBool()) {
 		message.webPage.removed = hide.toBool();

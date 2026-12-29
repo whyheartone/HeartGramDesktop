@@ -168,11 +168,17 @@ def send_message(params: Any, parse_mode: Optional[str] = None,
     text = get("message") or ""
     entities = get("entities")
     path = get("path") or get("file_path")
+    if get("ttl"):
+        raise ValueError("self-destructing plugin messages are not supported on Desktop")
+    silent = get("notify") is not None and not get("notify")
+    schedule = get("scheduleDate")
     if path:
         return _compat.send_file(
-            peer, path, reply, bool(get("document") or get("high_quality")),
-            get("caption") or text, parse_mode, entities, account, topic)
-    return _compat.send(peer, text or get("caption"), parse_mode, reply, entities, account, topic)
+            peer, path, reply, bool(get("document") or get("high_quality") or get("sendingHighQuality")),
+            get("caption") or text, parse_mode, entities, account, topic,
+            silent=silent, spoiler=bool(get("hasMediaSpoilers")), schedule=schedule)
+    return _compat.send(peer, text or get("caption"), parse_mode, reply, entities, account, topic,
+                        silent=silent, hide_preview=get("searchLinks") is False, schedule=schedule)
 
 
 def get_reply_media(params: Any):
@@ -216,7 +222,9 @@ def send_text(peer_id=None, text=None, replyToMsg=None, parse_mode=None,
         replyToMsg, parse_mode = parse_mode, None
     target = _argument(peer_id, peer, "peer_id", "peer")
     _compat.send(target, text, parse_mode, _reply_id(replyToMsg),
-                 kwargs.get("entities"), account, _reply_id(replyToTopMsg))
+                 kwargs.get("entities"), account, _reply_id(replyToTopMsg),
+                 silent=not kwargs.get("notify", True), hide_preview=kwargs.get("searchLinks") is False,
+                 schedule=kwargs.get("scheduleDate"))
 
 
 def send_photo(peer_id=None, path=None, caption=None, high_quality=False,
@@ -226,7 +234,8 @@ def send_photo(peer_id=None, path=None, caption=None, high_quality=False,
     path = _argument(path, file_path, "path", "file_path")
     _compat.send_file(target, path, _reply_id(replyToMsg), bool(high_quality),
                       caption, parse_mode, kwargs.get("entities"), account,
-                      _reply_id(replyToTopMsg))
+                      _reply_id(replyToTopMsg), silent=not kwargs.get("notify", True),
+                      spoiler=kwargs.get("hasMediaSpoilers", False), schedule=kwargs.get("scheduleDate"))
 
 
 def send_document(peer_id=None, path=None, caption=None, parse_mode=None,
@@ -240,16 +249,37 @@ send_audio = send_document
 
 
 class AccountClient:
-    """Bind the supported outgoing helpers to one desktop account."""
+    """A pinned account, or an account resolved in the current plugin scope."""
 
     def __init__(self, account=None):
-        self.account = _compat.current_account(account)
+        # A cached client created on load follows the current hook. One
+        # captured inside a hook also keeps that account on a plain thread.
+        self._account = int(account) if account is not None else _compat.hook_account()
+
+    @property
+    def account(self):
+        return _compat.current_account(self._account)
 
     def __call__(self, account=None):
-        return AccountClient(self.account if account is None else account)
+        return AccountClient(account)
+
+    def get_account_instance(self):
+        return get_account_instance(self.account)
+
+    def get_last_fragment(self):
+        return get_last_fragment()
 
     def get_messages_controller(self):
         return get_messages_controller(self.account)
+
+    def get_contacts_controller(self):
+        return get_contacts_controller(self.account)
+
+    def get_media_data_controller(self):
+        return get_media_data_controller(self.account)
+
+    def get_messages_storage(self):
+        return get_messages_storage(self.account)
 
     def get_user_config(self):
         return get_user_config(self.account)
@@ -283,6 +313,7 @@ class AccountClient:
 
     send_video = send_document
     send_audio = send_document
+
     def run_on_queue(self, fn, queue=PLUGINS_QUEUE, delay=0, delay_ms=None):
         with hook_scope(self.account):
             return run_on_queue(fn, queue, delay, delay_ms)
@@ -321,18 +352,18 @@ def get_last_fragment():
 
 
 def get_account_instance(account=None):
-    return get_client(account)
+    return get_client(_compat.current_account(account))
 
 
 def get_messages_controller(account=None):
     return _compat._UsersRegistry(account)
 
 
-def get_contacts_controller():
+def get_contacts_controller(account=None):
     return _compat.Stub("ContactsController")
 
 
-def get_media_data_controller():
+def get_media_data_controller(account=None):
     return _compat.Stub("MediaDataController")
 
 
@@ -451,7 +482,7 @@ def get_file_loader(account=None):
     return _compat._FileLoader
 
 
-def get_messages_storage():
+def get_messages_storage(account=None):
     return _compat.Stub("MessagesStorage")
 
 

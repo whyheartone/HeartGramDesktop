@@ -483,6 +483,22 @@ def clear(plugin_id):
     refresh()
 
 
+def _validate_outgoing(value):
+    # A bad edit must not skip the next plugin and let its command escape.
+    if isinstance(value, _compat.SendMessageParams):
+        if not isinstance(value.message, str) or not isinstance(value.peer, int):
+            raise ValueError("invalid SendMessageParams")
+        if not all(hasattr(value, key) for key in ("notify", "searchLinks", "scheduleDate")):
+            raise ValueError("missing send options")
+    elif isinstance(value, _compat.TLRPC.TL_messages_sendMessage):
+        if not isinstance(value.message, str):
+            raise ValueError("invalid message")
+    else:
+        return
+    if value.entities is not None and not isinstance(value.entities, (list, tuple)):
+        raise ValueError("invalid entities")
+
+
 def invoke(key, receiver, args, original, peer=None):
     """Run before in descending priority, then unwind entered handlers in reverse."""
     entries = _methods.get(key)
@@ -511,10 +527,18 @@ def invoke(key, receiver, args, original, peer=None):
                         param.setResult(_compat.call_plugin(record, peer, replace, param))
                     elif before:
                         _compat.call_plugin(record, peer, before, param)
+                    if isinstance(rollback, dict):
+                        _validate_outgoing(receiver)
+                    elif rollback is not None and not param.returnEarly:
+                        if (not isinstance(param.args, (list, tuple)) or len(param.args) != len(rollback)
+                                or not isinstance(param.args[0], type(rollback[0]))):
+                            raise ValueError("invalid method arguments")
+                        _validate_outgoing(param.args[0])
             except BaseException:
                 if isinstance(rollback, dict):
                     vars(receiver).clear()
                     vars(receiver).update(rollback)
+                    param.args = _compat._ArrayList(args)
                 elif rollback is not None:
                     param.args = rollback
                 param.returnEarly = False
@@ -532,10 +556,22 @@ def invoke(key, receiver, args, original, peer=None):
             if not record or token not in entries:
                 continue
             saved = (param._result, param._throwable)
+            snapshot = None
             try:
                 if all(_accept(rule, param) for rule in conditions):
+                    if key[0] in ("SendMessagesHelper", "ConnectionsManager"):
+                        saved = (copy.deepcopy(param._result), param._throwable)
+                    elif key == ("SendMessagesHelper$SendMessageParams", "<init>"):
+                        snapshot = copy.deepcopy(vars(receiver))
                     _compat.call_plugin(record, peer, after, param)
+                    if snapshot is not None:
+                        _validate_outgoing(receiver)
+                    elif key[0] in ("SendMessagesHelper", "ConnectionsManager"):
+                        _validate_outgoing(param._result)
             except BaseException:
+                if snapshot is not None:
+                    vars(receiver).clear()
+                    vars(receiver).update(snapshot)
                 param._result, param._throwable = saved
                 _problem(plugin.id, param.method.name)
         return None if param.hasThrowable() else param.result
@@ -650,6 +686,8 @@ def dispatch(stage, account, value, dialog, name=None, error=None):
                 next_value = replacement if replacement is not None else candidate
                 if stage in ("pre", "send", "update", "updates") and not isinstance(next_value, type(value)):
                     raise ValueError(f"invalid {slot} replacement")
+                if stage in ("send", "pre"):
+                    _validate_outgoing(next_value)
                 value = next_value
                 modified = True
                 if strategy == "MODIFY_FINAL":

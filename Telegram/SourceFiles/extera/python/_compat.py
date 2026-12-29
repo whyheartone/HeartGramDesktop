@@ -1,3 +1,4 @@
+import base64
 from contextvars import ContextVar, copy_context
 import importlib.abc
 import importlib.machinery
@@ -299,6 +300,18 @@ class _TLRPCNamespace:
             parent = "MessageEntity"
         elif item.startswith("TL_messageMedia"):
             parent = "MessageMedia"
+        elif item in ("TL_replyKeyboardMarkup", "TL_replyInlineMarkup"):
+            parent = "ReplyMarkup"
+        elif item.startswith("TL_inlineButtonType"):
+            parent = "InlineButtonType"
+        elif item.startswith("TL_buttonType"):
+            parent = "ButtonType"
+        elif item == "TL_keyboardInlineButtonRow":
+            parent = "KeyboardInlineButtonRow"
+        elif item == "TL_keyboardInlineButton":
+            parent = "KeyboardInlineButton"
+        elif item == "TL_keyboardButton":
+            parent = "KeyboardButton"
         elif item.startswith("TL_documentAttribute"):
             parent = "DocumentAttribute"
         elif item.startswith("TL_inputPeer"):
@@ -315,6 +328,57 @@ class _TLRPCNamespace:
 TLRPC = _TLRPCNamespace()
 TLRPC.TL_photoSizeProgressive = type(
     "TL_photoSizeProgressive", (TLRPC.TL_photoSize,), {})
+
+
+# The current SDK separates the action from the button. Older plugins identify
+# actions by the legacy button class. Keep both views of the same snapshot.
+_INLINE_BUTTONS = ("Url", "WebView", "UrlAuth", "Callback", "SwitchInline",
+                   "Game", "Buy", "UserProfile", "Copy", "Disabled")
+_REPLY_BUTTONS = ("Default", "RequestPhone", "RequestGeoLocation", "RequestPoll",
+                  "RequestPeer", "SimpleWebView")
+for _kind in _INLINE_BUTTONS + _REPLY_BUTTONS:
+    if _kind != "Default":
+        _name = "TL_keyboardButton" + _kind
+        _base = TLRPC.TL_keyboardInlineButton if _kind in _INLINE_BUTTONS else TLRPC.TL_keyboardButton
+        setattr(TLRPC, _name, type(_name, (_base,), {}))
+TLRPC.TL_keyboardButtonRow = TLRPC.KeyboardButtonRow
+
+
+def _keyboard_button(data, inline):
+    kind = data.get("type")
+    if kind not in (_INLINE_BUTTONS if inline else _REPLY_BUTTONS):
+        kind = "Disabled" if inline else "Default"
+    style = TLRPC.KeyboardButtonStyle(
+        icon=int(data.get("icon") or 0), bg_primary=bool(data.get("bg_primary")),
+        bg_danger=bool(data.get("bg_danger")), bg_success=bool(data.get("bg_success")))
+    fields = {}
+    if kind == "Callback":
+        fields["requires_password"] = bool(data.get("requires_password"))
+        if not fields["requires_password"]:
+            fields["data"] = base64.b64decode(data.get("data", ""), validate=True)
+    elif kind in ("Url", "WebView", "SimpleWebView"):
+        fields["url"] = data.get("url", "")
+    elif kind == "SwitchInline":
+        fields.update(query=data.get("query", ""), same_peer=bool(data.get("same_peer")))
+    elif kind == "UserProfile":
+        fields["user_id"] = int(data.get("user_id") or 0)
+    elif kind == "Copy":
+        fields["copy_text"] = data.get("copy_text", "")
+    prefix = "TL_inlineButtonType" if inline else "TL_buttonType"
+    action = getattr(TLRPC, prefix + kind)(**fields)
+    name = "TL_keyboardButton" + ("" if kind == "Default" else kind)
+    return getattr(TLRPC, name)(text=data.get("text", ""), style=style, type=action, **fields)
+
+
+def reply_markup(data):
+    inline = data.get("inline", True)
+    row = TLRPC.TL_keyboardInlineButtonRow if inline else TLRPC.KeyboardButtonRow
+    markup = TLRPC.TL_replyInlineMarkup if inline else TLRPC.TL_replyKeyboardMarkup
+    rows = _ArrayList(row(buttons=_ArrayList(_keyboard_button(b, inline) for b in buttons))
+                      for buttons in data.get("rows", []))
+    return markup(rows=rows, placeholder=data.get("placeholder", ""),
+                  **{k: bool(data.get(k)) for k in ("resize", "single_use", "selective",
+                                                     "is_persistent", "force_reply")})
 
 
 class _JList(list):
@@ -655,6 +719,7 @@ class MessageObject:
         owner = obj.messageOwner
         owner.peer_id = peer_object(peer, context.get("peer_kind"))
         owner.entities = to_entities(context.get("entities"))
+        owner.via_bot_id = int(context.get("via_bot_id") or 0)
         owner.edit_date = int(context.get("edit_date") or 0)
         owner.post = bool(context.get("post"))
         owner.silent = bool(context.get("silent"))
@@ -674,6 +739,10 @@ class MessageObject:
             invoke(("MessageObject", "<init>"), obj, [account, owner, False, False],
                    lambda *args: None, peer)
         return obj
+
+    def hasInlineBotButtons(self):
+        markup = self.messageOwner.reply_markup
+        return isinstance(markup, TLRPC.TL_replyInlineMarkup) and bool(markup.rows)
 
     def getFromPeerObject(self):
         return _known_users.get((self.currentAccount, self._sender_id))
@@ -1183,7 +1252,7 @@ def jclass(name):
     name = str(name)
     if name == "org.telegram.messenger.SendMessagesHelper$SendMessageParams":
         return SendMessageParams
-    if name.startswith("org.telegram.tgnet.TLRPC$"):
+    if name.startswith(("org.telegram.tgnet.TLRPC$", "org.telegram.tgnet.tl.TL_keyboard$")):
         return getattr(TLRPC, name.split("$", 1)[1])
     module, _, attr = name.rpartition(".")
     existing = SHIMS.get(module, {}).get(attr)
@@ -1214,6 +1283,7 @@ SHIMS = {
     },
     "org.telegram.ui": {"LaunchActivity": _LaunchActivity},
     "org.telegram.tgnet": {"TLRPC": TLRPC},
+    "org.telegram.tgnet.tl": {"TL_keyboard": TLRPC},
     "android.media": {
         "MediaMetadataRetriever": _media.MediaMetadataRetriever,
     },
@@ -1443,6 +1513,10 @@ def bind_callback(fn):
         if owner and _self_ids.get(account) != owner:
             return
         current = context.copy()
+        # Copy account and lifetime from registration, but use the hook stack
+        # of the caller. A queued task starts a fresh call after the hook exits.
+        from desktop_hooks import _running
+        current.run(_running.set, _running.get())
         origin = current.get(_invocation)
         if origin:
             from desktop_hooks import _active
@@ -1643,13 +1717,25 @@ def _destination(peer, account, topic):
     return int(account) if account is not None else -1, int(topic or 0)
 
 
+def _send_options(silent, flag, schedule):
+    # Keep the six/eight-argument native calls for legacy defaults.
+    if not (silent or flag or schedule):
+        return ()
+    when = int(schedule or 0)
+    if schedule and (isinstance(schedule, bool) or not 0 < when <= 0x7fffffff):
+        raise ValueError("invalid scheduleDate")
+    return bool(silent), bool(flag), when
+
+
 def send_file(peer, path, reply_to=0, as_document=False, caption=None,
-              parse_mode=None, entities=None, account=None, topic=0):
+              parse_mode=None, entities=None, account=None, topic=0, *,
+              silent=False, spoiler=False, schedule=0):
     path = str(getattr(path, "_path", path) or "")
     if not path or not os.path.exists(path):
         _extera.log("send_file: no such file " + repr(path))
         return
     destination = _destination(peer, account, topic)
+    options = _send_options(silent, spoiler, schedule)
     text, tags = _outgoing_text(caption, parse_mode, entities)
     if path.lower().endswith(".gif"):
         converted = _gif_to_mp4(path)
@@ -1658,11 +1744,12 @@ def send_file(peer, path, reply_to=0, as_document=False, caption=None,
             as_document = False
     _extera.send_file(
         to_dialog_id(peer), path, int(reply_to or 0), bool(as_document),
-        text, tags, *destination)
+        text, tags, *destination, *options)
 
 
-def send(peer, text, parse_mode=None, reply_to=0, entities=None, account=None, topic=0):
+def send(peer, text, parse_mode=None, reply_to=0, entities=None, account=None, topic=0, *,
+         silent=False, hide_preview=False, schedule=0):
     plain, tags = _outgoing_text(text, parse_mode, entities)
     _extera.send_message(
         to_dialog_id(peer), plain, tags, int(reply_to or 0),
-        *_destination(peer, account, topic))
+        *_destination(peer, account, topic), *_send_options(silent, hide_preview, schedule))
