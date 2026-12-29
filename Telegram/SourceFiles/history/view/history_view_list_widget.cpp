@@ -116,6 +116,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/filters/filters_cache_controller.h"
+#include "ayu/ayu_settings.h"
 #include "ayu/utils/telegram_helpers.h"
 
 
@@ -3793,7 +3794,11 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			if (markingContentRead
 				&& item->hasUnwatchedEffect()
 				&& _delegate->listAllowsReadEffect(view)) {
-				startEffects.emplace(view);
+				if (AyuSettings::getInstance().showReactionsFor(*item->history()->peer)) {
+					startEffects.emplace(view);
+				} else {
+					item->markEffectWatched();
+				}
 			}
 			if (markingContentRead
 				&& interactionsWindow

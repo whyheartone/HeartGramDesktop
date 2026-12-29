@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_changes.h"
 #include "ui/rp_widget.h"
 
+class ChannelData;
 class History;
 class PeerData;
 
@@ -72,6 +73,7 @@ public:
 	void setChannelBarVisit(not_null<QWidget*> list);
 
 	[[nodiscard]] bool isButtonActive() const;
+	[[nodiscard]] bool isMuteUnmuteHidden() const;
 	[[nodiscard]] bool botStartShown() const;
 	[[nodiscard]] bool canSendTexts() const;
 	[[nodiscard]] bool hasOpenChatButton() const;
@@ -109,6 +111,8 @@ private:
 	[[nodiscard]] bool isJoinChannel() const;
 	[[nodiscard]] bool isJoinGroup() const;
 	[[nodiscard]] bool isMuteUnmute() const;
+	[[nodiscard]] bool isMuteUnmutePeer() const;
+	[[nodiscard]] ChannelData *discussionGroup() const;
 	[[nodiscard]] bool isReportMessages() const;
 	[[nodiscard]] bool isChoosingTheme() const;
 

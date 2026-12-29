@@ -911,6 +911,7 @@ ChatWidget::ChatWidget(
 		PeerUpdateFlag::Rights
 			| PeerUpdateFlag::IsBlocked
 			| PeerUpdateFlag::Notifications
+			| PeerUpdateFlag::DiscussionLink
 			| PeerUpdateFlag::ChannelAmIn
 			| PeerUpdateFlag::BotStartToken
 			| PeerUpdateFlag::FullInfo
@@ -1228,7 +1229,7 @@ void ChatWidget::showMembersDropdown() {
 
 int ChatWidget::countMembersDropdownHeightMax() const {
 	auto result = height() - rect::m::sum::v(st::membersInnerDropdown.padding);
-	result -= (_bottom->contentHeight() > 0)
+	result -= (_bottom->contentHeight() > 0 || _bottom->isMuteUnmuteHidden())
 		? _bottom->contentHeight()
 		: _composeControls->heightCurrent();
 	accumulate_min(result, st::membersInnerHeightMax);
@@ -1609,9 +1610,11 @@ void ChatWidget::setupComposeControls() {
 		Data::CanSendAnythingValue(_peer),
 		std::move(replyThreadChanges),
 		std::move(topicClosedChanges),
-		_composeControls->editMsgIdValue()
+		_composeControls->editMsgIdValue(),
+		_bottom->isButtonActiveValue()
 	) | rpl::map([=](
 			const Main::FreezeInfo &info,
+			auto,
 			auto,
 			auto,
 			auto,
@@ -1623,6 +1626,11 @@ void ChatWidget::setupComposeControls() {
 		if (info) {
 			return Controls::WriteRestriction{
 				.type = Controls::WriteRestrictionType::Frozen,
+			};
+		}
+		if (_bottom->isMuteUnmuteHidden()) {
+			return Controls::WriteRestriction{
+				.type = Controls::WriteRestrictionType::Hidden,
 			};
 		}
 		if (monoforumReplyRequired()) {
@@ -4936,7 +4944,7 @@ void ChatWidget::updateControlsGeometry() {
 			_composeControls->setFieldMaxHeight(
 				st::historyComposeFieldMaxHeight);
 		}
-		if (!bottomHeight) {
+		if (!bottomHeight && !_bottom->isMuteUnmuteHidden()) {
 			bottom -= _composeControls->heightCurrent();
 		}
 	}

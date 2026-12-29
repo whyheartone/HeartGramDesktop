@@ -2704,6 +2704,14 @@ void Element::destroyUnreadBar() {
 	history()->owner().requestViewResize(this);
 }
 
+const UnreadBar *Element::visibleUnreadBar() const {
+	// Keep the anchor for grouped media, just as displayedDateHeight does.
+	// Filtered items and message shots must neither reserve nor paint the bar.
+	const auto bar = Get<UnreadBar>();
+	return (bar && !AyuFeatures::MessageShot::isTakingShot()
+		&& !isMessageHidden(data())) ? bar : nullptr;
+}
+
 int Element::displayedDateHeight() const {
 	if (AyuFeatures::MessageShot::isTakingShot() || isMessageHidden(data())) {
 		return 0;

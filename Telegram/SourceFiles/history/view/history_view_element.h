@@ -601,6 +601,7 @@ public:
 
 	void createUnreadBar(rpl::producer<QString> text);
 	void destroyUnreadBar();
+	[[nodiscard]] const UnreadBar *visibleUnreadBar() const;
 
 	[[nodiscard]] int displayedDateHeight() const;
 	[[nodiscard]] bool displayDate() const;

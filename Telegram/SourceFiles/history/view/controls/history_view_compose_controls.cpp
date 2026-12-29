@@ -3287,6 +3287,11 @@ void ComposeControls::init() {
 		updateAttachBotsMenu();
 	}, _wrap->lifetime());
 
+	AyuSettings::getInstance().showGiftButtonInMessageFieldChanges(
+	) | rpl::on_next([=] {
+		refreshSendGiftToggle();
+	}, _wrap->lifetime());
+
 	rpl::merge(
 		AyuSettings::getInstance().showAttachButtonInMessageFieldChanges() | rpl::to_empty,
 		AyuSettings::getInstance().showCommandsButtonInMessageFieldChanges() | rpl::to_empty,
@@ -6208,6 +6213,7 @@ void ComposeControls::refreshSendGiftToggle() {
 		| Type::Unique;
 	const auto has = _regularWindow
 		&& user
+		&& AyuSettings::getInstance().showGiftButtonInMessageField()
 		&& !_writeRestriction.current()
 		&& !user->isServiceUser()
 		&& !user->isSelf()

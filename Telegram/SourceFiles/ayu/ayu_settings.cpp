@@ -14,6 +14,7 @@
 #include "ayu/features/streamer_mode/streamer_mode.h"
 #include "ayu/ui/ayu_logo.h"
 #include "core/application.h"
+#include "data/data_peer.h"
 #include "features/filters/filters_cache_controller.h"
 #include "features/translator/ayu_translator.h"
 #include "main/main_domain.h"
@@ -717,6 +718,16 @@ void AyuSettings::setLocalPremium(bool val) {
 	if (_localPremium.current() == val) return;
 	_localPremium = val;
 	save();
+}
+
+bool AyuSettings::showReactionsFor(const PeerData &peer) const {
+	if (peer.isUser()) {
+		return showPrivateChatReactions();
+	}
+	if (peer.isChat() || peer.isMegagroup()) {
+		return showGroupReactions();
+	}
+	return showChannelReactions();
 }
 
 void AyuSettings::setShowChannelReactions(bool val) {

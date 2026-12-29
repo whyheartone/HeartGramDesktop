@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_news_feed.h"
 #include "apiwrap.h"
 #include "boxes/star_gift_box.h"
+#include "ayu/ayu_settings.h"
 #include "chat_helpers/message_field.h"
 #include "data/notify/data_notify_settings.h"
 #include "data/data_changes.h"
@@ -129,7 +130,7 @@ void BottomControls::applyPeerUpdate(Data::PeerUpdate::Flags flags) {
 		refreshGiftToChannelShown();
 		refreshDirectMessageShown();
 	}
-	if (flags & Flag::Notifications) {
+	if (flags & (Flag::Notifications | Flag::DiscussionLink | Flag::FullInfo)) {
 		refreshMuteUnmuteText();
 	}
 }
@@ -272,6 +273,10 @@ void BottomControls::setupButtons() {
 			}
 		});
 		_muteUnmute->setClickedCallback([=] {
+			if (const auto chat = discussionGroup()) {
+				_controller->showPeerHistory(chat, Window::SectionShow::Way::Forward);
+				return;
+			}
 			const auto show = _controller->uiShow();
 			if (!HandleChannelBarClick(
 					_muteUnmute.get(),
@@ -431,6 +436,13 @@ void BottomControls::setupPeerUpdates() {
 	if (!_peer) {
 		return;
 	}
+	if (_mode == BottomControlsMode::History) {
+		AyuSettings::getInstance().channelBottomButtonChanges(
+		) | rpl::on_next([=] {
+			refreshMuteUnmuteText();
+			updateControlsVisibility();
+		}, lifetime());
+	}
 	using DefaultNotify = Data::DefaultNotify;
 	rpl::merge(
 		_peer->session().data().notifySettings().defaultUpdates(
@@ -491,7 +503,12 @@ void BottomControls::refreshMuteUnmuteText() {
 	if (!_muteUnmute) {
 		return;
 	}
-	UpdateMuteBarButton(_muteUnmute.get(), _history);
+	if (discussionGroup()) {
+		_muteUnmute->setChannelState(ChannelBarState::None);
+		_muteUnmute->setText(tr::ayu_ChannelBottomButtonDiscuss(tr::now, tr::upper));
+	} else {
+		UpdateMuteBarButton(_muteUnmute.get(), _history);
+	}
 }
 
 void BottomControls::refreshGiftToChannelShown() {
@@ -584,8 +601,29 @@ bool BottomControls::isJoinGroup() const {
 	return !channel->amIn() && !canSend;
 }
 
+ChannelData *BottomControls::discussionGroup() const {
+	const auto channel = _peer ? _peer->asChannel() : nullptr;
+	return (channel && channel->isBroadcast()
+		&& AyuSettings::getInstance().channelBottomButton() == ChannelBottomButton::DiscussWithFallback)
+		? channel->discussionLink()
+		: nullptr;
+}
+
 bool BottomControls::isMuteUnmute() const {
-	if (_mode != BottomControlsMode::History) {
+	return isMuteUnmutePeer()
+		&& AyuSettings::getInstance().channelBottomButton() != ChannelBottomButton::Hidden;
+}
+
+bool BottomControls::isMuteUnmuteHidden() const {
+	// Join, unblock and moderation actions take precedence over this preference.
+	return isMuteUnmutePeer()
+		&& AyuSettings::getInstance().channelBottomButton() == ChannelBottomButton::Hidden
+		&& !isButtonActive()
+		&& !_peer->session().frozen();
+}
+
+bool BottomControls::isMuteUnmutePeer() const {
+	if (!_peer || _mode != BottomControlsMode::History) {
 		return false;
 	}
 	return (_peer->isBroadcast() && !_peer->asChannel()->canPostMessages())

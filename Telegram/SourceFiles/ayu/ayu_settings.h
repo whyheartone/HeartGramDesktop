@@ -15,6 +15,7 @@
 #include <map>
 #include <unordered_set>
 
+class PeerData;
 
 namespace Main {
 class Session;
@@ -345,6 +346,7 @@ public:
 	[[nodiscard]] bool localPremium() const { return _localPremium.current(); }
 #endif // HEARTGRAM_LITE
 	[[nodiscard]] bool showChannelReactions() const { return _showChannelReactions.current(); }
+	[[nodiscard]] bool showReactionsFor(const PeerData &peer) const;
 	[[nodiscard]] bool showGroupReactions() const { return _showGroupReactions.current(); }
 	[[nodiscard]] bool showPrivateChatReactions() const { return _showPrivateChatReactions.current(); }
 	[[nodiscard]] const QString &appIcon() const { return _appIcon.current(); }

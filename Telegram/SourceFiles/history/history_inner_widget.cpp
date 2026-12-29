@@ -1716,10 +1716,7 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			if (markingAsViewed && item->hasUnwatchedEffect()) {
 				const auto peer = item->history()->peer;
 				const auto &settings = AyuSettings::getInstance();
-				const auto hide = (!settings.showChannelReactions() && peer->isChannel() && !peer->isMegagroup()) ||
-					(!settings.showGroupReactions() && peer->isMegagroup()) ||
-					(!settings.showPrivateChatReactions() && peer->isUser());
-				if (!hide) {
+				if (settings.showReactionsFor(*peer)) {
 					startEffects.emplace(view);
 				} else {
 					item->markEffectWatched();

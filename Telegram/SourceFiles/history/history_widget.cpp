@@ -6920,7 +6920,8 @@ bool HistoryWidget::hasDiscussionGroup() const {
 	const auto channel = _peer ? _peer->asChannel() : nullptr;
 	return channel
 		&& channel->isBroadcast()
-		&& (channel->flags() & ChannelDataFlag::HasLink);
+		&& (channel->flags() & ChannelDataFlag::HasLink)
+		&& channel->discussionLink();
 }
 
 void HistoryWidget::reportSelectedMessages() {
@@ -8626,11 +8627,10 @@ MsgId HistoryWidget::resolveReplyToTopicRootId() {
 	const auto result = replyToMessage
 		? replyToMessage->topicRootId()
 		: replyToInfo.topicRootId;
-	if (result
-		&& _peer->isForum()
-		&& !_peer->forumTopicFor(result)
+	if (const auto forum = result ? _peer->forum() : nullptr
+		; forum && !forum->topicFor(result)
 		&& _topicsRequested.emplace(result).second) {
-		_peer->forum()->requestTopic(result, crl::guard(_list, [=] {
+		forum->requestTopic(result, crl::guard(_list, [=] {
 			updateCanSendMessage();
 			updateFieldPlaceholder();
 			_topicsRequested.remove(result);

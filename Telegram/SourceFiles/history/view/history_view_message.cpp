@@ -2057,10 +2057,8 @@ int Message::marginTop() const {
 		}
 	}
 	result += displayedDateHeight();
-	if (const auto bar = Get<UnreadBar>()) {
-		if (!AyuFeatures::MessageShot::isTakingShot()) {
-			result += bar->height();
-		}
+	if (const auto bar = visibleUnreadBar()) {
+		result += bar->height();
 	}
 	if (const auto bar = Get<ForumThreadBar>()) {
 		result += bar->height();
@@ -2123,7 +2121,7 @@ void Message::draw(QPainter &p, PaintContext context) const {
 	const auto stm = context.messageStyle();
 	const auto bubble = drawBubble();
 
-	if (const auto bar = Get<UnreadBar>()) {
+	if (const auto bar = visibleUnreadBar()) {
 		auto unreadbarh = bar->height();
 		auto aboveh = 0;
 		if (const auto date = Get<DateBadge>()) {
@@ -2144,6 +2142,10 @@ void Message::draw(QPainter &p, PaintContext context) const {
 	}
 
 	if (isHidden()) {
+		// The same painter is reused for the following rows.
+		if (gestureShift || selectionTranslation) {
+			p.translate(-gestureShift - selectionTranslation, 0);
+		}
 		return;
 	}
 
