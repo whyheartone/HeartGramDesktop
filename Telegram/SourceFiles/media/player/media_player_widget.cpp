@@ -1160,6 +1160,8 @@ void Widget::handleSongChange() {
 		&& (document->session().uniqueId()
 			!= _controller->session().uniqueId());
 	if (!current || !document) {
+		_labelsDown = false;
+		_titleText = TextWithEntities();
 		_lastSongId = AudioMsgId();
 		if (_lyricsLoader) {
 			_lyricsLoader->cancel();

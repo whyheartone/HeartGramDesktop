@@ -1199,7 +1199,8 @@ class Screen final : public Ui::RpWidget {
 public:
 	Screen(
 		not_null<Ui::RpWidget*> parent,
-		not_null<Window::SessionController*> controller);
+		not_null<Window::SessionController*> controller,
+		const Media::Player::TrackState &initial);
 	~Screen() override;
 
 	void stackBelow(not_null<QWidget*> widget) {
@@ -1210,7 +1211,7 @@ public:
 
 	void close();
 	void finishClose();
-	[[nodiscard]] bool activate();
+	[[nodiscard]] bool activate(not_null<Window::SessionController*> controller);
 	bool focusPlayer();
 
 protected:
@@ -1517,9 +1518,21 @@ private:
 
 };
 
+Media::Player::TrackState CurrentSongState() {
+	const auto player = Media::Player::instance();
+	const auto type = AudioMsgId::Type::Song;
+	auto state = player->getState(type);
+	if (!state.id.audio()) {
+		// During buffering there may be a current song but no stream yet.
+		state.id = player->current(type);
+	}
+	return state;
+}
+
 Screen::Screen(
 	not_null<Ui::RpWidget*> parent,
-	not_null<Window::SessionController*> controller)
+	not_null<Window::SessionController*> controller,
+	const Media::Player::TrackState &initial)
 : RpWidget(parent)
 , _controller(controller)
 , _mainParent(parent.get())
@@ -1733,8 +1746,13 @@ Screen::Screen(
 	instance->trackChanged(
 	) | rpl::on_next([=](AudioMsgId::Type type) {
 		if (type == AudioMsgId::Type::Song) {
-			applyState(Media::Player::instance()->getState(type));
+			applyState(CurrentSongState());
 		}
+	}, lifetime());
+	// A stop alone can precede a track change. The mini player's close
+	// request is explicit even while the last song is still current.
+	instance->closePlayerRequests() | rpl::on_next([=] {
+		close();
 	}, lifetime());
 	instance->stops(
 		AudioMsgId::Type::Song
@@ -1772,7 +1790,7 @@ Screen::Screen(
 		updateControl(Id::Repeat);
 	}, lifetime());
 
-	applyState(instance->getState(AudioMsgId::Type::Song));
+	applyState(initial);
 	for (auto &spring : _selectShape) {
 		spring.jump(spring.target);
 	}
@@ -1902,13 +1920,18 @@ void ActivatePlayerHost(not_null<Ui::RpWindow*> host) {
 	host->activateWindow();
 }
 
-bool Screen::activate() {
+bool Screen::activate(not_null<Window::SessionController*> controller) {
 	if (_closing) {
 		// A second click during the fade must not focus a dying player.
 		if (_transitionLayer) {
 			_showAnimation.stop();
 			finishClose();
 		}
+		return false;
+	}
+	if (&_controller->session() != &controller->session()) {
+		_showAnimation.stop();
+		finishClose();
 		return false;
 	}
 	if (_detached) {
@@ -2583,11 +2606,18 @@ bool Screen::saved() const {
 }
 
 void Screen::applyState(const Media::Player::TrackState &state) {
-	if (!state.id.audio()) {
+	const auto document = state.id.audio();
+	if (_closing || !document) {
 		return;
 	}
-	if (state.id.audio() != _id.audio()
-		|| state.id.contextId() != _id.contextId()) {
+	if (document != _id.audio() || state.id.contextId() != _id.contextId()) {
+		// Playback is global. Message IDs and the player window belong to
+		// one account, even if another window plays the same channel post.
+		if (&document->session() != &_controller->session()) {
+			_showAnimation.stop();
+			finishClose();
+			return;
+		}
 		loadTrack(state.id);
 	}
 	const auto wasPlaying = _playing;
@@ -2745,6 +2775,9 @@ void Screen::updateCoverColors() {
 }
 
 void Screen::refreshQueue() {
+	if (_closing) {
+		return;
+	}
 	_rowsSearch.reset();
 	_queueLayer = QPixmap();
 	_queue = Media::Player::instance()->playlistView(AudioMsgId::Type::Song);
@@ -3726,12 +3759,15 @@ void Screen::showMoreMenu() {
 		_menu->addSeparator();
 		const auto controller = _controller;
 		const auto fullId = item->fullId();
+		const auto stillCurrent = [weak, fullId] {
+			return weak && !weak->_closing && weak->_id.contextId() == fullId;
+		};
 		_menu->addAction(
 			saved()
 				? Tr("Убрать из профиля", "Remove from profile")
 				: Tr("Сохранить в профиль", "Save to profile"),
 			[=] {
-				if (weak && weak->_id.contextId() == fullId) {
+				if (stillCurrent()) {
 					weak->toggleSaved();
 				}
 			},
@@ -3739,7 +3775,10 @@ void Screen::showMoreMenu() {
 		_menu->addAction(
 			Tr("Переслать", "Forward"),
 			[=] {
-				if (weak && weak->_detached) {
+				if (!stillCurrent() || !weak->currentItem()) {
+					return;
+				}
+				if (weak->_detached) {
 					ActivatePlayerHost(controller->widget().get());
 				}
 				Window::ShowForwardMessagesBox(
@@ -3750,11 +3789,8 @@ void Screen::showMoreMenu() {
 		_menu->addAction(
 			Tr("Показать в чате", "Show in chat"),
 			[=] {
-				if (const auto message = controller->session().data().message(
-						fullId)) {
-					if (weak) {
-						weak->close();
-					}
+				if (const auto message = stillCurrent() ? weak->currentItem() : nullptr) {
+					weak->close();
 					controller->showMessage(message);
 					ActivatePlayerHost(controller->widget().get());
 				}
@@ -5254,8 +5290,13 @@ void StackBelowPlayer(not_null<QWidget*> widget) {
 }
 
 void ShowPlayerScreen(not_null<Window::SessionController*> controller) {
+	const auto state = CurrentSongState();
+	const auto document = state.id.audio();
+	if (!document || &document->session() != &controller->session()) {
+		return;
+	}
 	auto &current = CurrentScreen();
-	if (current && current->activate()) {
+	if (current && current->activate(controller)) {
 		return;
 	}
 	controller->content()->dismissPlayerPlaylist();
@@ -5263,7 +5304,7 @@ void ShowPlayerScreen(not_null<Window::SessionController*> controller) {
 	const auto parent = body
 		? not_null<Ui::RpWidget*>(body)
 		: not_null<Ui::RpWidget*>(controller->content().get());
-	current = Ui::CreateChild<Screen>(parent.get(), controller);
+	current = Ui::CreateChild<Screen>(parent.get(), controller, state);
 }
 
 } // namespace Extera
