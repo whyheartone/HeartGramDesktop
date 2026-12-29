@@ -284,7 +284,8 @@ void AbstractSectionWidget::setupFallingOverlay(
 				auto p = QPainter(layer);
 				p.setOpacity(0.7);
 				particles->paint(p, paused, config.wallpaperEffect(),
-					config.wallpaperDensity(), config.wallpaperSpeed());
+					chatList ? config.chatListDensity() : config.wallpaperDensity(),
+					config.wallpaperSpeed());
 			}, layer->lifetime());
 		}
 		if (_fallingOverlay) {
@@ -294,6 +295,7 @@ void AbstractSectionWidget::setupFallingOverlay(
 	};
 	Extera::Config::Instance().changes() | rpl::on_next([=](const QString &changed) {
 		if (changed == key || changed == u"wallpaper_effect"_q
+				|| (chatList && changed == u"wallpaper_dialogs_density"_q)
 				|| changed == u"wallpaper_density"_q || changed == u"wallpaper_speed"_q
 				|| changed == u"weak_device_mode"_q) {
 			refresh();

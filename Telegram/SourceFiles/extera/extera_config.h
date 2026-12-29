@@ -37,6 +37,7 @@ public:
 	[[nodiscard]] bool wallpaperCustom() const { return _wallpaperCustom; }
 	[[nodiscard]] int wallpaperEffect() const { return _wallpaperEffect; }
 	[[nodiscard]] int wallpaperDensity() const { return _wallpaperDensity; }
+	[[nodiscard]] int chatListDensity() const { return _chatListDensity; }
 	[[nodiscard]] int wallpaperSpeed() const { return _wallpaperSpeed; }
 	[[nodiscard]] int wallpaperDim() const { return _wallpaperDim; }
 	[[nodiscard]] int wallpaperTint() const { return _wallpaperTint; }
@@ -89,6 +90,7 @@ private:
 	bool _wallpaperCustom = false;
 	int _wallpaperEffect = 0;
 	int _wallpaperDensity = 100;
+	int _chatListDensity = 100;
 	int _wallpaperSpeed = 100;
 	int _wallpaperDim = 0;
 	int _wallpaperTint = 0;

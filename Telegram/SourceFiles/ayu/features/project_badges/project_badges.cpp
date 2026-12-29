@@ -6,7 +6,13 @@
 #include "ayu/features/project_badges/badge_secrets.example.h"
 #endif
 #include "ayu/ui/boxes/donate_info_box.h"
-#include "ayu/ui/toasts.h"
+#include "ayu/features/project_badges/badge_content.h"
+#include "boxes/sticker_pack_picker.h"
+#include "data/stickers/data_custom_emoji.h"
+#include "ui/text/text_utilities.h"
+#include "ui/widgets/fields/input_field.h"
+#include "styles/style_widgets.h"
+#include <QtCore/QPointer>
 #include "ui/toast/toast.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_chat.h"
@@ -58,10 +64,6 @@
 
 #include <map>
 
-object_ptr<Ui::RpWidget> HeartGramBadgeToastIcon(
-	not_null<PeerData*> peer,
-	Info::Profile::Badge::Content content);
-
 namespace ProjectBadges {
 namespace {
 
@@ -81,13 +83,15 @@ struct BadgeData {
 	std::map<QString, QString> texts;
 	std::map<QString, QString> projects;
 	std::map<QString, QString> emoji;
-	std::map<QString, std::pair<QString, QString>> buttons;
+	std::map<QString, Content::Button> buttons;
+	base::flat_set<qint64> hideDefaultButton;
+	QJsonObject numbers;
 	QString project = u"whyheartone"_q;
 	QString bot;
 	SupportBlock support;
 	std::vector<QString> supportEmoji;
 	base::flat_map<qint64, QString> extraProject;
-	base::flat_map<qint64, std::pair<QString, QString>> extraButton;
+	base::flat_map<qint64, std::vector<Content::Button>> extraButtons;
 	base::flat_set<qint64> trustedSources;
 	base::flat_set<QString> verifiedPlugins;
 };
@@ -102,6 +106,7 @@ struct State {
 	Main::Session *session = nullptr;
 	bool started = false;
 	bool requested = false;
+	bool refreshPending = false;
 };
 
 State &Instance() {
@@ -304,8 +309,8 @@ void Resolve(const QString &ref) {
 		state.pending.remove(ref);
 		result.match([&](const MTPDmessages_stickerSet &data) {
 			const auto set = session->data().stickers().feedSetFull(data);
-			if (index >= 0 && index < set->stickers.size()) {
-				state.resolved[ref] = set->stickers[index]->id;
+			if (index >= 1 && index <= int(set->stickers.size())) {
+				state.resolved[ref] = set->stickers[index - 1]->id;
 				Changed();
 			}
 		}, [](const auto &) {});
@@ -362,6 +367,7 @@ bool Apply(const QByteArray &body) {
 	}
 	const auto root = document.object();
 	auto data = BadgeData();
+	data.numbers = root.value(u"supporterNo"_q).toObject();
 	auto secretTrust = QJsonObject();
 	const auto assign = [&](const QString &name, Kind kind) {
 		for (const auto &value : root.value(name).toArray()) {
@@ -423,11 +429,11 @@ bool Apply(const QByteArray &body) {
 		}
 		const auto buttons = secret.value(u"buttons"_q).toObject();
 		for (auto i = buttons.begin(); i != buttons.end(); ++i) {
-			const auto button = i.value().toObject();
-			data.buttons[i.key()] = {
-				button.value(u"text"_q).toString().trimmed(),
-				button.value(u"url"_q).toString().trimmed(),
-			};
+			const auto object = i.value().toObject();
+			auto button = Content::ReadButton(object, Extera::Text(u"Открыть"_q, u"Open"_q));
+			if (!button.url.isEmpty() || !object.value(u"show"_q).toBool(true)) {
+				data.buttons[i.key()] = std::move(button);
+			}
 		}
 		const auto extras = secret.value(u"extras"_q).toObject();
 		for (auto i = extras.begin(); i != extras.end(); ++i) {
@@ -437,12 +443,14 @@ bool Apply(const QByteArray &body) {
 			if (!project.isEmpty()) {
 				data.extraProject[key] = project;
 			}
-			const auto url = extra.value(u"buttonUrl"_q).toString().trimmed();
-			if (!url.isEmpty()) {
-				data.extraButton[key] = {
-					extra.value(u"buttonText"_q).toString().trimmed(),
-					url,
-				};
+			if (extra.value(u"hideDefaultButton"_q).toBool()) {
+				data.hideDefaultButton.emplace(key);
+			}
+			auto own = Content::PersonalButtons(extra, project.isEmpty()
+				? Extera::Text(u"Открыть"_q, u"Open"_q)
+				: project);
+			if (!own.empty()) {
+				data.extraButtons[key] = std::move(own);
 			}
 		}
 		const auto support = secret.value(u"support"_q).toObject();
@@ -497,6 +505,11 @@ void Refresh() {
 		reply->deleteLater();
 		auto &state = Instance();
 		state.requested = false;
+		if (state.refreshPending) {
+			state.refreshPending = false;
+			Refresh();
+			return;
+		}
 		const auto status = reply->attribute(
 			QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (reply->error() != QNetworkReply::NoError || status != 200) {
@@ -516,6 +529,18 @@ void Refresh() {
 			tag.write(state.etag);
 		}
 	});
+}
+
+void RefreshAfterEdit() {
+	auto &state = Instance();
+	state.etag.clear();
+	if (state.requested) {
+		state.refreshPending = true;
+	} else {
+		Refresh();
+	}
+	// The distributed list may still be cached for 30 seconds.
+	QTimer::singleShot(32000, state.manager, [] { Refresh(); });
 }
 
 } // namespace
@@ -574,12 +599,13 @@ void Start() {
 	state.timer->start(kRefreshInterval);
 	Refresh();
 	Core::App().domain().activeSessionValue(
-	) | rpl::filter([](Main::Session *session) {
-		return session != nullptr;
-	}) | rpl::on_next([](Main::Session *session) {
+	) | rpl::on_next([](Main::Session *session) {
 		Instance().session = session;
-		ResolveAll();
-		NotifyPeers();
+		Instance().pending.clear();
+		if (session) {
+			ResolveAll();
+			NotifyPeers();
+		}
 	}, Lifetime());
 }
 
@@ -684,10 +710,6 @@ void ShowDonateInfo(not_null<Window::SessionController*> controller) {
 
 namespace {
 
-} // namespace
-
-namespace {
-
 [[nodiscard]] bool IsNameChar(QChar c) {
 	return (c.isLetterOrNumber() && c.unicode() < 128) || (c == QChar('_'));
 }
@@ -725,13 +747,12 @@ void AppendBadgeMarkup(TextWithEntities &result, const QString &text, bool allow
 			const auto mid = text.indexOf(u"]("_q, i + 1);
 			const auto end = (mid > 0) ? text.indexOf(')', mid + 2) : -1;
 			if (mid > i + 1 && end > mid + 2) {
-				auto url = text.mid(mid + 2, end - mid - 2).trimmed();
-				if (!url.contains(u"://"_q) && !url.startsWith(u"tg:"_q)) {
-					url.prepend(u"https://"_q);
+				const auto url = Content::Link(text.mid(mid + 2, end - mid - 2));
+				if (!url.isEmpty()) {
+					addLink(text.mid(i + 1, mid - i - 1), url);
+					i = end + 1;
+					continue;
 				}
-				addLink(text.mid(i + 1, mid - i - 1), url);
-				i = end + 1;
-				continue;
 			}
 		} else if (allowLinks && c == QChar('@')
 			&& (i == 0 || !IsNameChar(text[i - 1]))) {
@@ -765,6 +786,354 @@ void AppendBadgeMarkup(TextWithEntities &result, const QString &text, bool allow
 	}
 }
 
+[[nodiscard]] TextWithEntities BadgeCaption(
+		QString text,
+		const QString &name,
+		const QString &project,
+		int number,
+		DocumentId emoji) {
+	auto result = Ui::Text::SingleCustomEmoji(Data::SerializeCustomEmojiId(emoji));
+	result.append(u"  "_q);
+	const auto serial = number ? QString::number(number) : QString();
+	text = Content::Decode(text);
+	text.replace(u"{name}"_q, u"**"_q + name + u"**"_q);
+	text.replace(u"{project}"_q, u"**"_q + project + u"**"_q);
+	text.replace(u"{number}"_q, serial);
+	text.replace(u"{no}"_q, serial);
+	AppendBadgeMarkup(result, text);
+	return result;
+}
+
+Ui::SettingsButton *BadgeAction(not_null<Ui::GenericBox*> box, QString text) {
+	return box->addRow(object_ptr<Ui::SettingsButton>(
+		box, rpl::single(std::move(text)), st::settingsButtonNoIcon), QMargins());
+}
+
+// One instance per open editor. Its network replies and temporary session
+// belong to this dialog only, never to the public badge list or settings.
+class BadgeEditor final : public QObject {
+public:
+	BadgeEditor(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		QString project,
+		QString fallback,
+		int number)
+	: QObject(box.get())
+	, _box(box)
+	, _controller(base::make_weak(controller.get()))
+	, _account(controller->session().userId())
+	, _project(std::move(project))
+	, _fallback(std::move(fallback))
+	, _number(number) {
+		_box->setTitle(rpl::single(Extera::Text(u"Мой значок"_q, u"My badge"_q)));
+		_box->setWidth(st::boxWideWidth);
+		_box->setCloseByOutsideClick(false);
+		_box->addButton(tr::lng_cancel(), [=] {
+			if (!_saving) {
+				_box->closeBox();
+			}
+		});
+		_status = _box->addRow(object_ptr<Ui::FlatLabel>(_box, st::defaultSubTextLabel));
+		_retry = _box->addLeftButton(rpl::single(Extera::Text(u"Повторить"_q, u"Retry"_q)),
+			[=] { start(); });
+		_box->boxClosing() | rpl::on_next([=] { _closed = true; }, _box->lifetime());
+		start();
+	}
+
+private:
+	using Response = Fn<void(int, QJsonObject)>;
+
+	bool active() const {
+		return !_closed && _controller && _controller->session().userId() == _account;
+	}
+
+	void request(QByteArray method, QString path, QJsonObject body, Response done) {
+		const auto url = _base.resolved(QUrl(path));
+		if (!Content::SameOrigin(_base, url)) {
+			done(0, {});
+			return;
+		}
+		auto req = QNetworkRequest(url);
+		req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+		req.setTransferTimeout(15000);
+		req.setRawHeader("Accept", "application/json");
+		if (!_token.isEmpty() && path == u"/api/ext/self"_q) {
+			req.setRawHeader("Authorization", "Bearer " + _token);
+		}
+		const auto data = QJsonDocument(body).toJson(QJsonDocument::Compact);
+		req.setRawHeader("Content-Type", "application/json; charset=utf-8");
+		const auto reply = (method == "GET") ? _network.get(req)
+			: (method == "DELETE") ? _network.deleteResource(req)
+			: _network.sendCustomRequest(req, method, data);
+		QObject::connect(reply, &QNetworkReply::finished, this, [=] {
+			reply->deleteLater();
+			if (!active()) {
+				return;
+			}
+			const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+			done(code, QJsonDocument::fromJson(reply->readAll()).object());
+		});
+	}
+
+	void error(int code) {
+		_box->showLoading(false);
+		_status->setText((code == 403)
+			? Extera::Text(u"Для этого аккаунта редактирование недоступно."_q,
+				u"This account cannot edit its badge."_q)
+			: (code == 429)
+			? Extera::Text(u"Слишком много попыток. Попробуйте позже."_q,
+				u"Too many attempts. Try later."_q)
+			: Extera::Text(u"Не удалось открыть редактор. Проверьте подключение."_q,
+				u"Could not open the editor. Check your connection."_q));
+		_retry->setVisible(code != 403);
+	}
+
+	void start() {
+		if (!active()) {
+			return;
+		}
+		_token.clear();
+		_retry->hide();
+		_box->showLoading(true);
+		_status->setText(Extera::Text(u"Проверяем доступ через Telegram…"_q,
+			u"Checking access with Telegram…"_q));
+		request("GET", u"/api/ext/auth/config"_q, {}, [=](int code, QJsonObject config) {
+			const auto bot = config.value(u"botUsername"_q).toString();
+			const auto web = config.value(u"webAppUrl"_q).toString();
+			if (code != 200 || bot.isEmpty() || !Content::SameOrigin(_base, QUrl(web))) {
+				error(code);
+				return;
+			}
+			auto &api = _controller->session().api();
+			api.request(MTPcontacts_ResolveUsername(
+				MTP_flags(0), MTP_string(bot), MTP_string()
+			)).done(crl::guard(this, [=](const MTPcontacts_ResolvedPeer &result) {
+				if (!active()) {
+					return;
+				}
+				auto &data = _controller->session().data();
+				data.processUsers(result.data().vusers());
+				const auto peer = data.peerLoaded(peerFromMTP(result.data().vpeer()));
+				if (peer && peer->isBot() && peer->asUser()) {
+					webLogin(peer->asUser(), web, true);
+				} else {
+					error(0);
+				}
+			})).fail(crl::guard(this, [=] {
+				if (active()) {
+					error(0);
+				}
+			})).send();
+		});
+	}
+
+	void webLogin(not_null<UserData*> bot, QString web, bool mainApp) {
+		const auto failed = crl::guard(this, [=] {
+			if (active()) {
+				if (mainApp) {
+					webLogin(bot, web, false);
+				} else {
+					error(0);
+				}
+			}
+		});
+		const auto resolved = crl::guard(this, [=](const MTPWebViewResult &result) {
+			if (!active()) {
+				return;
+			}
+			const auto proof = Content::InitData(_base, QUrl(qs(result.data().vurl())));
+			if (proof.isEmpty()) {
+				failed();
+				return;
+			}
+			request("POST", u"/api/ext/auth/webapp"_q, { { u"initData"_q, proof } },
+				[=](int code, QJsonObject auth) {
+					const auto user = auth.value(u"user"_q).toObject();
+					const auto token = auth.value(u"token"_q).toString().toLatin1();
+					if (code != 200 || token.isEmpty() || token.contains('\r') || token.contains('\n')
+							|| IdFromJson(user.value(u"id"_q)) != qint64(_account.bare)) {
+						error(code);
+						return;
+					}
+					_token = token;
+					request("GET", u"/api/ext/self"_q, {}, [=](int status, QJsonObject self) {
+						if (status != 200 || IdFromJson(self.value(u"id"_q)) != qint64(_account.bare)) {
+							error(status);
+							return;
+						}
+						build(self);
+					});
+				});
+		});
+		auto &api = _controller->session().api();
+		if (mainApp) {
+			api.request(MTPmessages_RequestMainWebView(
+				MTP_flags(0), bot->input(), bot->inputUser(), MTP_string(),
+				MTP_dataJSON(MTP_string()), MTP_string(u"tdesktop"_q)
+			)).done(resolved).fail(failed).send();
+		} else {
+			api.request(MTPmessages_RequestSimpleWebView(
+				MTP_flags(MTPmessages_RequestSimpleWebView::Flag::f_url),
+				bot->inputUser(), MTP_string(web), MTP_string(),
+				MTP_dataJSON(MTP_string()), MTP_string(u"tdesktop"_q)
+			)).done(resolved).fail(failed).send();
+		}
+	}
+
+	void build(const QJsonObject &self) {
+		_box->showLoading(false);
+		_box->clearButtons();
+		const auto edit = self.value(u"edit"_q).toObject();
+		const auto defaults = self.value(u"default"_q).toObject();
+		_original = Content::Decode(edit.value(u"caption"_q).toString());
+		_emoji = _originalEmoji = edit.value(u"emoji"_q).toString();
+		_defaultEmoji = defaults.value(u"emoji"_q).toString();
+		if (const auto text = defaults.value(u"caption"_q).toString(); !text.isEmpty()) {
+			_fallback = text;
+		}
+		_limit = std::clamp(self.value(u"limits"_q).toObject()
+			.value(u"captionMax"_q).toInt(200), 1, 4096);
+		_status->setText(Extera::Text(u"Предпросмотр"_q, u"Preview"_q));
+		_preview = _box->addRow(object_ptr<Ui::FlatLabel>(_box));
+		_choose = BadgeAction(_box, Extera::Text(u"Выбрать эмодзи"_q, u"Choose emoji"_q));
+		_choose->setClickedCallback([=] {
+			if (!active() || _saving) {
+				return;
+			}
+			ShowStickerPackPicker(_controller->uiShow(), Data::StickersType::Emoji,
+				crl::guard(this, [=](not_null<DocumentData*> document) {
+					if (active() && !_saving) {
+						_emoji = QString::number(document->id);
+						updatePreview();
+					}
+				}));
+		});
+		_field = _box->addRow(object_ptr<Ui::InputField>(
+			_box, st::defaultInputField, Ui::InputField::Mode::MultiLine,
+			rpl::single(Extera::Text(u"Подпись"_q, u"Caption"_q)), _original));
+		_field->setSubmitSettings(Ui::InputField::SubmitSettings::None);
+		_field->setMinHeight(style::ConvertScale(86));
+		_field->setMaxHeight(style::ConvertScale(180));
+		_counter = _box->addRow(object_ptr<Ui::FlatLabel>(_box, st::defaultSubTextLabel));
+		_save = _box->addButton(tr::lng_settings_save(), [=] { save(); });
+		_box->addButton(tr::lng_cancel(), [=] {
+			if (!_saving) {
+				_box->closeBox();
+			}
+		});
+		_reset = _box->addLeftButton(rpl::single(Extera::Text(u"Сбросить"_q, u"Reset"_q)), [=] {
+			if (!_saving) {
+				if (_undoReset) {
+					const auto previous = std::move(*_undoReset);
+					_undoReset.reset();
+					_emoji = previous.first;
+					_field->setText(previous.second);
+				} else {
+					_undoReset = std::make_pair(_emoji, _field->getLastText());
+					_emoji.clear();
+					_field->setText(QString());
+				}
+				updatePreview();
+			}
+		});
+		_field->changes() | rpl::on_next([=] { updatePreview(); }, _field->lifetime());
+		Resolve(_defaultEmoji);
+		Updated() | rpl::on_next([=] { updatePreview(); }, _box->lifetime());
+		updatePreview();
+		_field->setFocus();
+	}
+
+	void updatePreview() {
+		if (!active()) {
+			return;
+		}
+		const auto &raw = _field->getLastText();
+		const auto caption = raw.trimmed();
+		const auto ref = _emoji.isEmpty() ? _defaultEmoji : _emoji;
+		auto &session = _controller->session();
+		_preview->setMarkedText(BadgeCaption(caption.isEmpty() ? _fallback : caption,
+			session.user()->name(), _project, _number, EmojiIdFor(ref)),
+			Core::TextContext({ .session = &session }));
+		_counter->setText(QString::number(raw.size()) + u" / "_q + QString::number(_limit)
+			+ Extera::Text(u"   ·   **жирный**   [текст](ссылка)   @имя"_q,
+				u"   ·   **bold**   [text](link)   @name"_q));
+		_save->setDisabled(_saving || raw.size() > _limit
+			|| (caption == _original.trimmed() && _emoji == _originalEmoji));
+		if (!raw.isEmpty() || !_emoji.isEmpty()) {
+			_undoReset.reset();
+		}
+		if (_showUndo != _undoReset.has_value()) {
+			_showUndo = _undoReset.has_value();
+			_reset->setText(rpl::single(_showUndo
+				? Extera::Text(u"Вернуть"_q, u"Undo"_q)
+				: Extera::Text(u"Сбросить"_q, u"Reset"_q)));
+		}
+		_reset->setDisabled(_saving || (!_undoReset && raw.isEmpty() && _emoji.isEmpty()));
+		_choose->setDisabled(_saving);
+	}
+
+	void save() {
+		if (!active() || _saving || _field->getLastText().size() > _limit
+				|| (_field->getLastText().trimmed() == _original.trimmed() && _emoji == _originalEmoji)) {
+			return;
+		}
+		const auto caption = Content::Encode(_field->getLastText());
+		const auto reset = caption.isEmpty() && _emoji.isEmpty();
+		_saving = true;
+		_field->setEnabled(false);
+		_box->setCloseByEscape(false);
+		_box->showLoading(true);
+		updatePreview();
+		request(reset ? "DELETE" : "PUT", u"/api/ext/self"_q,
+			{ { u"caption"_q, caption }, { u"emoji"_q, _emoji } },
+			[=](int code, QJsonObject result) {
+				_saving = false;
+				_box->showLoading(false);
+				_box->setCloseByEscape(true);
+				if (code != 200 || IdFromJson(result.value(u"id"_q)) != qint64(_account.bare)) {
+					_field->setEnabled(true);
+					updatePreview();
+					_controller->showToast((code == 401 || code == 403)
+						? Extera::Text(u"Проверьте доступ и откройте редактор заново."_q,
+							u"Check your access and reopen the editor."_q)
+						: (code == 400)
+						? Extera::Text(u"Проверьте подпись и ссылки."_q, u"Check the caption and links."_q)
+						: Extera::Text(u"Не удалось сохранить. Попробуйте позже."_q,
+							u"Could not save. Try again later."_q));
+					return;
+				}
+				RefreshAfterEdit();
+				_controller->showToast(reset
+					? Extera::Text(u"Значок сброшен"_q, u"Badge reset"_q)
+					: Extera::Text(u"Значок сохранён"_q, u"Badge saved"_q));
+				_box->closeBox();
+			});
+	}
+
+	const not_null<Ui::GenericBox*> _box;
+	const base::weak_ptr<Window::SessionController> _controller;
+	const UserId _account;
+	const QString _project;
+	QString _fallback;
+	const int _number;
+	const QUrl _base = QUrl(ListUrl());
+	QNetworkAccessManager _network;
+	QByteArray _token;
+	Ui::FlatLabel *_status = nullptr;
+	Ui::FlatLabel *_preview = nullptr;
+	Ui::FlatLabel *_counter = nullptr;
+	Ui::SettingsButton *_choose = nullptr;
+	Ui::InputField *_field = nullptr;
+	QPointer<Ui::RoundButton> _retry, _save, _reset;
+	QString _original, _originalEmoji, _emoji, _defaultEmoji;
+	std::optional<std::pair<QString, QString>> _undoReset;
+	int _limit = 200;
+	bool _showUndo = false;
+	bool _saving = false;
+	bool _closed = false;
+};
+
 } // namespace
 
 void ShowAbout(
@@ -780,12 +1149,6 @@ void ShowAbout(
 	const auto custom = data.customText.find(key);
 	const auto hasCustom = (custom != end(data.customText))
 		&& !custom->second.isEmpty();
-	const auto template_ = hasCustom
-		? custom->second
-		: [&] {
-			const auto j = data.texts.find(level);
-			return (j != data.texts.end()) ? j->second : DefaultText(level);
-		}();
 	const auto levelProject = [&] {
 		if (const auto e = data.extraProject.find(key);
 			e != data.extraProject.end()) {
@@ -798,75 +1161,64 @@ void ShowAbout(
 		const auto fallback = DefaultProject(level);
 		return fallback.isEmpty() ? data.project : fallback;
 	}();
-	auto buttonText = QString();
-	auto buttonUrl = QString();
-	const auto ownButton = data.extraButton.find(key);
-	const auto supporter = (i->second.kind == Kind::Supporter)
-		&& !i->second.owner
-		&& ownButton == data.extraButton.end();
-	if (ownButton != data.extraButton.end()) {
-		buttonText = ownButton->second.first;
-		buttonUrl = ownButton->second.second;
-	} else if (!hasCustom
-		&& !supporter
-		&& level != u"owner"_q
-		&& level != u"developer"_q) {
-		const auto j = data.buttons.find(level);
-		if (j != data.buttons.end() && !j->second.second.isEmpty()) {
-			buttonText = j->second.first;
-			buttonUrl = j->second.second;
-		} else if (!data.bot.isEmpty() && level == u"client"_q) {
-			buttonText = Extera::Text(
-				u"Открыть бота"_q,
-				u"Open the bot"_q);
-			buttonUrl = u"https://t.me/"_q + data.bot;
+	const auto number = data.numbers.value(QString::number(key)).toInt();
+	const auto fallback = data.texts.contains(level) ? data.texts.at(level) : DefaultText(level);
+	auto buttons = std::vector<Content::Button>();
+	if (const auto j = data.extraButtons.find(key); j != data.extraButtons.end()) {
+		buttons = j->second;
+	}
+	const auto standard = data.buttons.find(level);
+	const auto allowDefault = !data.hideDefaultButton.contains(key)
+		&& (standard == data.buttons.end() || !standard->second.url.isEmpty());
+	if (allowDefault && standard != data.buttons.end()) {
+		const auto &action = standard->second;
+		if (std::none_of(buttons.begin(), buttons.end(), [&](const Content::Button &button) {
+			return button.url == action.url;
+		})) {
+			buttons.push_back(action);
+		}
+	} else if (allowDefault && buttons.empty() && !hasCustom && !data.bot.isEmpty()
+			&& level == u"client"_q) {
+		const auto link = Content::Link(u"https://t.me/"_q + data.bot);
+		if (!link.isEmpty()) {
+			buttons.push_back({ Extera::Text(u"Открыть бота"_q, u"Open bot"_q), link });
 		}
 	}
-	auto marked = QString(template_);
-	marked.replace(u"{name}"_q, u"**"_q + peer->name() + u"**"_q);
-	marked.replace(u"{project}"_q, u"**"_q + levelProject + u"**"_q);
-	auto markedText = TextWithEntities();
-	AppendBadgeMarkup(markedText, marked);
-	auto hasLinks = false;
-	for (const auto &entity : markedText.entities) {
-		if (entity.type() == EntityType::CustomUrl) {
-			hasLinks = true;
+	const auto showSupport = allowDefault && buttons.empty() && !hasCustom
+		&& (i->second.kind == Kind::Supporter || i->second.owner);
+	const auto editable = peer->isSelf() && (&peer->session() == &controller->session())
+		&& (i->second.owner || i->second.kind == Kind::Developer
+			|| i->second.kind == Kind::Supporter);
+	const auto caption = BadgeCaption(hasCustom ? custom->second : fallback,
+		peer->name(), levelProject, number,
+		EmojiIdFor(RefFor(key, i->second)));
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(Extera::Text(u"Значок HeartGram"_q, u"HeartGram badge"_q)));
+		box->setWidth(st::boxWideWidth);
+		const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box));
+		label->setMarkedText(caption, Core::TextContext({ .session = &controller->session() }));
+		label->setSelectable(true);
+		for (const auto &button : buttons) {
+			BadgeAction(box, button.text)->setClickedCallback([url = button.url] {
+				UrlClickHandler::Open(url);
+			});
 		}
-	}
-	auto config = Ui::Toast::Config{
-		.text = std::move(markedText),
-		.textContext = Core::TextContext({
-			.session = &controller->session(),
-		}),
-		.iconContent = HeartGramBadgeToastIcon(
-			peer,
-			Info::Profile::Badge::Content{
-				.badge = Info::Profile::BadgeType::ExteraCustom,
-				.emojiStatusId = EmojiStatusId{
-					.documentId = For(peer) ? For(peer)->emojiId : 0,
-				},
-			}),
-		.st = &st::exteraBadgeToast,
-		.adaptive = true,
-		.duration = (hasLinks ? 9 : 4) * crl::time(1000),
-	};
-	const auto toSupport = !hasCustom
-		&& (supporter || (level == u"owner"_q));
-	if (toSupport) {
-		Ayu::Ui::ShowToastWithAction(
-			std::move(config),
-			tr::lng_collectible_learn_more(tr::now),
-			[=] { ShowDonateInfo(controller); });
-	} else if (!buttonUrl.isEmpty()) {
-		Ayu::Ui::ShowToastWithAction(
-			std::move(config),
-			buttonText.isEmpty()
-				? Extera::Text(u"Открыть"_q, u"Open"_q)
-				: buttonText,
-			[=] { UrlClickHandler::Open(buttonUrl); });
-	} else {
-		controller->showToast(std::move(config));
-	}
+		if (showSupport) {
+			BadgeAction(box, tr::lng_collectible_learn_more(tr::now))->setClickedCallback([=] {
+				ShowDonateInfo(controller);
+			});
+		}
+		if (editable) {
+			box->addLeftButton(rpl::single(Extera::Text(
+				u"Изменить значок"_q, u"Edit badge"_q)), [=] {
+				box->closeBox();
+				controller->show(Box([=](not_null<Ui::GenericBox*> editor) {
+					new BadgeEditor(editor, controller, levelProject, fallback, number);
+				}));
+			});
+		}
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	}));
 }
 
 } // namespace ProjectBadges

@@ -746,9 +746,21 @@ void AddFallingEffects(SectionBuilder &builder, bool menu) {
 	}
 	const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
 	const auto steps = std::vector<int>{ 25, 50, 75, 100, 125, 150, 175, 200 };
-	AddSlider(builder, menu ? u"menu_effect_density"_q : u"wallpaper_density"_q, [] {
-		return rpl::single(Extera::Text(u"Количество частиц"_q, u"Particle density"_q));
+	AddSlider(builder, menu ? u"menu_effect_density"_q : u"wallpaper_density"_q, [=] {
+		return rpl::single(menu
+			? Extera::Text(u"Количество частиц"_q, u"Particle density"_q)
+			: Extera::Text(u"Частицы на обоях"_q, u"Wallpaper particle density"_q));
 	}, steps, {}, percent);
+	if (!menu) {
+		auto listSteps = steps;
+		listSteps.insert(listSteps.begin(), 0);
+		AddSlider(builder, u"wallpaper_dialogs_density"_q, [] {
+			return rpl::single(Extera::Text(
+				u"Частицы в списке чатов"_q, u"Chat list particle density"_q));
+		}, std::move(listSteps), {}, [=](int v) {
+			return v ? percent(v) : Extera::Text(u"Как на обоях"_q, u"Match wallpaper"_q);
+		});
+	}
 	AddSlider(builder, menu ? u"menu_effect_speed"_q : u"wallpaper_speed"_q, [] {
 		return rpl::single(Extera::Text(u"Скорость движения"_q, u"Motion speed"_q));
 	}, steps, {}, percent);
@@ -1987,7 +1999,7 @@ void BindThemeSample(
 	}
 	Config().changes() | rpl::on_next([=](const QString &changed) {
 		if (changed.startsWith(u"monet_"_q) || changed.startsWith(u"bubble_"_q)
-				|| changed.startsWith(u"wallpaper_"_q)
+				|| (changed.startsWith(u"wallpaper_"_q) && changed != u"wallpaper_dialogs_density"_q)
 				|| changed.startsWith(u"chat_highlight_"_q)
 				|| (chatHighlight && changed.startsWith(u"md3_"_q))) {
 			raw->update();
@@ -2370,7 +2382,7 @@ void BuildThemeEditor(SectionBuilder &builder) {
 				u"wallpaper_dim"_q, u"wallpaper_tint"_q,
 				u"wallpaper_blur"_q, u"wallpaper_effect"_q,
 				u"wallpaper_over_messages"_q, u"wallpaper_in_dialogs"_q,
-				u"wallpaper_density"_q, u"wallpaper_speed"_q,
+				u"wallpaper_density"_q, u"wallpaper_dialogs_density"_q, u"wallpaper_speed"_q,
 			});
 	});
 	AddAbout(builder, rpl::single(Extera::Text(

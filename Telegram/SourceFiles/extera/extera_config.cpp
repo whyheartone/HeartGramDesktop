@@ -62,6 +62,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"wallpaper_over_messages"_q, false },
 		{ u"wallpaper_in_dialogs"_q, false },
 		{ u"wallpaper_density"_q, 100 },
+		{ u"wallpaper_dialogs_density"_q, 0 }, // Follow the wallpaper until overridden.
 		{ u"wallpaper_speed"_q, 100 },
 		{ u"menu_effect"_q, 4 }, // Follow Telegram's seasonal schedule.
 		{ u"menu_effect_density"_q, 100 },
@@ -315,6 +316,8 @@ void Config::refreshAppearance() {
 		|| (intValue(u"wallpaper_filter"_q) > 0 && intValue(u"wallpaper_intensity"_q) > 0);
 	_wallpaperEffect = std::clamp(intValue(u"wallpaper_effect"_q), 0, 5);
 	_wallpaperDensity = std::clamp(intValue(u"wallpaper_density"_q), 25, 200);
+	const auto listDensity = intValue(u"wallpaper_dialogs_density"_q);
+	_chatListDensity = (listDensity > 0) ? std::clamp(listDensity, 25, 200) : _wallpaperDensity;
 	_wallpaperSpeed = std::clamp(intValue(u"wallpaper_speed"_q), 25, 200);
 	_wallpaperDim = std::clamp(intValue(u"wallpaper_dim"_q), 0, 100);
 	_wallpaperTint = std::clamp(intValue(u"wallpaper_tint"_q), 0, 40);
@@ -400,7 +403,10 @@ void Config::set(const QString &key, QJsonValue value) {
 			|| key.startsWith(u"md3_menu_"_q) || key == u"weak_device_mode"_q
 			|| key == u"am_reduce_motion"_q) {
 		refreshAppearance();
-		QueueAppearanceUpdate();
+		// The list overlay subscribes directly. Leave the chat wallpaper alone.
+		if (key != u"wallpaper_dialogs_density"_q) {
+			QueueAppearanceUpdate();
+		}
 	} else if (key.startsWith(u"inline"_q)) {
 		_inlineHighlights = boolValue(u"inline_highlights"_q);
 		++_inlineRevision;

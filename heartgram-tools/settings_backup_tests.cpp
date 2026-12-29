@@ -15,6 +15,8 @@ int main() {
 		{ u"wallpaper_filter"_s, 0 },
 		{ u"wallpaper_intensity"_s, 100 },
 		{ u"wallpaper_effect"_s, 0 },
+		{ u"wallpaper_density"_s, 100 },
+		{ u"wallpaper_dialogs_density"_s, 0 },
 		{ u"menu_effect"_s, 4 },
 		{ u"menu_effect_density"_s, 100 },
 		{ u"wallpaper_speed"_s, 100 },
@@ -38,6 +40,8 @@ int main() {
 		{ u"wallpaper_video"_s, u"local.mp4"_s },
 		{ u"wallpaper_filter"_s, 12 },
 		{ u"wallpaper_effect"_s, 2 },
+		{ u"wallpaper_density"_s, 175 },
+		{ u"wallpaper_dialogs_density"_s, 25 },
 		{ u"menu_effect"_s, 3 },
 		{ u"menu_effect_density"_s, 75 },
 		{ u"player_font"_s, u"Test font"_s },
@@ -53,7 +57,7 @@ int main() {
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
 	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
 	const auto result = Read(defaults, data);
-	assert(result.size() == 16);
+	assert(result.size() == 18);
 	assert(Read(defaults, R"({"wallpaper_video":"local.mp4"})").isEmpty());
 	assert(result.value(u"wallpaper_filter"_s).toInt() == 12);
 	assert(result.value(u"wallpaper_intensity"_s).toInt() == 100);
@@ -61,6 +65,10 @@ int main() {
 	assert(!result.contains(u"player_window_geometry"_s));
 	assert(Read(defaults, R"({"player_window_geometry":"other"})").isEmpty());
 	assert(result.value(u"wallpaper_effect"_s).toInt() == 2);
+	assert(result.value(u"wallpaper_density"_s).toInt() == 175);
+	assert(result.value(u"wallpaper_dialogs_density"_s).toInt() == 25);
+	assert(Read(defaults, Export(defaults, {})).value(u"wallpaper_dialogs_density"_s)
+		== QJsonValue(0));
 	assert(result.value(u"menu_effect"_s).toInt() == 3);
 	assert(result.value(u"menu_effect_density"_s).toInt() == 75);
 	assert(result.value(u"wallpaper_speed"_s).toInt() == 100);

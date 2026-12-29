@@ -2383,6 +2383,7 @@ PRIVATE
     extera/extera_wallpaper.h
     extera/extera_wallpaper.cpp
     extera/extera_badges.cpp
+    ayu/features/project_badges/badge_content.h
     ayu/features/project_badges/project_badges.cpp
     ayu/features/project_badges/project_badges.h
     extera/extera_badges.h
