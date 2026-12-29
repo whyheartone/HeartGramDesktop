@@ -71,13 +71,14 @@ class _DispatchQueue:
 
     def postRunnable(self, fn, delay=0):
         callback = _compat.bind_callback(fn)
+        key = _compat.callback_key(fn)
         origin = _compat._invocation.get()
         owner = origin[0].id if origin else None
         due = time.monotonic() + min(max(0, int(delay or 0)), 2147483647) / 1000
         with self._wake:
             if len(self._pending) >= 1024:
                 raise RuntimeError(f"{self.name} is full")
-            heapq.heappush(self._pending, (due, next(self._sequence), owner, fn, callback))
+            heapq.heappush(self._pending, (due, next(self._sequence), owner, key, callback))
             if not self._running:
                 self._running = True
                 try:
@@ -90,7 +91,8 @@ class _DispatchQueue:
         return True
 
     def cancelRunnable(self, fn):
-        self._remove(lambda entry: entry[3] is fn)
+        key = _compat.callback_key(fn)
+        self._remove(lambda entry: entry[3] == key)
 
     def _remove(self, matches):
         with self._wake:
@@ -387,13 +389,15 @@ class NotificationCenter:
         origin = _compat._invocation.get()
         if not origin or not _hooks._active(origin[0].id, origin[1]):
             return
-        key = (self.currentAccount, int(event), id(observer))
-        _hooks._observers[key] = (origin[1], observer)
-        _hooks.refresh()
+        key = (self.currentAccount, int(event), _compat.callback_key(observer))
+        if key not in _hooks._observers:
+            _hooks._observers[key] = (origin[1], observer)
+            _hooks.refresh()
 
     def removeObserver(self, observer, event):
-        _hooks._observers.pop((self.currentAccount, int(event), id(observer)), None)
-        _hooks.refresh()
+        key = (self.currentAccount, int(event), _compat.callback_key(observer))
+        if _hooks._observers.pop(key, None) is not None:
+            _hooks.refresh()
 
     def postNotificationName(self, event, *args):
         account = self.currentAccount
@@ -404,7 +408,8 @@ class NotificationCenter:
         def post(name, values):
             for key, entry in list(_hooks._observers.items()):
                 plugin, target = entry
-                if key[0] not in (None, -1, account) or key[1] != name or key not in _hooks._observers:
+                if (key[0] not in (None, -1, account) or key[1] != name
+                        or _hooks._observers.get(key) is not entry):
                     continue
                 record = _hooks._owner(plugin)
                 if record:

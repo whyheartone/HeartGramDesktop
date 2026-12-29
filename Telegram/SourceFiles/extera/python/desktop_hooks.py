@@ -495,8 +495,20 @@ def _validate_outgoing(value):
             raise ValueError("invalid message")
     else:
         return
+    # Reject malformed data inside this handler's rollback boundary. Qt reads
+    # a UTF-8 JSON string, so lone UTF-16 surrogates cannot cross the bridge.
+    value.message.encode("utf-8")
     if value.entities is not None and not isinstance(value.entities, (list, tuple)):
         raise ValueError("invalid entities")
+    if value.entities:
+        for row in _compat.entities_to_list(value.entities):
+            if (len(row) not in (3, 4) or not isinstance(row[0], str)
+                    or not isinstance(row[1], int) or not isinstance(row[2], int)
+                    or (len(row) == 4 and not isinstance(row[3], str))):
+                raise ValueError("invalid entity")
+            row[0].encode("utf-8")
+            if len(row) == 4:
+                row[3].encode("utf-8")
 
 
 def invoke(key, receiver, args, original, peer=None):
@@ -505,6 +517,10 @@ def invoke(key, receiver, args, original, peer=None):
     if not entries or host._safe_mode or key in _running.get():
         return original(*args)
     stack = []
+    # Android methods may return void, false or a numeric request ID. Here
+    # only a typed envelope can reach the original Desktop send operation.
+    outgoing = key[0] in ("SendMessagesHelper", "ConnectionsManager")
+    envelope = type(args[0]) if outgoing else None
     param = HookParam(None, receiver, args)
     scope = _running.set(_running.get() + (key,))
     try:
@@ -519,7 +535,7 @@ def invoke(key, receiver, args, original, peer=None):
             rollback = None
             try:
                 if all(_accept(rule, param) for rule in pre):
-                    if key[0] in ("SendMessagesHelper", "ConnectionsManager"):
+                    if outgoing:
                         rollback = copy.deepcopy(param.args)
                     elif key == ("SendMessagesHelper$SendMessageParams", "<init>"):
                         rollback = copy.deepcopy(vars(receiver))
@@ -528,8 +544,14 @@ def invoke(key, receiver, args, original, peer=None):
                     elif before:
                         _compat.call_plugin(record, peer, before, param)
                     if isinstance(rollback, dict):
+                        if not isinstance(param.args, (list, tuple)) or len(param.args) != len(args):
+                            raise ValueError("invalid constructor arguments")
                         _validate_outgoing(receiver)
-                    elif rollback is not None and not param.returnEarly:
+                    elif outgoing and param.returnEarly:
+                        if not isinstance(param._result, envelope):
+                            param._result = None
+                        _validate_outgoing(param._result)
+                    elif rollback is not None:
                         if (not isinstance(param.args, (list, tuple)) or len(param.args) != len(rollback)
                                 or not isinstance(param.args[0], type(rollback[0]))):
                             raise ValueError("invalid method arguments")
@@ -559,14 +581,19 @@ def invoke(key, receiver, args, original, peer=None):
             snapshot = None
             try:
                 if all(_accept(rule, param) for rule in conditions):
-                    if key[0] in ("SendMessagesHelper", "ConnectionsManager"):
+                    if outgoing:
                         saved = (copy.deepcopy(param._result), param._throwable)
                     elif key == ("SendMessagesHelper$SendMessageParams", "<init>"):
                         snapshot = copy.deepcopy(vars(receiver))
                     _compat.call_plugin(record, peer, after, param)
                     if snapshot is not None:
                         _validate_outgoing(receiver)
-                    elif key[0] in ("SendMessagesHelper", "ConnectionsManager"):
+                    elif outgoing:
+                        # An after-hook's request ID is not a request rewrite.
+                        # It also cannot bring back an already consumed command.
+                        if saved[0] is None or (param._result is not None
+                                                and not isinstance(param._result, envelope)):
+                            param._result = saved[0]
                         _validate_outgoing(param._result)
             except BaseException:
                 if snapshot is not None:

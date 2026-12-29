@@ -46,15 +46,17 @@ def _cancel_tasks(plugin_id):
 
 
 def cancel_run_on_ui_thread(fn):
-    for token, (_, original, _) in list(_jobs.items()):
-        if original is fn:
+    key = _compat.callback_key(fn)
+    for token, (_, registered, _) in list(_jobs.items()):
+        if registered == key:
             _jobs.pop(token, None)
 
 
 def run_on_ui_thread(fn: Callable, delay: int = 0):
     origin = _compat._invocation.get()
     token = next(_sequence)
-    _jobs[token] = (origin[0].id if origin else None, fn, _compat.bind_callback(fn))
+    _jobs[token] = (origin[0].id if origin else None,
+                    _compat.callback_key(fn), _compat.bind_callback(fn))
     try:
         _extera.run_on_main(lambda: _run(token), max(0, int(delay or 0)))
     except BaseException:

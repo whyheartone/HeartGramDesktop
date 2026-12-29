@@ -1208,6 +1208,122 @@ class Consumer(BasePlugin):
         offender.add_on_send_message_hook(priority=300)
         self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
 
+    def test_mobile_scalar_return_early_consumes_without_sending(self):
+        from base_plugin import MethodReplacement
+        plugin, = self.hook_fixture()
+        send = ("SendMessagesHelper", "sendMessage")
+        request = ("ConnectionsManager", "sendRequest")
+        for value in (0, False, 7, None):
+            with self.subTest(value=value):
+                def consume(p):
+                    p.setResult(value)
+                token = plugin.hook_method(send, before=consume)
+                self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+                token.unhook()
+                token = plugin.hook_method(request, before=consume)
+                self.assertTrue(call("typing_hook", peer=7, account=3))
+                self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+                token.unhook()
+        class Stop(MethodReplacement):
+            def replace_hooked_method(self, p):
+                return False
+        plugin.hook_method(send, Stop())
+        self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+
+    def test_android_after_request_id_cannot_undo_command_cancellation(self):
+        from base_plugin import HookResult
+        plugin, = self.hook_fixture()
+        plugin.add_on_send_message_hook()
+        def rewrite(account, params):
+            if params.message == ".private":
+                return HookResult("CANCEL")
+            params.message += "!"
+            return HookResult("MODIFY", params=params)
+        plugin.on_send_message_hook = rewrite
+        plugin.hook_method(("SendMessagesHelper", "sendMessage"), after=lambda p: p.setResult(False))
+        plugin.hook_method(("ConnectionsManager", "sendRequest"), after=lambda p: p.setResult(42))
+        self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+        self.assertEqual(call("send_hook", text="test", peer=7), {"strategy": "modify", "text": "test!"})
+        self.assertFalse(call("typing_hook", peer=7))
+
+    def test_invalid_constructor_and_entity_edits_are_rolled_back(self):
+        from base_plugin import HookResult
+        bad, normal = self.hook_fixture("next_command")
+        site = ("SendMessagesHelper$SendMessageParams", "<init>")
+        def invalid_constructor(p):
+            p.thisObject.message = "not valid"
+            p.args.append("extra")
+        bad.hook_method(site, before=invalid_constructor)
+        normal.add_on_send_message_hook()
+        def command(account, params):
+            if params.message == ".private":
+                return HookResult("CANCEL")
+        normal.on_send_message_hook = command
+        bad.add_hook("TL_messages_sendMessage")
+        for invalid in (_compat.TLRPC.TL_messageEntityBold(offset="abc", length=1),
+                        ["url", 1, 2, object()], ["url", 0, 1, "\ud800"]):
+            def broken(name, account, request):
+                request.message = "discard this edit"
+                request.entities.add(invalid)
+                return HookResult("MODIFY", request=request)
+            bad.pre_request_hook = broken
+            self.assertEqual(call("send_hook", text=".private", peer=7), {"strategy": "cancel"})
+            self.assertEqual(call("send_hook", text="test", peer=7), {"strategy": "default"})
+        def broken_text(name, account, request):
+            request.message = "\udfff"
+            return HookResult("MODIFY", request=request)
+        bad.pre_request_hook = broken_text
+        self.assertEqual(call("send_hook", text="test", peer=7), {"strategy": "default"})
+
+    def test_mobile_observers_are_unique_per_bound_method_and_plugin(self):
+        first, second = self.hook_fixture("second_test")
+        one, two = (host._records[p.id] for p in (first, second))
+        center = client.get_notification_center(3)
+        seen = []
+        class Listener:
+            def receive(self, event, account, args):
+                seen.append((_compat._invocation.get()[0].id, account, event))
+        listener = Listener()
+        event = center.didReceiveNewMessages
+        for record in (one, one, two):
+            _compat.call_plugin(record, None, center.addObserver, listener.receive, event)
+        center.postNotificationName(event, 7, [])
+        self.assertEqual(seen, [(first.id, 3, event), (second.id, 3, event)])
+        seen.clear()
+        _compat.call_plugin(one, None, center.removeObserver, listener.receive, event)
+        center.postNotificationName(event, 8, [])
+        self.assertEqual(seen, [(second.id, 3, event)])
+        _compat.call_plugin(two, None, center.removeObserver, listener.receive, event)
+        center.postNotificationName(event, 9, [])
+        self.assertEqual(len(seen), 1)
+
+    def test_cancel_bound_methods_on_background_and_ui_queues(self):
+        import android_utils as ui
+        first, second = self.hook_fixture("second_test")
+        one, two = (host._records[p.id] for p in (first, second))
+        tasks = self.capture_ui()
+        queue = client.get_queue_by_name(client.EXTERNAL_NETWORK_QUEUE)
+        seen = []
+        class Listener:
+            def invoke(self):
+                seen.append(_compat._invocation.get()[0].id)
+        listener = Listener()
+        for record in (one, two):
+            _compat.call_plugin(record, None, ui.run_on_ui_thread, listener.invoke, 500)
+            _compat.call_plugin(record, None, queue.postRunnable, listener.invoke, 60000)
+        _compat.call_plugin(one, None, ui.cancel_run_on_ui_thread, listener.invoke)
+        _compat.call_plugin(one, None, queue.cancelRunnable, listener.invoke)
+        for _ in range(2):
+            tasks.get(timeout=2)()
+        self.assertEqual(seen, [second.id])
+        self.assertEqual(len(queue._pending), 1)
+        _compat.call_plugin(two, None, queue.cancelRunnable, listener.invoke)
+        self.assertFalse(queue._pending)
+        _compat.call_plugin(one, None, ui.run_on_ui_thread, seen.clear, 500)
+        _compat.call_plugin(one, None, ui.cancel_run_on_ui_thread, seen.clear)
+        tasks.get(timeout=2)()
+        self.assertEqual(seen, [second.id])
+
 
 if __name__ == "__main__":
     unittest.main()

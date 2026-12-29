@@ -1526,6 +1526,19 @@ def bind_callback(fn):
     return run
 
 
+def callback_key(fn):
+    # Every lookup of obj.method creates a fresh bound method. The stored
+    # callback holds its receiver alive, so identity is stable until removal.
+    # Do not call arbitrary plugin __eq__ or __hash__ while holding queue locks.
+    origin = _invocation.get()
+    owner = id(origin[1]) if origin else None
+    if inspect.ismethod(fn):
+        return owner, id(fn.__self__), id(fn.__func__)
+    if inspect.isbuiltin(fn):
+        return owner, id(fn.__self__), fn.__name__
+    return owner, id(fn)
+
+
 def call_listener(fn, *args):
     # A TypeError inside a callback must not execute that callback twice.
     try:
