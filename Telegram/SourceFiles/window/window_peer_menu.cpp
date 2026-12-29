@@ -1914,24 +1914,32 @@ void Filler::fillChatsListActions() {
 	if (channel && channel->isCommunity()) {
 		fillCommunityChatsListActions();
 		return;
-	} else if (!_peer || !_peer->isForum()) {
+	}
+	const auto forum = _peer ? _peer->forum() : nullptr;
+	if (!forum) {
 		return;
 	}
 	addCreateTopic();
 	addInfo();
 	addViewAsMessages();
-	const auto &all = _peer->forum()->topicsList()->indexed()->all();
+	const auto &all = forum->topicsList()->indexed()->all();
 	if (all.size() > kTopicsSearchMinCount) {
 		addSearchTopics();
 	}
 	addManageChat();
-	addNewMembers();
-	addBoostChat();
-	addVideoChat();
+	// Bots can host topics too, but have no channel membership or boosts.
+	if (channel) {
+		addNewMembers();
+		addBoostChat();
+		addVideoChat();
+	}
 	addExportChat();
+	if (!channel) {
+		return;
+	}
 	_addAction(PeerMenuCallback::Args{ .isSeparator = true });
 	addReport();
-	if (_peer->asChannel()->amIn()) {
+	if (channel->amIn()) {
 		addLeaveChat();
 	} else {
 		addJoinChat();
@@ -1980,6 +1988,13 @@ void Filler::fillContextMenuActions(Fn<void()> selectChat) {
 	addToggleUnreadMark();
 	addToggleTopicClosed();
 	addToggleFolder();
+	if (_peer && !_topic && Extera::Streamer::Active()) {
+		const auto controller = _controller;
+		const auto peer = _peer;
+		_addAction(tr::lng_extera_streamer_mode(tr::now), [=] {
+			Extera::Streamer::ShowExceptionSettings(controller, peer);
+		}, &st::menuIconLock);
+	}
 	if (const auto user = _peer->asUser()) {
 		if (!user->isContact()) {
 			addBlockUser();

@@ -2,10 +2,12 @@
 
 #include "core/application.h"
 #include "data/data_changes.h"
+#include "data/data_chat_filters.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "extera/extera_config.h"
+#include "extera/extera_text.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
@@ -24,11 +26,9 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QPointer>
+#include <QtCore/QSet>
 #include <QtWidgets/QApplication>
-
-#ifdef Q_OS_WIN
-#include <windows.h>
-#endif
 
 namespace Extera::Streamer {
 namespace {
@@ -42,52 +42,11 @@ namespace {
 }
 
 [[nodiscard]] int Choice(const QString &key, int shown, int full) {
-	return !Active() ? shown : Full() ? full : Int(key);
-}
-
-class CaptureFilter final : public QObject {
-public:
-	using QObject::QObject;
-
-protected:
-	bool eventFilter(QObject *object, QEvent *event) override;
-
-};
-
-[[nodiscard]] int CaptureMode() {
-	return Active() ? Int(u"streamer_capture"_q) : 0;
-}
-
-void ApplyCapture(QWidget *widget) {
-#ifdef Q_OS_WIN
-	if (!widget || !widget->isWindow() || !widget->internalWinId()) {
-		return;
+	if (!Active()) {
+		return shown;
 	}
-	const auto mode = CaptureMode();
-	const auto affinity = (mode == 1)
-		? DWORD(0x00000001)
-		: (mode == 2)
-		? DWORD(0x00000011)
-		: DWORD(0x00000000);
-	SetWindowDisplayAffinity(HWND(widget->internalWinId()), affinity);
-#endif
-}
-
-void ApplyCaptureAll() {
-	for (const auto widget : QApplication::topLevelWidgets()) {
-		ApplyCapture(widget);
-	}
-}
-
-bool CaptureFilter::eventFilter(QObject *object, QEvent *event) {
-	if (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange) {
-		if (const auto widget = qobject_cast<QWidget*>(object)) {
-			if (widget->isWindow()) {
-				ApplyCapture(widget);
-			}
-		}
-	}
-	return false;
+	const auto value = Int(key);
+	return (Full() || value < 0 || value > shown) ? full : value;
 }
 
 [[nodiscard]] QString TypeKey(ChatType type) {
@@ -119,6 +78,21 @@ bool CaptureFilter::eventFilter(QObject *object, QEvent *event) {
 	return String(key).split(',', Qt::SkipEmptyParts);
 }
 
+// Dialog rows consult these lists on every repaint. Parse only on changes.
+[[nodiscard]] rpl::producer<QSet<quint64>> ExceptionIds(const QString &key) {
+	return Config::Instance().stringChanges(key) | rpl::map([](const QString &value) {
+		auto result = QSet<quint64>();
+		for (const auto &part : value.split(',', Qt::SkipEmptyParts)) {
+			auto ok = false;
+			const auto id = part.toULongLong(&ok);
+			if (ok && id) {
+				result.insert(id);
+			}
+		}
+		return result;
+	});
+}
+
 void SaveExceptionList(const QString &key, const QStringList &list) {
 	Config::Instance().setString(key, list.join(','));
 }
@@ -144,11 +118,10 @@ void Apply() {
 	for (const auto widget : QApplication::topLevelWidgets()) {
 		widget->update();
 	}
-	ApplyCaptureAll();
 }
 
 [[nodiscard]] const QImage &PreviewAvatar() {
-	static const auto result = QImage(u":/gui/art/devpfpprew.jpg"_q);
+	static const auto result = QImage(u":/gui/art/heartgram_icons/sunset.png"_q);
 	return result;
 }
 
@@ -217,7 +190,7 @@ void PaintPreview(QPainter &p, QRect rect) {
 		p,
 		HideAvatar() ? Avatar() : PreviewAvatar(),
 		QRect(left, top, photo, photo));
-	drawText(top, HideName() ? Name() : u"метавка"_q, false);
+	drawText(top, HideName() ? Name() : Text(u"Саша"_q, u"Alex"_q), false);
 	auto y = top + line;
 	switch (Phone()) {
 	case PhoneMode::Unknown:
@@ -239,7 +212,7 @@ void PaintPreview(QPainter &p, QRect rect) {
 	case UsernameMode::Hidden:
 		break;
 	case UsernameMode::Shown:
-		drawText(y, u"@metawka"_q, true);
+		drawText(y, u"@example"_q, true);
 		y += line;
 		break;
 	}
@@ -298,7 +271,7 @@ void PaintPreview(QPainter &p, QRect rect) {
 				Avatar(),
 				QRect(left, channelTop, photo, photo));
 		},
-		u"@desktopExtera"_q,
+		u"@heartgramclient"_q,
 		tr::lng_extera_streamer_preview_channel(tr::now));
 }
 
@@ -312,7 +285,7 @@ void AddToggleRow(
 			container,
 			std::move(title),
 			st::settingsButtonNoIcon));
-	button->toggleOn(rpl::single(Bool(key)));
+	button->toggleOn(Config::Instance().boolChanges(key));
 	button->toggledChanges(
 	) | rpl::on_next([=](bool value) {
 		Config::Instance().setBool(key, value);
@@ -327,8 +300,8 @@ void AddChoiceRow(
 		rpl::producer<QString> title,
 		std::vector<QString> options,
 		Fn<void()> changed) {
-	const auto value = container->lifetime().make_state<
-		rpl::variable<int>>(Int(key));
+	const auto value = std::make_shared<rpl::variable<int>>(
+		std::clamp(Int(key), 0, int(options.size()) - 1));
 	const auto button = container->add(
 		object_ptr<Ui::SettingsButton>(
 			container,
@@ -432,7 +405,7 @@ void ShowExceptionsBox(
 } // namespace
 
 bool Active() {
-	return Bool(u"streamer_mode"_q);
+	return Config::Instance().boolValue(u"streamer_mask"_q);
 }
 
 bool HideName() {
@@ -445,6 +418,38 @@ bool HideAvatar() {
 
 bool HideProfile() {
 	return Option(u"streamer_profile"_q);
+}
+
+bool HideArchivePreview() {
+	// One cached preview can contain names from several different chats.
+	return Active() && (Full()
+		|| Bool(u"streamer_private_name"_q)
+		|| Bool(u"streamer_bots_name"_q)
+		|| Bool(u"streamer_groups_name"_q)
+		|| Bool(u"streamer_channels_name"_q)
+		|| !String(u"streamer_hidden"_q).isEmpty());
+}
+
+// Render-only. Editing, saving and sharing folders must keep the original title.
+Data::ChatFilterTitle FolderTitle(const Data::ChatFilter &filter) {
+	if (!filter.id() || !Option(u"streamer_folders"_q)) {
+		return filter.title();
+	}
+	return {
+		.text = { Text(u"Папка %1"_q, u"Folder %1"_q).arg(filter.id()) },
+		.isStatic = true,
+	};
+}
+
+rpl::producer<> FolderVisibilityChanges() {
+	const auto &config = Config::Instance();
+	return rpl::combine(
+		config.boolChanges(u"streamer_mask"_q),
+		config.boolChanges(u"streamer_full"_q),
+		config.boolChanges(u"streamer_folders"_q)
+	) | rpl::map([](bool active, bool full, bool folders) {
+		return active && (full || folders);
+	}) | rpl::distinct_until_changed() | rpl::skip(1) | rpl::to_empty;
 }
 
 PhoneMode Phone() {
@@ -478,10 +483,13 @@ ChatType TypeOf(not_null<PeerData*> peer) {
 }
 
 Exception ExceptionFor(not_null<PeerData*> peer) {
-	const auto id = QString::number(peer->id.value);
-	if (ExceptionList(u"streamer_shown"_q).contains(id)) {
+	static const auto shown = rpl::variable<QSet<quint64>>(
+		ExceptionIds(u"streamer_shown"_q));
+	static const auto hidden = rpl::variable<QSet<quint64>>(
+		ExceptionIds(u"streamer_hidden"_q));
+	if (shown.current().contains(peer->id.value)) {
 		return Exception::Shown;
-	} else if (ExceptionList(u"streamer_hidden"_q).contains(id)) {
+	} else if (hidden.current().contains(peer->id.value)) {
 		return Exception::Hidden;
 	}
 	return Exception::None;
@@ -516,11 +524,11 @@ ChatHide ForPeer(not_null<PeerData*> peer) {
 }
 
 QString Name() {
-	return u"exteraDesktop"_q;
+	return u"HeartGram"_q;
 }
 
 const QImage &Avatar() {
-	static const auto result = QImage(u":/gui/art/exteradesktop.png"_q);
+	static const auto result = QImage(u":/gui/art/heartgram_icons/midnight.png"_q);
 	return result;
 }
 
@@ -543,14 +551,23 @@ void Refresh() {
 	Apply();
 }
 
-void Start() {
-	static auto started = false;
-	if (started) {
-		return;
-	}
-	started = true;
-	qApp->installEventFilter(new CaptureFilter(qApp));
-	ApplyCaptureAll();
+void ShowExceptionSettings(
+		not_null<Window::SessionController*> controller,
+		not_null<PeerData*> peer) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		SingleChoiceBox(box, {
+			.title = tr::lng_extera_streamer_mode(),
+			.options = {
+				tr::lng_extera_streamer_by_type(tr::now),
+				tr::lng_extera_streamer_always_show(tr::now),
+				tr::lng_extera_streamer_always_hide(tr::now),
+			},
+			.initialSelection = int(ExceptionFor(peer)),
+			.callback = [=](int index) {
+				SetException(peer, Exception(index));
+			},
+		});
+	}));
 }
 
 void ShowSettings(not_null<Window::SessionController*> controller) {
@@ -566,37 +583,28 @@ void ShowSettings(not_null<Window::SessionController*> controller) {
 			auto p = QPainter(preview);
 			PaintPreview(p, preview->rect());
 		}, preview->lifetime());
-		const auto dirty = std::make_shared<bool>(false);
-		const auto changed = [=] {
-			*dirty = true;
-			preview->update();
-		};
-		box->boxClosing() | rpl::on_next([=] {
-			if (*dirty) {
-				Apply();
+		const auto changed = [weak = QPointer<Ui::RpWidget>(preview)] {
+			if (weak) {
+				weak->update();
 			}
-		}, box->lifetime());
+			Apply();
+		};
 
 		AddToggleRow(
 			content,
-			u"streamer_mode"_q,
+			u"streamer_mask"_q,
 			tr::lng_extera_streamer_mode(),
-			changed);
+			[=] { preview->update(); });
 		AddToggleRow(
 			content,
 			u"streamer_full"_q,
 			tr::lng_extera_streamer_full_mode(),
 			changed);
-		AddChoiceRow(content, controller, u"streamer_capture"_q,
-			tr::lng_extera_streamer_capture(),
-			{
-				tr::lng_extera_streamer_capture_shown(tr::now),
-				tr::lng_extera_streamer_capture_black(tr::now),
-				tr::lng_extera_streamer_capture_hidden(tr::now),
-			},
+		AddToggleRow(
+			content,
+			u"streamer_folders"_q,
+			rpl::single(Text(u"Скрыть названия папок"_q, u"Hide folder names"_q)),
 			changed);
-		Ui::AddDividerText(content, tr::lng_extera_streamer_capture_about());
-
 		Ui::AddDivider(content);
 		Ui::AddSkip(content);
 		Ui::AddSubsectionTitle(

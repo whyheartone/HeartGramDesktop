@@ -33,6 +33,10 @@ int main() {
 		{ u"player_mini_lyrics_animation"_s, 0 },
 		{ u"player_font"_s, QString() },
 		{ u"plugins_safe_mode"_s, false },
+		{ u"plugins_enabled"_s, true },
+		{ u"streamer_mask"_s, false },
+		{ u"streamer_name"_s, true },
+		{ u"streamer_hidden"_s, QString() },
 		{ u"ai_chat_key"_s, QString() },
 		{ u"wsproxy_secret"_s, QString() },
 		{ u"feed_hidden"_s, QString() },
@@ -49,6 +53,10 @@ int main() {
 		{ u"player_window_geometry"_s, u"local"_s },
 		{ u"player_mini_lyrics_animation"_s, 2 },
 		{ u"plugins_safe_mode"_s, true },
+		{ u"plugins_enabled"_s, false },
+		{ u"streamer_mask"_s, true },
+		{ u"streamer_name"_s, false },
+		{ u"streamer_hidden"_s, u"123"_s },
 		{ u"ai_chat_key"_s, u"local"_s },
 		{ u"wsproxy_secret"_s, u"local"_s },
 		{ u"feed_hidden"_s, u"123"_s },
@@ -56,6 +64,11 @@ int main() {
 	};
 	const auto data = Export(defaults, source);
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
+	assert(!data.contains("plugins_enabled") && !data.contains("streamer_"));
+	assert(Read(defaults, R"({"plugins_enabled":true,"plugins_safe_mode":false})").isEmpty());
+	assert(Read(defaults, R"({"streamer_mask":false,"streamer_name":false})").isEmpty());
+	const auto mixed = Read(defaults, R"({"streamer_mask":false,"wallpaper_filter":2})");
+	assert(mixed.size() == 1 && mixed.value(u"wallpaper_filter"_s).toInt() == 2);
 	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
 	const auto result = Read(defaults, data);
 	assert(result.size() == 19);

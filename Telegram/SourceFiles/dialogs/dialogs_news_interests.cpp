@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/ui_integration.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_chat_filters.h"
+#include "extera/extera_streamer.h"
 #include "data/data_session.h"
 #include "dialogs/ui/dialogs_news_row.h"
 #include "lang/lang_keys.h"
@@ -543,7 +544,7 @@ void NewsFoldersSelector::refresh(const base::flat_set<int> &saved) {
 		const auto id = filter.id();
 		auto pill = base::make_unique_q<NewsPill>(
 			this,
-			filter.title(),
+			Extera::Streamer::FolderTitle(filter),
 			session,
 			paused);
 		pill->setClickedCallback([=] {
@@ -838,7 +839,9 @@ NewsSourcesBlock::NewsSourcesBlock(
 	_content = selector;
 	setHeading(tr::lng_news_sources_folders());
 
-	controller->session().data().chatsFilters().changed(
+	rpl::merge(
+		controller->session().data().chatsFilters().changed(),
+		Extera::Streamer::FolderVisibilityChanges()
 	) | rpl::on_next([=] {
 		selector->refresh({});
 		auto chosen = base::flat_set<int>();

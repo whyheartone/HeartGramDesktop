@@ -147,7 +147,6 @@ using Phrase = tr::phrase<>;
 		u"app_icon"_q,
 		u"menu_repeat"_q,
 		u"menu_details"_q,
-		u"streamer_mode"_q,
 	};
 	return keys.contains(key);
 }
@@ -1319,7 +1318,7 @@ void AddStreamerRow(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 	const auto &st = st::exteraButtonWithSubtitle;
 	const auto button = builder.addButton({
-		.id = u"extera/streamer_mode"_q,
+		.id = u"extera/streamer_mask"_q,
 		.title = tr::lng_extera_streamer_mode(),
 		.st = &st,
 		.onClick = [=] {
@@ -1327,7 +1326,7 @@ void AddStreamerRow(SectionBuilder &builder) {
 				Extera::Streamer::ShowSettings(controller);
 			}
 		},
-		.keywords = { u"streamer"_q, u"privacy"_q },
+		.keywords = { u"streamer"_q, u"privacy"_q, u"маскировка"_q },
 	});
 	if (!button) {
 		return;
@@ -1357,11 +1356,11 @@ void AddStreamerRow(SectionBuilder &builder) {
 	}, toggle->lifetime());
 	toggle->setClickedCallback([=] {
 		Config().setBool(
-			u"streamer_mode"_q,
+			u"streamer_mask"_q,
 			!Extera::Streamer::Active());
 	});
 	Config().boolChanges(
-		u"streamer_mode"_q
+		u"streamer_mask"_q
 	) | rpl::on_next([=](bool value) {
 		view->setChecked(value, anim::type::normal);
 	}, toggle->lifetime());
@@ -3549,6 +3548,10 @@ rpl::producer<QString> ExteraSection<Index>::title() {
 }
 
 } // namespace
+
+void AddHeartGramMasking(Builder::SectionBuilder &builder) {
+	AddStreamerRow(builder);
+}
 
 void AddHeartGramChatList(Builder::SectionBuilder &builder) {
 	builder.addSectionButton({

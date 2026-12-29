@@ -132,5 +132,7 @@ void PaintCollapsedRow(
 	const PaintContext &context);
 
 int PaintRightButton(QPainter &p, const PaintContext &context);
+void PaintHiddenAvatar(QPainter &p, const PaintContext &context);
+void PaintHiddenLine(QPainter &p, QRect rect);
 
 } // namespace Dialogs::Ui

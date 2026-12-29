@@ -8,6 +8,7 @@ namespace Builder {
 class SectionBuilder;
 } // namespace Builder
 
+void AddHeartGramMasking(Builder::SectionBuilder &builder);
 void AddExteraPlugins(Builder::SectionBuilder &builder);
 void AddHeartGramChatList(Builder::SectionBuilder &builder);
 void AddHeartGramTranslation(Builder::SectionBuilder &builder);

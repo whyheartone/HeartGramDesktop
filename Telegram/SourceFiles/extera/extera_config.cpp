@@ -57,9 +57,9 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"folder_title_style"_q, 0 },
 		{ u"folder_counter"_q, 0 },
 		{ u"hide_all_chats"_q, false },
-		{ u"streamer_mode"_q, false },
+		{ u"streamer_mask"_q, false },
 		{ u"streamer_full"_q, false },
-		{ u"streamer_capture"_q, 0 },
+		{ u"streamer_folders"_q, false },
 		{ u"menu_order"_q, QString() },
 		{ u"menu_hidden"_q, QString() },
 		{ u"drawer_migrated"_q, false },
@@ -534,7 +534,7 @@ void Config::reset() {
 	load();
 	const auto keys = _values.keys();
 	for (const auto &key : keys) {
-		if (key != u"plugins_safe_mode"_q) {
+		if (key != u"plugins_safe_mode"_q && key != u"plugins_enabled"_q) {
 			set(key, Defaults().value(key));
 		}
 	}
@@ -580,8 +580,6 @@ using AyuIntGetter = int(*)(const AyuSettings &);
 		{ u"custom_chat_themes"_q, [](const AyuSettings &a) { return !a.disableCustomBackgrounds(); } },
 		{ u"time_with_seconds"_q, [](const AyuSettings &a) { return a.showMessageSeconds(); } },
 		{ u"edited_icon"_q, [](const AyuSettings &a) { return a.replaceBottomInfoWithIcons(); } },
-		// AyuGram has its own streamer mode; exteraGram's module stays off.
-		{ u"streamer_mode"_q, [](const AyuSettings &) { return false; } },
 		{ u"hide_reactions_channels"_q, [](const AyuSettings &a) { return !a.showChannelReactions(); } },
 		{ u"hide_reactions_groups"_q, [](const AyuSettings &a) { return !a.showGroupReactions(); } },
 		{ u"hide_reactions_private"_q, [](const AyuSettings &a) { return !a.showPrivateChatReactions(); } },

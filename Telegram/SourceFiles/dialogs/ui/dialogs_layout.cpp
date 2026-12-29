@@ -497,47 +497,6 @@ void PaintDialogDate(
 	PaintRowTopRight(p, resolved.text, rectForName, context, resolved.width);
 }
 
-void PaintStreamerOverlay(
-		QPainter &p,
-		const PaintContext &context,
-		bool avatar,
-		bool name) {
-	const auto bg = RowBackground(context);
-	const auto st = context.st;
-	auto hq = PainterHighQualityEnabler(p);
-	if (avatar) {
-		const auto rect = QRect(
-			st->padding.left(),
-			st->padding.top(),
-			st->photoSize,
-			st->photoSize);
-		p.fillRect(rect, bg);
-		p.setPen(Qt::NoPen);
-		p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
-		p.drawEllipse(rect);
-	}
-	if (name && !context.narrow) {
-		const auto left = st->nameLeft;
-		const auto right = st->padding.right() + st::exteraStreamerDateSkip;
-		const auto width = context.width - left - right;
-		if (width > 0) {
-			const auto height = st::semiboldFont->height;
-			p.fillRect(QRect(left, st->nameTop, width, height), bg);
-			const auto bar = st::exteraStreamerBar;
-			p.setPen(Qt::NoPen);
-			p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
-			p.drawRoundedRect(
-				QRect(
-					left,
-					st->nameTop + (height - bar) / 2,
-					width * 3 / 5,
-					bar),
-				bar / 2.,
-				bar / 2.);
-		}
-	}
-}
-
 void PaintStreamerRow(
 		QPainter &p,
 		int height,
@@ -545,37 +504,22 @@ void PaintStreamerRow(
 	if (!context.tilePath) {
 		p.fillRect(QRect(0, 0, context.width, height), RowBackground(context));
 	}
-	auto hq = PainterHighQualityEnabler(p);
-	p.setPen(Qt::NoPen);
-	p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
-	const auto st = context.st;
-	p.drawEllipse(
-		st->padding.left(),
-		st->padding.top(),
-		st->photoSize,
-		st->photoSize);
+	PaintHiddenAvatar(p, context);
 	if (context.narrow) {
 		return;
 	}
-	const auto bar = st::exteraStreamerBar;
-	const auto left = st->nameLeft;
-	const auto available = context.width - left - st->padding.right();
-	p.drawRoundedRect(
-		QRect(
-			left,
-			st->nameTop + (st::semiboldFont->height - bar) / 2,
-			available * 2 / 5,
-			bar),
-		bar / 2.,
-		bar / 2.);
-	p.drawRoundedRect(
-		QRect(
-			left,
-			st->textTop + (st::dialogsTextFont->height - bar) / 2,
-			available * 2 / 3,
-			bar),
-		bar / 2.,
-		bar / 2.);
+	const auto left = context.st->nameLeft;
+	const auto width = context.width - left - context.st->padding.right();
+	PaintHiddenLine(p, QRect(
+		left,
+		context.st->nameTop,
+		width * 2 / 5,
+		st::semiboldFont->height));
+	PaintHiddenLine(p, QRect(
+		left,
+		context.st->textTop,
+		width * 2 / 3,
+		st::dialogsTextFont->height));
 }
 
 constexpr auto kTileSide = 6;
@@ -688,6 +632,7 @@ void PaintRow(
 		const FakeRow *fakeRow,
 		BadgesState badgesState,
 		base::flags<Flag> flags,
+		Extera::Streamer::ChatHide streamer,
 		PaintItemCallback &&paintItemCallback) {
 	const auto supportMode = entry->session().supportMode();
 	if (supportMode) {
@@ -734,7 +679,9 @@ void PaintRow(
 		}
 	}
 
-	if (flags & Flag::SavedMessages) {
+	if (streamer.avatar) {
+		PaintHiddenAvatar(p, context);
+	} else if (flags & Flag::SavedMessages) {
 		EmptyUserpic::PaintSavedMessages(
 			p,
 			context.st->padding.left(),
@@ -833,7 +780,7 @@ void PaintRow(
 			? tr::lng_badge_psa_default(tr::now)
 			: custom;
 		PaintRowTopRight(p, text, rectForName, context);
-	} else if (verifyInfo) {
+	} else if (!streamer.name && verifyInfo) {
 		if (!rowBadge.ready(verifyInfo)) {
 			rowBadge.set(
 				verifyInfo,
@@ -845,7 +792,7 @@ void PaintRow(
 		const auto position = rectForName.topLeft();
 		const auto skip = rowBadge.drawVerified(p, position, st);
 		rectForName.setLeft(position.x() + skip + st::dialogsChatTypeSkip);
-	} else if (from) {
+	} else if (!streamer.name && from) {
 		if (const auto chatTypeIcon = ChatTypeIcon(from, context)) {
 			chatTypeIcon->paint(p, rectForName.topLeft(), context.width);
 			rectForName.setLeft(rectForName.left()
@@ -854,7 +801,26 @@ void PaintRow(
 		}
 	}
 	auto texttop = context.st->textTop;
-	if (const auto folder = entry->asFolder()) {
+	// Never draw sensitive content under a cover. Drafts, typing indicators
+	// and search hits bypass the normal last-message callback.
+	if (streamer.text) {
+		if ((thread || sublist) && !promoted && date) {
+			PaintDialogDate(p, entry, fakeRow, date, rectForName, context);
+		}
+		const auto available = PaintWideCounter(
+			p,
+			context,
+			badgesState,
+			texttop,
+			namewidth,
+			!fakeRow && entry->isPinnedDialog(context.filter)
+				&& (context.filter || !entry->fixedOnTopIndex()));
+		PaintHiddenLine(p, QRect(
+			nameleft,
+			texttop,
+			available * 2 / 3,
+			st::dialogsTextFont->height));
+	} else if (const auto folder = entry->asFolder()) {
 		const auto availableWidth = PaintWideCounter(
 			p,
 			context,
@@ -1170,7 +1136,10 @@ void PaintRow(
 		});
 		rectForName.setWidth(rectForName.width() - badgeWidth);
 	};
-	if (flags
+	if (streamer.name) {
+		rectForName.setWidth(rectForName.width() * 3 / 5);
+		PaintHiddenLine(p, rectForName);
+	} else if (flags
 		& (Flag::SavedMessages
 			| Flag::RepliesMessages
 			| Flag::VerifyCodes
@@ -1360,6 +1329,35 @@ void PaintRow(
 
 } // namespace
 
+void PaintHiddenAvatar(QPainter &p, const PaintContext &context) {
+	auto hq = PainterHighQualityEnabler(p);
+	p.save();
+	p.setPen(Qt::NoPen);
+	p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
+	p.drawEllipse(
+		context.st->padding.left(),
+		context.st->padding.top(),
+		context.st->photoSize,
+		context.st->photoSize);
+	p.restore();
+}
+
+void PaintHiddenLine(QPainter &p, QRect rect) {
+	if (rect.isEmpty()) {
+		return;
+	}
+	const auto bar = st::exteraStreamerBar;
+	auto hq = PainterHighQualityEnabler(p);
+	p.save();
+	p.setPen(Qt::NoPen);
+	p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.3));
+	p.drawRoundedRect(
+		QRect(rect.x(), rect.y() + (rect.height() - bar) / 2, rect.width(), bar),
+		bar / 2.,
+		bar / 2.);
+	p.restore();
+}
+
 const style::color &ActiveRowBackground() {
 	const auto &settings = Extera::Config::Instance().chatHighlight();
 	if (!settings.isCustomized()) {
@@ -1450,9 +1448,18 @@ void RowPainter::Paint(
 	const auto thread = row->thread();
 	const auto sublist = row->sublist();
 	const auto peer = history ? history->peer.get() : nullptr;
-	const auto streamer = peer
-		? Extera::Streamer::ForPeer(peer)
-		: Extera::Streamer::ChatHide();
+	const auto owner = peer
+		? peer
+		: sublist
+		? sublist->sublistPeer().get()
+		: thread
+		? thread->owningHistory()->peer.get()
+		: nullptr;
+	const auto streamer = owner
+		? Extera::Streamer::ForPeer(owner)
+		: Extera::Streamer::ChatHide{
+			.text = entry->asFolder() && Extera::Streamer::HideArchivePreview(),
+		};
 	if (streamer.all()) {
 		PaintStreamerRow(p, row->height(), context);
 		return;
@@ -1550,17 +1557,7 @@ void RowPainter::Paint(
 			: thread
 			? &thread->lastItemDialogsView()
 			: nullptr;
-		if (view && streamer.text) {
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(anim::with_alpha(color->c, 0.35));
-			const auto bar = QRect(
-				rect.x(),
-				rect.y() + (rect.height() - st::exteraStreamerBar) / 2,
-				rect.width() * 2 / 3,
-				st::exteraStreamerBar);
-			p.drawRoundedRect(bar, bar.height() / 2., bar.height() / 2.);
-		} else if (view) {
+		if (view) {
 			const auto forum = (peer && context.st->topicsHeight)
 				? peer->forum()
 				: nullptr;
@@ -1604,14 +1601,8 @@ void RowPainter::Paint(
 		nullptr,
 		badgesState,
 		flags,
+		streamer,
 		paintItemCallback);
-	if (streamer.avatar || streamer.name) {
-		PaintStreamerOverlay(
-			p,
-			context,
-			streamer.avatar,
-			streamer.name);
-	}
 }
 
 void RowPainter::Paint(
@@ -1621,6 +1612,11 @@ void RowPainter::Paint(
 	const auto tile = TileScope(p, outerContext, outerContext.st->height);
 	const auto &context = tile.context;
 	const auto item = row->item();
+	const auto streamer = Extera::Streamer::ForPeer(item->history()->peer);
+	if (streamer.all()) {
+		PaintStreamerRow(p, context.st->height, context);
+		return;
+	}
 	const auto itemIsFiltered = FiltersController::filtered(item);
 	const auto topic = context.forum ? row->topic() : nullptr;
 	const auto history = topic ? nullptr : item->history().get();
@@ -1732,6 +1728,7 @@ void RowPainter::Paint(
 		row,
 		badgesState,
 		flags,
+		streamer,
 		paintItemCallback);
 }
 

@@ -2,6 +2,11 @@
 
 class PeerData;
 
+namespace Data {
+class ChatFilter;
+struct ChatFilterTitle;
+} // namespace Data
+
 namespace Window {
 class SessionController;
 } // namespace Window
@@ -56,6 +61,9 @@ enum class Exception {
 [[nodiscard]] bool HideName();
 [[nodiscard]] bool HideAvatar();
 [[nodiscard]] bool HideProfile();
+[[nodiscard]] bool HideArchivePreview();
+[[nodiscard]] Data::ChatFilterTitle FolderTitle(const Data::ChatFilter &filter);
+[[nodiscard]] rpl::producer<> FolderVisibilityChanges();
 [[nodiscard]] PhoneMode Phone();
 [[nodiscard]] UsernameMode Username();
 [[nodiscard]] IdMode Id();
@@ -70,7 +78,9 @@ void SetException(not_null<PeerData*> peer, Exception exception);
 [[nodiscard]] QString MaskId(const QString &id);
 
 void Refresh();
-void Start();
 void ShowSettings(not_null<Window::SessionController*> controller);
+void ShowExceptionSettings(
+	not_null<Window::SessionController*> controller,
+	not_null<PeerData*> peer);
 
 } // namespace Extera::Streamer

@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_active_sessions.h"
 #include "settings/sections/settings_blocked_peers.h"
 #include "settings/sections/settings_global_ttl.h"
+#include "settings/sections/settings_extera.h"
 #include "settings/sections/settings_local_passcode.h"
 #include "settings/sections/settings_main.h"
 #include "settings/sections/settings_passkeys.h"
@@ -952,6 +953,8 @@ void BuildPrivacySection(SectionBuilder &builder) {
 		},
 		.keywords = { u"groups"_q, u"invite"_q },
 	});
+
+	AddHeartGramMasking(builder);
 
 	if (phoneNumber) {
 		session->api().userPrivacy().reload(Key::AddedByPhone);

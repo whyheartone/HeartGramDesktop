@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/ui_integration.h"
 #include "data/data_chat_filters.h"
+#include "extera/extera_streamer.h"
 #include "data/data_peer_values.h" // Data::AmPremiumValue.
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
@@ -160,7 +161,7 @@ void ShowFiltersListMenu(
 	const auto premiumFrom = (reorderAll ? 0 : 1) + maxLimit;
 
 	for (auto i = 0; i < list.size(); ++i) {
-		const auto title = list[i].title();
+		const auto title = Extera::Streamer::FolderTitle(list[i]);
 		const auto text = title.text.empty()
 			? tr::lng_filters_all_short(tr::now)
 			: title.text.text;
@@ -190,7 +191,10 @@ void ShowFiltersListMenu(
 		}
 		state->menu->addAction(std::move(item));
 	}
-	session->data().chatsFilters().changed() | rpl::on_next([=] {
+	rpl::merge(
+		session->data().chatsFilters().changed(),
+		Extera::Streamer::FolderVisibilityChanges()
+	) | rpl::on_next([=] {
 		state->menu->hideMenu();
 	}, state->menu->lifetime());
 
@@ -280,8 +284,12 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 
 			const auto filters = &session->data().chatsFilters();
 			const auto &list = filters->list();
-			Assert(oldPosition >= 0 && oldPosition < list.size());
-			Assert(newPosition >= 0 && newPosition < list.size());
+			if (oldPosition < 0 || oldPosition >= list.size()
+				|| newPosition < 0 || newPosition >= list.size()
+				|| state->unreadFilterIds.size() != list.size()
+				|| state->unreadFilterIds[oldPosition] != list[oldPosition].id()) {
+				return;
+			}
 
 			auto order = ranges::views::all(
 				list
@@ -381,19 +389,13 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 		choose(filter.id());
 	};
 
-	const auto filterByIndex = [=](int index) -> const Data::ChatFilter& {
-		const auto &list = session->data().chatsFilters().list();
-		Assert(index >= 0 && index < list.size());
-		return list[index];
-	};
-
 	slider->lockedClicked() | rpl::on_next([=] {
 		controller->show(Box(FiltersLimitBox, session, std::nullopt));
 	}, slider->lifetime());
 
 	const auto rebuild = [=] {
 		const auto &list = session->data().chatsFilters().list();
-		if ((list.size() <= 1 && !slider->width()) || state->ignoreRefresh) {
+		if (list.empty() || (list.size() == 1 && !slider->width()) || state->ignoreRefresh) {
 			return;
 		}
 		const auto reorderAll = session->user()->isPremium();
@@ -420,7 +422,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 		const auto allChats = tr::lng_filters_all_short(tr::now);
 		using Data::ForceCustomEmojiStatic;
 		for (const auto &filter : list) {
-			auto title = filter.title();
+			auto title = Extera::Streamer::FolderTitle(filter);
 			const auto titleIcon = (withIcons && filter.id())
 				? ResolveFilterTitleIcon(
 					session,
@@ -492,10 +494,9 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 			reassignUnreadValue();
 		}
 		[&] {
-			const auto lookingId = state->lastFilterId.value_or(
-				trackActiveFilterAndUnreadAndReorder
-					? controller->activeChatsFilterCurrent()
-					: list[0].id());
+			const auto lookingId = trackActiveFilterAndUnreadAndReorder
+				? controller->activeChatsFilterCurrent()
+				: state->lastFilterId.value_or(list.front().id());
 			for (auto i = 0; i < list.size(); i++) {
 				const auto &filter = list[i];
 				if (filter.id() == lookingId) {
@@ -505,20 +506,18 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 					scrollToIndex(
 						i,
 						wasLast ? anim::type::normal : anim::type::instant);
-					if (wasLast || !trackActiveFilterAndUnreadAndReorder) {
+					// Re-selecting the active tab is a user gesture that scrolls
+					// to the top. Renaming or masking a folder is not a click.
+					if (!trackActiveFilterAndUnreadAndReorder) {
 						applyFilter(filter);
 					}
 					return;
 				}
 			}
-			if (list.size()) {
-				const auto index = 0;
-				const auto &filter = filterByIndex(index);
-				state->lastFilterId = filter.id();
-				slider->setActiveSectionFast(index);
-				scrollToIndex(index, anim::type::instant);
-				applyFilter(filter);
-			}
+			state->lastFilterId = list.front().id();
+			slider->setActiveSectionFast(0);
+			scrollToIndex(0, anim::type::instant);
+			applyFilter(list.front());
 		}();
 		if (trackActiveFilterAndUnreadAndReorder) {
 			controller->activeChatsFilter(
@@ -545,10 +544,11 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 			slider->sectionActivated()
 		) | rpl::combine_previous(
 		) | rpl::on_next([=](int was, int index) {
-			if (slider->reordering()) {
+			const auto &list = session->data().chatsFilters().list();
+			if (slider->reordering() || index < 0 || index >= list.size()) {
 				return;
 			}
-			const auto &filter = filterByIndex(index);
+			const auto &filter = list[index];
 			if (was != index) {
 				state->lastFilterId = filter.id();
 				scrollToIndex(index, anim::type::normal);
@@ -575,7 +575,9 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 			state->reorder->start();
 		}
 	};
-	state->titleIconResolved.events(
+	rpl::merge(
+		state->titleIconResolved.events(),
+		Extera::Streamer::FolderVisibilityChanges()
 	) | rpl::on_next(rebuild, wrap->lifetime());
 	Core::App().settings().chatFiltersTabsModeValue(
 	) | rpl::on_next([=](ChatsFiltersTabsMode mode) {

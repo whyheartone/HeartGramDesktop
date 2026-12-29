@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/ui_integration.h"
 #include "data/data_channel.h"
 #include "data/data_chat_filters.h"
+#include "extera/extera_streamer.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -101,7 +102,7 @@ public:
 			not_null<Main::Session*> session,
 			const Data::ChatFilter &filter) {
 		_titleIconLifetime.destroy();
-		const auto title = filter.title();
+		const auto title = Extera::Streamer::FolderTitle(filter);
 		const auto isStatic = title.isStatic;
 		const auto titleIcon = Ui::ResolveFilterTitleIcon(
 			session,
@@ -213,7 +214,7 @@ void SaveFilterChange(
 		bool add,
 		const QString &chat) {
 	session->data().chatsFilters().set(filter);
-	const auto name = filter.title();
+	const auto name = Extera::Streamer::FolderTitle(filter);
 	session->api().request(UpdateRequest(filter)).done([=] {
 		const auto account = not_null(&session->account());
 		if (const auto controller = Core::App().windowFor(account)) {
@@ -503,7 +504,7 @@ void FillChooseFilterMenu(
 
 		const auto contains = menu->lifetime().make_state<bool>(
 			filter.contains(history));
-		const auto title = filter.title();
+		const auto title = Extera::Streamer::FolderTitle(filter);
 		auto item = base::make_unique_q<FilterAction>(
 			menu->menu(),
 			menu->st().menu,
@@ -558,7 +559,9 @@ void FillChooseFilterMenu(
 
 	AddCreateFilterAction(controller, menu, { history }, nullptr);
 
-	history->owner().chatsFilters().changed(
+	rpl::merge(
+		history->owner().chatsFilters().changed(),
+		Extera::Streamer::FolderVisibilityChanges()
 	) | rpl::on_next([=] {
 		if (*suppressClose) {
 			return;
@@ -585,7 +588,7 @@ void FillSelectedChatsFilterMenu(
 			return filter.contains(history);
 		});
 		const auto check = all ? &st::mediaPlayerMenuCheck : nullptr;
-		const auto title = filter.titleText();
+		const auto title = Extera::Streamer::FolderTitle(filter).text;
 		auto item = base::make_unique_q<FilterAction>(
 			menu->menu(),
 			menu->st().menu,
@@ -602,7 +605,10 @@ void FillSelectedChatsFilterMenu(
 		menu->addAction(std::move(item));
 	}
 	AddCreateFilterAction(controller, menu, *selected, std::move(done));
-	filters.changed() | rpl::on_next([=] {
+	rpl::merge(
+		filters.changed(),
+		Extera::Streamer::FolderVisibilityChanges()
+	) | rpl::on_next([=] {
 		menu->hideMenu();
 	}, menu->lifetime());
 }
@@ -647,7 +653,7 @@ bool FillChooseFilterWithAdminedGroupsMenu(
 		const auto checked = std::make_shared<bool>(false);
 
 		const auto contains = false;
-		const auto title = filter.title();
+		const auto title = Extera::Streamer::FolderTitle(filter);
 		auto item = base::make_unique_q<FilterAction>(
 			menu->menu(),
 			menu->st().menu,
@@ -701,7 +707,9 @@ bool FillChooseFilterWithAdminedGroupsMenu(
 		added++;
 	}
 
-	session->data().chatsFilters().changed(
+	rpl::merge(
+		session->data().chatsFilters().changed(),
+		Extera::Streamer::FolderVisibilityChanges()
 	) | rpl::on_next([=] {
 		menu->hideMenu();
 	}, menu->lifetime());

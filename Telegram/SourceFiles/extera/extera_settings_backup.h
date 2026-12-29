@@ -32,16 +32,16 @@ inline void MigrateAppearance(QJsonObject &values) {
 	}
 }
 
-// Access keys, crash recovery and account-specific peer lists stay local.
+// Keep credentials, plugin activation and privacy choices on this device.
 [[nodiscard]] inline bool LocalOnly(const QString &key) {
-	return key == u"plugins_safe_mode"_s
+	return key == u"plugins_enabled"_s
+		|| key == u"plugins_safe_mode"_s
 		|| key == u"player_window_geometry"_s
 		|| key == u"wallpaper_video"_s
 		|| key == u"ai_chat_key"_s
 		|| key == u"wsproxy_secret"_s
 		|| key == u"wsproxy_registered_port"_s
-		|| key == u"streamer_shown"_s
-		|| key == u"streamer_hidden"_s
+		|| key.startsWith(u"streamer_"_s)
 		|| key == u"feed_hidden"_s
 		|| key == u"welcome_shown"_s;
 }

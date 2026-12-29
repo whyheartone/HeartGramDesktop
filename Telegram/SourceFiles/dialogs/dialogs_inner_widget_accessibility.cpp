@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "data/notify/data_notify_settings.h"
 #include "data/data_chat_filters.h"
+#include "extera/extera_streamer.h"
 #include "data/data_drafts.h"
 #include "data/data_folder.h"
 #include "data/data_forum_topic.h"
@@ -610,7 +611,7 @@ QString SubItemValue(
 				|| (filter.id() == filterId)) {
 				continue;
 			}
-			tags << filter.title().text.text;
+			tags << Extera::Streamer::FolderTitle(filter).text.text;
 		}
 		return tags.join(u", "_q);
 	}

@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_chat_filters.h"
+#include "extera/extera_streamer.h"
 #include "data/data_community.h"
 #include "data/data_document.h"
 #include "data/data_drafts.h"
@@ -122,7 +123,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ui/ayu_userpic.h"
 #include "ayu/utils/telegram_helpers.h"
-#include "extera/extera_config.h"
 #include "styles/style_ayu_icons.h"
 
 
@@ -538,6 +538,7 @@ InnerWidget::InnerWidget(
 	const auto newsWindow = (_controller->windowId().type
 		== Window::SeparateType::News);
 	rpl::merge(
+		Extera::Streamer::FolderVisibilityChanges(),
 		session().data().chatsFilters().changed(),
 		session().data().chatsFilters().tagsEnabledChanges() | rpl::to_empty
 	) | rpl::on_next([=] {
@@ -2289,14 +2290,19 @@ void InnerWidget::paintPeerSearchResult(
 	}
 
 	auto peer = result->peer;
-	auto userpicPeer = (peer->migrateTo() ? peer->migrateTo() : peer);
-	userpicPeer->paintUserpicLeft(
-		p,
-		result->row.userpicView(),
-		context.st->padding.left(),
-		context.st->padding.top(),
-		width(),
-		context.st->photoSize);
+	const auto streamer = Extera::Streamer::ForPeer(peer);
+	if (streamer.avatar) {
+		Ui::PaintHiddenAvatar(p, context);
+	} else {
+		const auto userpicPeer = peer->migrateTo() ? peer->migrateTo() : peer;
+		userpicPeer->paintUserpicLeft(
+			p,
+			result->row.userpicView(),
+			context.st->padding.left(),
+			context.st->padding.top(),
+			width(),
+			context.st->photoSize);
+	}
 
 	auto nameleft = context.st->nameLeft;
 	auto available = context.width - nameleft - context.st->padding.right();
@@ -2306,6 +2312,17 @@ void InnerWidget::paintPeerSearchResult(
 	}
 	QRect rectForName(nameleft, context.st->nameTop, namewidth, st::semiboldFont->height);
 
+	if (streamer.name) {
+		// A username (or numeric id) identifies the same peer as the title.
+		rectForName.setWidth(namewidth * 2 / 5);
+		Ui::PaintHiddenLine(p, rectForName);
+		Ui::PaintHiddenLine(p, QRect(
+			context.st->textLeft,
+			context.st->textTop,
+			namewidth * 2 / 3,
+			st::dialogsTextFont->height));
+		return;
+	}
 	if (result->name.isEmpty()) {
 		result->name.setText(
 			st::semiboldTextStyle,
@@ -6641,7 +6658,7 @@ QImage *InnerWidget::cacheChatsFilterTag(
 	auto roundedText = TextWithEntities();
 	auto colorIndex = -1;
 	if (filter.id()) {
-		roundedText = filter.title().text;
+		roundedText = Extera::Streamer::FolderTitle(filter).text;
 		roundedText.text = Ui::Text::Upper(roundedText.text);
 		if (filter.colorIndex()) {
 			colorIndex = *(filter.colorIndex());

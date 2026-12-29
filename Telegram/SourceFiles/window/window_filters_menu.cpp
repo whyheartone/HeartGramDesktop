@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "core/ui_integration.h"
 #include "data/data_chat_filters.h"
+#include "extera/extera_streamer.h"
 #include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
@@ -184,6 +185,11 @@ void FiltersMenu::setup() {
 
 	Extera::Config::Instance().boolChanges(
 		u"md3_chat_list"_q
+	) | rpl::on_next([=] {
+		refresh();
+	}, _outer.lifetime());
+
+	Extera::Streamer::FolderVisibilityChanges(
 	) | rpl::on_next([=] {
 		refresh();
 	}, _outer.lifetime());
@@ -451,7 +457,7 @@ void FiltersMenu::refresh() {
 		if (nextIsLocked && (currentFilter == filter.id())) {
 			_session->setActiveChatsFilter(FilterId(0));
 		}
-		const auto title = filter.title();
+		const auto title = Extera::Streamer::FolderTitle(filter);
 		const auto titleIcon = (withIcons && filter.id())
 			? Ui::ResolveFilterTitleIcon(
 				&_session->session(),
@@ -919,12 +925,15 @@ void FiltersMenu::applyReorder(
 
 	const auto filters = &_session->session().data().chatsFilters();
 	const auto &list = filters->list();
-	Assert(oldPosition >= 0 && oldPosition < list.size());
-	Assert(newPosition >= 0 && newPosition < list.size());
+	if (oldPosition < 0 || oldPosition >= list.size()
+		|| newPosition < 0 || newPosition >= list.size()) {
+		return;
+	}
 	const auto id = list[oldPosition].id();
 	const auto i = _filters.find(id);
-	Assert(i != end(_filters));
-	Assert(i->second == widget);
+	if (i == end(_filters) || i->second.get() != widget.get()) {
+		return;
+	}
 
 	auto order = ranges::views::all(
 		list

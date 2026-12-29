@@ -223,7 +223,7 @@ Application::Application()
 	Ui::Integration::Set(&_private->uiIntegration);
 	Extera::Config::Instance().setWorkingDir(cWorkingDir());
 	Extera::Config::Instance().boolChanges(
-		u"streamer_mode"_q
+		u"streamer_mask"_q
 	) | rpl::skip(1) | rpl::on_next([] {
 		Extera::Streamer::Refresh();
 	}, _lifetime);
@@ -577,7 +577,7 @@ void Application::run() {
 	ProjectBadges::Start();
 	Extera::StartWelcome();
 	Extera::Plugins::Start();
-	Extera::Streamer::Start();
+	AyuFeatures::StreamerMode::start();
 
 	Test::Fire(u"launch_finished"_q);
 	Test::Start();
