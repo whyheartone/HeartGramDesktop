@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_session_controller.h"
+#include "extera/extera_plugins.h"
 
 #include "api/api_cloud_password.h"
 #include "api/api_text_entities.h"
@@ -2639,6 +2640,14 @@ void SessionController::setActiveChatEntry(Dialogs::RowDescriptor row) {
 		_invitePeekTimer.cancel();
 	}
 	_activeChatEntry = row;
+	if (wasHistory != nowHistory && Extera::Plugins::Subscription(Extera::Plugins::Event::Screens)) {
+		if (wasHistory) {
+			Extera::Plugins::NotifyScreen(wasHistory->peer, false, false);
+		}
+		if (nowHistory) {
+			Extera::Plugins::NotifyScreen(nowHistory->peer, false, true);
+		}
+	}
 	if (nowHistory) {
 		nowHistory->setFakeUnreadWhileOpened(true);
 		if (const auto channel = nowHistory->peer->asChannel()

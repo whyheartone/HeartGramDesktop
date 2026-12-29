@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_updates.h"
+#include "extera/extera_plugins.h"
 
 #include "api/api_ai_compose_styles.h"
 #include "api/api_authorizations.h"
@@ -1460,6 +1461,31 @@ void Updates::applyUpdatesNoPtsCheck(const MTPUpdates &updates) {
 }
 
 void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
+	const auto edited = [&](const MTPMessage &message) {
+		_session->data().updateEditedMessage(message);
+		if (message.type() == mtpc_message
+			&& Extera::Plugins::Subscription(Extera::Plugins::Event::Incoming)) {
+			const auto &data = message.c_message();
+			if (const auto item = _session->data().message(
+					peerFromMTP(data.vpeer_id()), data.vid().v)) {
+				Extera::Plugins::NotifyMessage(item, true);
+			}
+		}
+	};
+	const auto deleted = [&](const auto &messages, PeerId channelId) {
+		if (!Extera::Plugins::Subscription(Extera::Plugins::Event::Incoming)) {
+			return;
+		}
+		const auto channel = channelId ? _session->data().peerLoaded(channelId) : nullptr;
+		if (channelId && !channel) {
+			return;
+		}
+		auto ids = QJsonArray();
+		for (const auto &id : messages) {
+			ids.append(id.v);
+		}
+		Extera::Plugins::NotifyDeleted(_session, channel, std::move(ids));
+	};
 	switch (update.type()) {
 	case mtpc_updateNewMessage: {
 		const auto &d = update.c_updateNewMessage();
@@ -1564,6 +1590,7 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 
 	case mtpc_updateDeleteMessages: {
 		const auto &d = update.c_updateDeleteMessages();
+		deleted(d.vmessages().v, PeerId());
 		_session->data().processNonChannelMessagesDeleted(d.vmessages().v);
 	} break;
 
@@ -1588,7 +1615,7 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 
 	case mtpc_updateEditChannelMessage: {
 		const auto &d = update.c_updateEditChannelMessage();
-		_session->data().updateEditedMessage(d.vmessage());
+		edited(d.vmessage());
 	} break;
 
 	case mtpc_updatePinnedChannelMessages: {
@@ -1613,7 +1640,7 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 
 	case mtpc_updateEditMessage: {
 		const auto &d = update.c_updateEditMessage();
-		_session->data().updateEditedMessage(d.vmessage());
+		edited(d.vmessage());
 	} break;
 
 	case mtpc_updateMessageWidgetData: {
@@ -1628,6 +1655,7 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 
 	case mtpc_updateDeleteChannelMessages: {
 		const auto &d = update.c_updateDeleteChannelMessages();
+		deleted(d.vmessages().v, peerFromChannel(d.vchannel_id().v));
 		_session->data().processMessagesDeleted(
 			peerFromChannel(d.vchannel_id().v),
 			d.vmessages().v);

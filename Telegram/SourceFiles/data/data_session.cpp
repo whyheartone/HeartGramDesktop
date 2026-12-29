@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_session.h"
+#include "extera/extera_plugins.h"
 
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
@@ -2174,6 +2175,7 @@ rpl::producer<not_null<const ViewElement*>> Session::viewLayoutChanged() const {
 }
 
 void Session::notifyNewItemAdded(not_null<HistoryItem*> item) {
+	Extera::Plugins::NotifyMessage(item, false);
 	_newItemAdded.fire_copy(item);
 }
 

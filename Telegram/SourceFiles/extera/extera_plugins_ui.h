@@ -31,7 +31,8 @@ void ChooseAndInstall(not_null<Window::SessionController*> controller);
 
 void AddChatMenuItems(
 	const Fn<void(QString, Fn<void()>)> &add,
-	not_null<PeerData*> peer);
+	not_null<PeerData*> peer,
+	bool profile);
 
 void AddMessageMenuItems(
 	not_null<Ui::PopupMenu*> menu,

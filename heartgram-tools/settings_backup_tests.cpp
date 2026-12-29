@@ -49,6 +49,7 @@ int main() {
 		{ u"player_mini_lyrics_animation"_s, 0 },
 		{ u"player_font"_s, QString() },
 		{ u"plugins_safe_mode"_s, false },
+		{ u"plugins_message_events"_s, false },
 		{ u"plugins_enabled"_s, true },
 		{ u"streamer_mask"_s, false },
 		{ u"streamer_name"_s, true },
@@ -69,6 +70,7 @@ int main() {
 		{ u"player_window_geometry"_s, u"local"_s },
 		{ u"player_mini_lyrics_animation"_s, 2 },
 		{ u"plugins_safe_mode"_s, true },
+		{ u"plugins_message_events"_s, true },
 		{ u"plugins_enabled"_s, false },
 		{ u"streamer_mask"_s, true },
 		{ u"streamer_name"_s, false },
@@ -80,6 +82,8 @@ int main() {
 	};
 	const auto data = Export(defaults, source);
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
+	assert(!data.contains("plugins_message_events"));
+	assert(Read(defaults, R"({"plugins_message_events":true})").isEmpty());
 	assert(!data.contains("plugins_enabled") && !data.contains("streamer_"));
 	assert(Read(defaults, R"({"plugins_enabled":true,"plugins_safe_mode":false})").isEmpty());
 	assert(Read(defaults, R"({"streamer_mask":false,"streamer_name":false})").isEmpty());

@@ -10,6 +10,8 @@ import uuid
 
 import _extera
 import _compat
+import desktop_hooks as _hooks
+import desktop_events as _events
 from plugin_analyzer import read_metadata
 
 PLUGINS_DIR = ""
@@ -100,24 +102,44 @@ def import_settings(plugin_id, data, reload_settings=True):
 # Registrations
 
 def add_send_hook(plugin_id, priority=0):
-    _send_hooks[plugin_id] = priority
+    _send_hooks[plugin_id] = int(priority or 0)
+    _hooks.refresh()
 
 
 def remove_send_hook(plugin_id):
     _send_hooks.pop(plugin_id, None)
+    _hooks.refresh()
 
 
 def add_request_hook(plugin_id, name, match_substring, priority):
-    _request_hooks.setdefault(plugin_id, {})[name] = (match_substring, priority)
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("empty hook name")
+    table = _request_hooks.setdefault(plugin_id, {})
+    key = name.strip()
+    priority = int(priority or 0)
+    accepted = (_hooks.SEND_REQUEST, _hooks.TYPING_REQUEST, *_hooks.READ_REQUESTS, *_hooks.UPDATE_NAMES)
+    if not any(_hooks._match(name, key, match_substring) for name in accepted):
+        _hooks._unsupported(plugin_id, key[:100])
+        return
+    table[key] = (bool(match_substring), max(priority, table.get(key, (False, priority))[1]))
+    _hooks.refresh()
 
 
 def remove_request_hook(plugin_id, name):
-    _request_hooks.get(plugin_id, {}).pop(name, None)
+    table = _request_hooks.get(plugin_id, {})
+    table.pop(str(name).strip(), None)
+    if not table:
+        _request_hooks.pop(plugin_id, None)
+    _hooks.refresh()
 
 
 def add_menu_item(plugin_id, data):
     item_id = data.item_id or (plugin_id + ":" + uuid.uuid4().hex[:8])
-    _menu_items[item_id] = (plugin_id, data)
+    item_id = str(item_id)
+    while item_id in _menu_items and _menu_items[item_id][0] != plugin_id:
+        item_id = plugin_id + ":" + item_id
+    _menu_items[item_id] = (plugin_id, data, uuid.uuid4().hex)
+    _hooks.refresh()
     return item_id
 
 
@@ -125,15 +147,24 @@ def remove_menu_item(plugin_id, item_id):
     entry = _menu_items.get(item_id)
     if entry and entry[0] == plugin_id:
         del _menu_items[item_id]
+        _hooks.refresh()
         return True
     return False
 
 
 def _clear_plugin(plugin_id):
-    remove_send_hook(plugin_id)
+    _send_hooks.pop(plugin_id, None)
     _request_hooks.pop(plugin_id, None)
     for item_id in [k for k, v in _menu_items.items() if v[0] == plugin_id]:
         del _menu_items[item_id]
+    _hooks.clear(plugin_id)
+    for module_name in ("android_utils", "client_utils"):
+        module = sys.modules.get(module_name)
+        if module:
+            module._cancel_tasks(plugin_id)
+    alerts = sys.modules.get("ui.alert")
+    if alerts:
+        alerts.unregister(plugin_id)
 
 
 # Loading
@@ -147,6 +178,8 @@ class Record:
         self.module = None
         self.instance = None
         self.error = None
+        self.unsupported = []
+        self.instance_token = None
 
     def info(self):
         return {
@@ -158,6 +191,7 @@ class Record:
             "icon": self.meta.get("icon", ""),
             "enabled": self.enabled,
             "loaded": self.instance is not None,
+            "unsupported_hooks": list(self.unsupported),
             "error": self.error,
             "has_settings": self._has_settings(),
             "path": self.path,
@@ -259,7 +293,7 @@ def module_for(plugin_id):
     if record.module is None:
         try:
             _instantiate(record)
-        except Exception:
+        except BaseException:
             _deactivate(record)
             log(f"[{plugin_id}] import by another plugin failed:\n"
                 f"{traceback.format_exc(limit=4)}")
@@ -272,9 +306,12 @@ def _activate(record, source=None):
     try:
         if record.instance is None:
             _instantiate(record, source)
-        record.instance.on_plugin_load()
+        record.unsupported.clear()
+        record.instance_token = uuid.uuid4().hex
+        _compat.call_plugin(record, None, record.instance.on_plugin_load)
+        _hooks.refresh()
         log(f"plugin {record.id} loaded")
-    except Exception:
+    except BaseException:
         record.error = traceback.format_exc(limit=6)
         _deactivate(record)
         log(f"plugin {record.id} failed:\n{record.error}")
@@ -282,15 +319,22 @@ def _activate(record, source=None):
 
 def _deactivate(record):
     if record.instance is not None:
+        _events.drop_updates()
         try:
-            record.instance.on_plugin_unload()
-        except Exception:
+            _compat.call_plugin(record, None, record.instance.on_plugin_unload)
+        except BaseException:
             log(f"plugin {record.id} unload failed:\n{traceback.format_exc(limit=4)}")
+        for fn in reversed(record.instance.__dict__.pop("_desktop_cleanups", [])):
+            try:
+                _compat.call_plugin(record, None, fn)
+            except BaseException:
+                _hooks._problem(record.id, "cleanup")
+    record.instance = None
     _clear_plugin(record.id)
+    record.instance_token = None
     settings = sys.modules.get("ui.settings")
     if settings is not None:
         settings.unregister_items(record.id)
-    record.instance = None
     if record.module is not None:
         for name in ("plugin_" + record.id, record.id):
             if sys.modules.get(name) is record.module:
@@ -322,44 +366,7 @@ def load_all():
 # Dispatch
 
 def _send_hook(args):
-    if _safe_mode or not _send_hooks:
-        return {"strategy": "default"}
-    base = _base()
-    context = args.get("reply_context") or {}
-    account = args.get("account", 0)
-    params = _compat.SendMessageParams(
-        args.get("peer"), args.get("text", ""), args.get("reply_to", 0),
-        context.get("reply_media") or args.get("reply_media") or None,
-        context, account, args.get("topic", 0))
-    dialog = params.peer
-    ordered = sorted(_send_hooks.items(), key=lambda x: -x[1])
-    modified = False
-    for plugin_id, _ in ordered:
-        record = _records.get(plugin_id)
-        if not record or not record.instance:
-            continue
-        try:
-            result = _compat.call_plugin(
-                record, dialog, record.instance.on_send_message_hook, account, params)
-        except Exception:
-            log(f"[{plugin_id}] send hook failed:\n{traceback.format_exc(limit=4)}")
-            continue
-        if result is None:
-            continue
-        strategy = getattr(result, "strategy", base.HookStrategy.DEFAULT)
-        if isinstance(strategy, str):
-            strategy = base.HookStrategy.__members__.get(strategy.upper(), base.HookStrategy.DEFAULT)
-        if getattr(result, "params", None) is not None:
-            params = result.params
-        if strategy == base.HookStrategy.CANCEL:
-            return {"strategy": "cancel"}
-        if strategy in (base.HookStrategy.MODIFY, base.HookStrategy.MODIFY_FINAL):
-            modified = True
-            if strategy == base.HookStrategy.MODIFY_FINAL:
-                break
-    if not modified:
-        return {"strategy": "default"}
-    return {"strategy": "modify", "text": str(getattr(params, "message", "") or "")}
+    return _events.send(args)
 
 
 def _settings_items(plugin_id, page=()):
@@ -374,8 +381,8 @@ def _settings_items(plugin_id, page=()):
             create = getattr(parent, "create_sub_fragment", None)
             if not callable(create):
                 return []
-        items = list(create() or [])
-    except Exception:
+        items = list(_compat.call_plugin(record, None, create) or [])
+    except BaseException:
         log(f"[{plugin_id}] create_settings failed:\n{traceback.format_exc(limit=4)}")
         return []
     settings.register_items(plugin_id, items, page)
@@ -386,50 +393,61 @@ def _settings_items(plugin_id, page=()):
             continue
         if "key" in data and data["key"]:
             data["value"] = get_setting(plugin_id, data["key"], data.get("default"))
+        if isinstance(item, settings.Slider):
+            try:
+                data["value"] = item.normalize(data.get("value"))
+            except (TypeError, ValueError, OverflowError):
+                log(f"[{plugin_id}] invalid slider {index}")
+                continue
+        data["token"] = record.instance_token
         result.append(data)
     return result
 
 
+def _menu_type(value):
+    name = str(getattr(value, "value", value)).lower()
+    return {"main_menu": "drawer_menu", "chat_context": "message_context_menu"}.get(name, name)
+
+
 def _menu_list(args):
-    wanted = args.get("type")
+    if _safe_mode:
+        return []
+    wanted = _menu_type(args.get("type"))
+    context = _events.menu_context(args.get("context") or {}, wanted, preview=True)
     result = []
-    for item_id, (plugin_id, data) in _menu_items.items():
+    for item_id, (plugin_id, data, token) in list(_menu_items.items()):
         record = _records.get(plugin_id)
-        if not record or not record.instance:
+        if not record or not record.instance or _menu_type(data.menu_type) != wanted:
             continue
-        menu_type = getattr(data.menu_type, "value", data.menu_type)
-        if menu_type != wanted:
-            continue
-        text = data.text() if callable(data.text) else data.text
-        result.append({"id": item_id, "text": str(text),
-                       "subtext": str(data.subtext or ""),
-                       "priority": data.priority})
+        try:
+            if not _hooks.matches(data.condition, context):
+                continue
+            text = (_compat.call_plugin(record, context["peer"], data.text)
+                    if callable(data.text) else data.text)
+            if text:
+                result.append({"id": item_id, "token": token, "text": str(text), "subtext": str(data.subtext or ""),
+                               "priority": int(data.priority or 0)})
+        except BaseException:
+            _hooks._problem(plugin_id, "menu item")
     result.sort(key=lambda x: -x["priority"])
     return result
 
 
 def _menu_click(args):
     entry = _menu_items.get(args.get("id"))
-    if not entry or not entry[1].on_click:
+    if not entry or not entry[1].on_click or _safe_mode or args.get("token", entry[2]) != entry[2]:
         return False
     record = _records.get(entry[0])
-    if not record or not record.instance or _safe_mode:
+    if not record or not record.instance:
         return False
-    context = dict(args.get("context") or {})
-    context.setdefault("account", 0)
-    if context.get("peer") is not None:
-        context["peer"] = _compat.DialogId(
-            context["peer"], context["account"], context.get("topic", 0))
-    context.setdefault("dialog_id", context.get("peer"))
-    if context.get("message_id") and "message" not in context:
-        try:
-            context["message"] = _compat.MessageObject.from_context(context)
-        except Exception:
-            log(f"[{entry[0]}] message object failed:\n{traceback.format_exc(limit=4)}")
+    context = _events.menu_context(args.get("context") or {}, _menu_type(entry[1].menu_type))
+    if not _hooks.matches(entry[1].condition, context):
+        return False
     try:
-        _compat.call_plugin(record, context.get("peer"), entry[1].on_click, context)
-    except Exception:
-        log(f"[{entry[0]}] menu click failed:\n{traceback.format_exc(limit=4)}")
+        _compat.call_plugin(record, context["peer"], entry[1].on_click, context)
+    except BaseException:
+        _hooks._problem(entry[0], "menu click")
+        return False
     return True
 
 
@@ -454,6 +472,7 @@ def _install(args):
     _records[key] = record
     if record.enabled and not _safe_mode:
         _activate(record, source)
+        _events.app("START", record)
     return record.info()
 
 
@@ -474,12 +493,17 @@ def _set_safe_mode(args):
     global _safe_mode
     paused = bool(args["enabled"])
     if paused != _safe_mode:
+        if paused:
+            _events.app("STOP")
         _safe_mode = paused
         for record in list(_records.values()):
             if paused:
                 _deactivate(record)
             elif record.enabled:
                 _activate(record)
+        if not paused:
+            _events.app("START")
+        _hooks.refresh()
     return True
 
 
@@ -493,45 +517,55 @@ def _set_enabled(args):
         record.error = None
     elif record.instance is None:
         _activate(record)
+        _events.app("START", record)
     return record.info()
+
+
+def _control(args):
+    import ui.settings as settings
+    record = _records.get(args["id"])
+    if (_safe_mode or not record or not record.instance
+            or args.get("token", record.instance_token) != record.instance_token):
+        return None
+    return settings.find_item(record.id, args["index"], args.get("page", ()))
 
 
 def _setting_changed(args):
     import ui.settings as settings
     plugin_id = args["id"]
-    item = settings.find_item(plugin_id, args["index"], args.get("page", ()))
+    item = _control(args)
     if item is None:
         return False
     key = getattr(item, "key", None)
     value = args.get("value")
+    if isinstance(item, settings.Slider):
+        value = item.normalize(value)
     if key:
         try:
             set_setting(plugin_id, key, value)
-        except Exception:
+        except BaseException:
             _extera.settings_changed(plugin_id)
             raise
     callback = getattr(item, "on_change", None)
     if callback:
         try:
-            callback(value)
-        except Exception:
+            _compat.call_plugin(_records[plugin_id], None, callback, value)
+        except BaseException:
             log(f"[{plugin_id}] on_change failed:\n{traceback.format_exc(limit=4)}")
     return True
 
 
 def _setting_click(args):
-    import ui.settings as settings
     plugin_id = args["id"]
-    item = settings.find_item(plugin_id, args["index"], args.get("page", ()))
-    callback = getattr(item, "on_click", None) if item is not None else None
+    item = _control(args)
+    action = "on_long_click" if args.get("long_click") else "on_click"
+    callback = getattr(item, action, None)
     if not callback:
         return False
     try:
-        try:
-            callback(_compat.Stub("view"))
-        except TypeError:
-            callback()
-    except Exception:
+        _compat.call_plugin(_records[plugin_id], None, _compat.call_listener,
+                            callback, _compat.Stub("view"))
+    except BaseException:
         log(f"[{plugin_id}] on_click failed:\n{traceback.format_exc(limit=4)}")
     return True
 
@@ -565,20 +599,36 @@ def _init(args):
     os.makedirs(PLUGINS_DIR, exist_ok=True)
     os.makedirs(SETTINGS_DIR, exist_ok=True)
     load_all()
+    _events.app("START")
     return [r.info() for r in _records.values()]
 
 
 def _shutdown(args):
+    _events.app("STOP")
     for record in list(_records.values()):
         _deactivate(record)
+    _compat._known_users.clear()
+    _compat._known_documents.clear()
+    _compat._self_ids.clear()
+    _compat._UserConfig.selectedAccount = -1
     return True
 
 
 _METHODS = {
     "init": _init,
+    "active_account": _events.active_account,
     "shutdown": _shutdown,
     "list": lambda args: [r.info() for r in _records.values()],
     "send_hook": _send_hook,
+    "typing_hook": _events.typing,
+    "request_pending": _events.request_pending,
+    "request_callback": _events.request_callback,
+    "request_post": _events.post,
+    "update_event": _events.update,
+    "queue_update": _events.queue_update,
+    "drop_updates": lambda args: _events.drop_updates(),
+    "screen_event": _events.screen,
+    "app_event": lambda args: _events.app(args["event"]),
     "settings": lambda args: _settings_items(args["id"], args.get("page", ())),
     "setting_changed": _setting_changed,
     "setting_click": _setting_click,
@@ -600,7 +650,7 @@ def dispatch(method, payload):
         with _lock:
             result = _METHODS[method](args)
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
-    except Exception:
+    except BaseException:
         error = traceback.format_exc(limit=6)
         log(f"dispatch {method} failed:\n{error}")
         return json.dumps({"ok": False, "error": error}, ensure_ascii=False)

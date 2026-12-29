@@ -54,6 +54,8 @@ class AlertDialogBuilder:
         return self
 
     def show(self):
+        self._origin = _compat._invocation.get()
+        self._dispatch = _compat.bind_callback(_compat.call_listener)
         _builders[self._id] = self
         payload = {
             "id": self._id,
@@ -85,7 +87,7 @@ class AlertDialogBuilder:
 
 
 def dispatch(builder_id, which):
-    builder = _builders.get(builder_id)
+    builder = _builders.pop(builder_id, None)
     if builder is None:
         return
     if which >= 0:
@@ -93,11 +95,13 @@ def dispatch(builder_id, which):
     else:
         listener = builder._buttons.get(which, ("", None))[1]
     if listener is not None:
-        try:
-            listener(builder, which)
-        except TypeError:
-            listener()
-    _builders.pop(builder_id, None)
+        builder._dispatch(listener, builder, which)
+
+
+def unregister(plugin_id):
+    for key, builder in list(_builders.items()):
+        if builder._origin and builder._origin[0].id == plugin_id:
+            _builders.pop(key, None)
 
 
 def __getattr__(name):

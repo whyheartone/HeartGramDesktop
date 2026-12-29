@@ -5177,21 +5177,14 @@ void ApiWrap::sendMessage(
 	applyGhostScheduling(message.action, message.textWithTags.text);
 	// Let command hooks see the original text before a deleted-message
 	// fallback adds a quote in front of the command.
-	if (!Extera::Plugins::Bypassing()
-		&& !message.textWithTags.text.isEmpty()) {
-		const auto hook = Extera::Plugins::OnSendMessage(
-			message.action.history,
-			message.textWithTags.text,
-			message.action.replyTo);
-		if (hook.strategy == Extera::Plugins::SendStrategy::Cancel) {
-			// The plugin answers later; the reply bar and the field go away
-			// now, as if the message had been sent.
-			sendAction(message.action);
-			if (finished) finished(false);
-			return;
-		} else if (hook.strategy == Extera::Plugins::SendStrategy::Modify) {
-			message.textWithTags = TextWithTags{ hook.text };
-		}
+	const auto pluginPost = Extera::Plugins::Bypassing()
+		? uint64(0)
+		: Extera::Plugins::Subscription(Extera::Plugins::Event::SendPost);
+	if (Extera::Plugins::OnSendMessage(message)) {
+		// The plugin consumed this command. Clear the reply bar and field.
+		sendAction(message.action);
+		if (finished) finished(false);
+		return;
 	}
 	const auto clearReplyTo = prependPseudoReply(message);
 	const auto history = message.action.history;
@@ -5434,6 +5427,16 @@ void ApiWrap::sendMessage(
 		const auto done = [=](
 				const MTPUpdates &result,
 				const MTP::Response &response) {
+			if (pluginPost && isLast) {
+				if (result.type() == mtpc_updateShortSentMessage) {
+					const auto &data = result.c_updateShortSentMessage();
+					Extera::Plugins::RequestFinished(pluginPost, peer, false, {}, 0,
+						u"TL_updateShortSentMessage"_q, data.vid().v, data.vdate().v);
+				} else {
+					Extera::Plugins::RequestFinished(pluginPost, peer, false, {}, 0,
+						(result.type() == mtpc_updatesCombined) ? u"TL_updatesCombined"_q : u"TL_updates"_q);
+				}
+			}
 			if (clearCloudDraft) {
 				history->finishSavingCloudDraft(
 					draftTopicRootId,
@@ -5447,6 +5450,10 @@ void ApiWrap::sendMessage(
 		const auto fail = [=](
 				const MTP::Error &error,
 				const MTP::Response &response) {
+			if (pluginPost && isLast) {
+				Extera::Plugins::RequestFinished(
+					pluginPost, peer, false, error.type(), error.code());
+			}
 			if (error.type() == u"MESSAGE_EMPTY"_q) {
 				lastMessage->destroy();
 			} else {

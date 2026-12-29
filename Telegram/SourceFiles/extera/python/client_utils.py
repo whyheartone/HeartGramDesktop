@@ -1,22 +1,51 @@
+from contextlib import contextmanager
+import heapq
+from itertools import count
 import threading
 import time
 from typing import Any, Callable, Optional
 
 import _compat
 import _extera
+import desktop_hooks as _hooks
 
 from android_utils import run_on_ui_thread, log  # noqa: F401
+
+
+def get_hook_account():
+    return _compat.hook_account()
+
+
+def get_selected_account():
+    return _compat._UserConfig.selectedAccount
+
+
+@contextmanager
+def hook_scope(account):
+    token = _compat._scoped_account.set(int(account) if account is not None else None)
+    try:
+        yield
+    finally:
+        _compat._scoped_account.reset(token)
+
+
+account_scope = hook_scope
 
 
 class RequestCallback:
     """Callback for send_request: a plain function or an object with run()."""
 
-    def __init__(self, fn=None):
+    def __init__(self, fn=None, account=None):
+        self._account = _compat.current_account(account)
         self._fn = fn
+        if fn is not None and _compat._invocation.get():
+            with hook_scope(self._account):
+                self._fn = _compat.bind_callback(fn)
 
     def run(self, response=None, error=None):
         if self._fn:
-            return self._fn(response, error)
+            with hook_scope(_compat.current_account(self._account)):
+                return self._fn(response, error)
 
     def __call__(self, response=None, error=None):
         return self.run(response, error)
@@ -30,27 +59,86 @@ EXTERNAL_NETWORK_QUEUE = "externalNetworkQueue"
 
 # Queues
 
-def run_on_queue(fn: Callable, queue_name: str = PLUGINS_QUEUE, delay: int = 0,
-                 delay_ms=None, *, queue=None):
-    delay = max(0, int((delay if delay_ms is None else delay_ms) or 0))
+class _DispatchQueue:
+    """One lazy serial worker per SDK queue. Delayed jobs never block ready jobs."""
 
-    callback = _compat.bind_callback(fn)
+    def __init__(self, name):
+        self.name = name
+        self._pending = []
+        self._wake = threading.Condition()
+        self._sequence = count()
+        self._running = False
 
-    def runner():
-        if delay:
-            time.sleep(delay / 1000)
-        try:
-            callback()
-        except Exception as e:
-            _extera.log(f"run_on_queue task failed: {e}")
-    threading.Thread(target=runner, daemon=True).start()
+    def postRunnable(self, fn, delay=0):
+        callback = _compat.bind_callback(fn)
+        origin = _compat._invocation.get()
+        owner = origin[0].id if origin else None
+        due = time.monotonic() + min(max(0, int(delay or 0)), 2147483647) / 1000
+        with self._wake:
+            if len(self._pending) >= 1024:
+                raise RuntimeError(f"{self.name} is full")
+            heapq.heappush(self._pending, (due, next(self._sequence), owner, fn, callback))
+            if not self._running:
+                self._running = True
+                try:
+                    threading.Thread(target=self._consume, daemon=True, name=self.name).start()
+                except Exception:
+                    self._running = False
+                    self._pending.clear()
+                    raise
+            self._wake.notify()
+        return True
+
+    def cancelRunnable(self, fn):
+        self._remove(lambda entry: entry[3] is fn)
+
+    def _remove(self, matches):
+        with self._wake:
+            self._pending = [item for item in self._pending if not matches(item)]
+            heapq.heapify(self._pending)
+            self._wake.notify()
+
+    def _consume(self):
+        while True:
+            with self._wake:
+                if not self._pending:
+                    self._running = False
+                    return
+                wait = self._pending[0][0] - time.monotonic()
+                if wait > 0:
+                    self._wake.wait(wait)
+                    continue
+                callback = heapq.heappop(self._pending)[-1]
+            try:
+                callback()
+            except BaseException as e:
+                _extera.log(f"{self.name} task failed: {e}")
+            finally:
+                del callback
 
 
-run_on_queue_named = run_on_queue
+_queues = {key: _DispatchQueue(key) for key in
+           (PLUGINS_QUEUE, GLOBAL_QUEUE, STAGE_QUEUE, EXTERNAL_NETWORK_QUEUE)}
+
+
+def _cancel_tasks(plugin_id):
+    for queue in _queues.values():
+        queue._remove(lambda item: item[2] == plugin_id)
 
 
 def get_queue_by_name(queue_name: str):
-    return _compat.Stub(queue_name)
+    if isinstance(queue_name, _DispatchQueue):
+        return queue_name
+    return _queues.get(queue_name, _queues[PLUGINS_QUEUE])
+
+
+def run_on_queue(fn: Callable, queue_name: str = PLUGINS_QUEUE, delay: int = 0,
+                 delay_ms=None, *, queue=None):
+    target = get_queue_by_name(queue or queue_name)
+    target.postRunnable(fn, delay if delay_ms is None else delay_ms)
+
+
+run_on_queue_named = run_on_queue
 
 
 # Sending
@@ -90,7 +178,7 @@ def send_message(params: Any, parse_mode: Optional[str] = None,
 def get_reply_media(params: Any):
     """Desktop only: the media of the replied message as a dict with
     type (photo, sticker_static, sticker_animated, sticker_video, gif, video,
-    document), path (downloaded file), mime, w, h, duration_ms. None when the
+    round_video, voice, audio, document), path (downloaded file), mime, w, h, duration_ms. None when the
     reply has no media or the hook was not given a reply."""
     info = getattr(params, "reply_media", None)
     if not info:
@@ -155,10 +243,31 @@ class AccountClient:
     """Bind the supported outgoing helpers to one desktop account."""
 
     def __init__(self, account=None):
-        self.account = account
+        self.account = _compat.current_account(account)
 
     def __call__(self, account=None):
-        return AccountClient(account)
+        return AccountClient(self.account if account is None else account)
+
+    def get_messages_controller(self):
+        return get_messages_controller(self.account)
+
+    def get_user_config(self):
+        return get_user_config(self.account)
+
+    def get_connections_manager(self):
+        return get_connections_manager(self.account)
+
+    def get_notification_center(self):
+        return get_notification_center(self.account)
+
+    def get_send_messages_helper(self):
+        return get_send_messages_helper(self.account)
+
+    def get_file_loader(self):
+        return get_file_loader(self.account)
+
+    def send_request(self, request, callback=None, **options):
+        return send_request(request, callback, account=self.account, **options)
 
     def send_message(self, params, parse_mode=None):
         return send_message(params, parse_mode, account=self.account)
@@ -174,7 +283,17 @@ class AccountClient:
 
     send_video = send_document
     send_audio = send_document
-    run_on_queue = staticmethod(run_on_queue)
+    def run_on_queue(self, fn, queue=PLUGINS_QUEUE, delay=0, delay_ms=None):
+        with hook_scope(self.account):
+            return run_on_queue(fn, queue, delay, delay_ms)
+
+    currentAccount = property(lambda self: self.account)
+    getMessagesController = get_messages_controller
+    getSendMessagesHelper = get_send_messages_helper
+    getConnectionsManager = get_connections_manager
+    getNotificationCenter = get_notification_center
+    getFileLoader = get_file_loader
+    getUserConfig = get_user_config
 
 
 def get_client(account=None):
@@ -185,23 +304,28 @@ def edit_message(message_object, text, parse_mode=None, **kwargs):
     _extera.log("edit_message is not available on desktop yet")
 
 
-def send_request(request: Any, callback: Optional[Callable] = None):
-    _extera.log("send_request is not available on desktop yet")
-    return 0
+def send_request(request: Any, callback: Optional[Callable] = None, account=None, **options):
+    from desktop_events import request_async
+    return request_async(request, callback if callback is not None else options.get("fn"), account)
 
-
-# Controllers
 
 def get_last_fragment():
+    from desktop_events import fragment_for
+    peer = _compat.current_dialog()
+    if peer is not None:
+        fragment = getattr(peer, "fragment", None)
+        if fragment:
+            return fragment
+        return fragment_for(peer, _compat._known_users.get((peer.account, int(peer))))
     return _compat._Context("fragment")
 
 
-def get_account_instance():
-    return _compat.Stub("AccountInstance")
+def get_account_instance(account=None):
+    return get_client(account)
 
 
-def get_messages_controller():
-    return _compat.Stub("MessagesController")
+def get_messages_controller(account=None):
+    return _compat._UsersRegistry(account)
 
 
 def get_contacts_controller():
@@ -212,30 +336,106 @@ def get_media_data_controller():
     return _compat.Stub("MediaDataController")
 
 
-def get_notification_center():
-    return _compat.Stub("NotificationCenter")
+class NotificationCenter:
+    didReceiveNewMessages = 1
+    messagesDeleted = 2
+    replaceMessagesObjects = 3
+
+    def __init__(self, account=None):
+        self.currentAccount = _compat.current_account(account)
+
+    @classmethod
+    def getInstance(cls, account=None):
+        return cls(account)
+
+    @classmethod
+    def getGlobalInstance(cls):
+        return cls(-1)
+
+    def addObserver(self, observer, event):
+        origin = _compat._invocation.get()
+        if not origin or not _hooks._active(origin[0].id, origin[1]):
+            return
+        key = (self.currentAccount, int(event), id(observer))
+        _hooks._observers[key] = (origin[1], observer)
+        _hooks.refresh()
+
+    def removeObserver(self, observer, event):
+        _hooks._observers.pop((self.currentAccount, int(event), id(observer)), None)
+        _hooks.refresh()
+
+    def postNotificationName(self, event, *args):
+        account = self.currentAccount
+        dialog = args[0] if args and isinstance(args[0], _compat.DialogId) else _compat.current_dialog()
+        if dialog is None:
+            dialog = _compat.DialogId(0, account)
+
+        def post(name, values):
+            for key, entry in list(_hooks._observers.items()):
+                plugin, target = entry
+                if key[0] not in (None, -1, account) or key[1] != name or key not in _hooks._observers:
+                    continue
+                record = _hooks._owner(plugin)
+                if record:
+                    try:
+                        fn = getattr(target, "didReceivedNotification", target)
+                        _compat.call_plugin(record, dialog, fn, name, account, values)
+                    except BaseException:
+                        _hooks._problem(plugin.id, "notification")
+
+        return _hooks.invoke(("NotificationCenter", "postNotificationName"), self,
+                             [event, _compat._ArrayList(args)], post, dialog)
+
+
+def get_notification_center(account=None):
+    return NotificationCenter(account)
 
 
 def get_locale_controller():
     return _compat.Stub("LocaleController")
 
 
-def get_user_config():
-    return _compat.Stub("UserConfig")
+def get_user_config(account=None):
+    return _compat._UserConfig(account)
 
 
-def get_connections_manager():
-    return _compat.Stub("ConnectionsManager")
+class ConnectionsManager:
+    def __init__(self, account=None):
+        self.currentAccount = _compat.current_account(account)
+
+    @classmethod
+    def getInstance(cls, account=None):
+        return cls(account)
+
+    def sendRequest(self, request, callback=None, *options):
+        return send_request(request, callback, self.currentAccount)
+
+    def cancelRequest(self, token, *args):
+        origin = _compat._invocation.get()
+        entry = _hooks._pending.get(str(token))
+        if (origin and entry and entry[0] is origin[1]
+                and entry[2].account == self.currentAccount):
+            _hooks._pending.pop(str(token), None)
+
+
+def get_connections_manager(account=None):
+    return ConnectionsManager(account)
 
 
 class _SendMessagesHelper:
     """SendMessagesHelper.sendMessage(params) of the Android client."""
 
-    def sendMessage(self, params, *args, **kwargs):
-        send_message(params)
+    SendMessageParams = _compat.SendMessageParams
 
-    def getInstance(self, *args):
-        return self
+    def __init__(self, account=None):
+        self.currentAccount = _compat.current_account(account)
+
+    def sendMessage(self, params, *args, **kwargs):
+        send_message(params, account=self.currentAccount)
+
+    @classmethod
+    def getInstance(cls, account=None):
+        return cls(account)
 
     def __getattr__(self, name):
         if name.startswith("__") and name.endswith("__"):
@@ -243,14 +443,11 @@ class _SendMessagesHelper:
         return _compat.Stub("SendMessagesHelper." + name)
 
 
-_send_messages_helper = _SendMessagesHelper()
+def get_send_messages_helper(account=None):
+    return _SendMessagesHelper(account)
 
 
-def get_send_messages_helper():
-    return _send_messages_helper
-
-
-def get_file_loader():
+def get_file_loader(account=None):
     return _compat._FileLoader
 
 
@@ -259,7 +456,7 @@ def get_messages_storage():
 
 
 def get_current_dialog_id() -> int:
-    return int(_extera.current_peer())
+    return int(_compat.current_dialog() or _extera.current_peer())
 
 
 class NotificationCenterDelegate:

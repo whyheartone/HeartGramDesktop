@@ -221,6 +221,8 @@ class _Scan(ast.NodeVisitor):
 
     # -- calls ------------------------------------------------------------
     def visit_FunctionDef(self, node):
+        if node.name in ("on_update_hook", "on_updates_hook", "on_send_message_hook"):
+            self.add("messages_read", node.lineno)
         self.functions.append(node)
         self.generic_visit(node)
 
@@ -326,6 +328,11 @@ class _Scan(ast.NodeVisitor):
             self.add("background", line)
         if "getInstalledPackages" in last or "installPackage" in last:
             self.add("installs_apps", line)
+        if (last in ("addObserver", "hook_method", "hook_all_methods", "add_hook")
+                and re.search(r"update(New|Edit|Delete)|process(Update|NewMessage)|"
+                              r"didReceiveNewMessages|replaceMessagesObjects|messagesDeleted",
+                              argtext, re.I)):
+            self.add("messages_read", line)
         if last in ("add_on_send_message_hook",):
             self.add("intercepts_requests", line)
         # the network

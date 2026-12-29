@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_send_progress.h"
+#include "extera/extera_plugins.h"
 
 #include "apiwrap.h"
 #include "base/unixtime.h"
@@ -146,6 +147,13 @@ void SendProgressManager::send(const Key &key, int progress) {
 		default: return MTP_sendMessageTypingAction();
 		}
 	}();
+	const auto subscription = (key.type == Type::Typing)
+		? Extera::Plugins::Subscription(Extera::Plugins::Event::Typing)
+		: uint64(0);
+	const auto target = key.history->peer;
+	if (subscription && Extera::Plugins::CancelTyping(target, key.topMsgId.bare)) {
+		return;
+	}
 	const auto requestId = _session->api().request(MTPmessages_SetTyping(
 		MTP_flags(key.topMsgId
 			? MTPmessages_SetTyping::Flag::f_top_msg_id
@@ -155,6 +163,16 @@ void SendProgressManager::send(const Key &key, int progress) {
 		action
 	)).done([=](const MTPBool &result, mtpRequestId requestId) {
 		done(requestId);
+		if (subscription) {
+			Extera::Plugins::RequestFinished(subscription, target, true, {}, 0,
+				mtpIsTrue(result) ? u"TL_boolTrue"_q : u"TL_boolFalse"_q);
+		}
+	}).fail([=](const MTP::Error &error, mtpRequestId requestId) {
+		done(requestId);
+		if (subscription) {
+			Extera::Plugins::RequestFinished(
+				subscription, target, true, error.type(), error.code());
+		}
 	}).send();
 	_requests.emplace(key, requestId);
 

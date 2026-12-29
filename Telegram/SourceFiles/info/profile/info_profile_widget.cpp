@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_widget.h"
+#include "extera/extera_plugins.h"
 
 #include "base/event_filter.h"
 #include "data/data_channel.h"
@@ -146,6 +147,9 @@ Widget::Widget(
 , _pinnedToTop(_inner->createPinnedToTop(this))
 , _pinnedToBottom(_inner->createPinnedToBottom(this)) {
 	controller->setSearchEnabledByContent(false);
+	if (const auto peer = controller->key().peer()) {
+		Extera::Plugins::NotifyScreen(peer, true, true);
+	}
 
 	const auto tabs = (_inner->tabsHost() != nullptr);
 	const auto flexible = _pinnedToTop

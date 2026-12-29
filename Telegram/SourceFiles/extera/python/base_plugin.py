@@ -4,16 +4,45 @@ from enum import Enum
 from typing import Any, Callable, List, Optional
 
 import extera_host as _host
+import desktop_hooks as _hooks
+from desktop_hooks import (BaseHook, MethodHook, MethodReplacement, HookParam,
+                           HookFilter, hook_filters, UnhookId, UnhookIdList)
+
+XposedHook = MethodHook
+
+
+class AppEvent:
+    START, STOP, PAUSE, RESUME = "START", "STOP", "PAUSE", "RESUME"
+
+    @staticmethod
+    def from_java(event):
+        value = str(event).removeprefix("app_").upper()
+        return value if value in ("START", "STOP", "PAUSE", "RESUME") else None
+
+
+class PluginError(Exception):
+    def __init__(self, message, plugin_id=None):
+        self.plugin_id = plugin_id
+        super().__init__(message)
+
 
 
 # Hooks
 
-class HookStrategy(Enum):
-    DEFAULT = 0
+class HookStrategy(str, Enum):
+    DEFAULT = "DEFAULT"
     NONE = DEFAULT
-    CANCEL = 1
-    MODIFY = 2
-    MODIFY_FINAL = 3
+    CANCEL = "CANCEL"
+    MODIFY = "MODIFY"
+    MODIFY_FINAL = "MODIFY_FINAL"
+
+    def __str__(self):
+        return self.value
+
+    @classmethod
+    def _missing_(cls, value):
+        # Older desktop plugins used the numeric enum.
+        return {0: cls.DEFAULT, 1: cls.CANCEL, 2: cls.MODIFY, 3: cls.MODIFY_FINAL}.get(value)
 
 
 class HookResult:
@@ -31,26 +60,31 @@ class HookResult:
         self.error = error
 
 
-class MethodHook:
-    def before_hooked_method(self, param):
-        pass
-
-    def after_hooked_method(self, param):
-        pass
-
-
-class MethodReplacement(MethodHook):
-    def replace_hooked_method(self, param):
-        return None
-
-
 # Menu
 
-class MenuItemType(Enum):
+class MenuItemType(str, Enum):
     MESSAGE_CONTEXT_MENU = "message_context_menu"
+    CHAT_CONTEXT = MESSAGE_CONTEXT_MENU
+    MAIN_MENU = "main_menu"
     DRAWER_MENU = "drawer_menu"
     CHAT_ACTION_MENU = "chat_action_menu"
     PROFILE_ACTION_MENU = "profile_action_menu"
+
+    def __str__(self):
+        return self.value
+
+
+class PluginsConstants:
+    PYTHON = "python"
+    SEND_MESSAGE_HOOK = _hooks.SEND_NAME
+    MenuItemTypes = MenuItemType
+    Strategy = HookStrategy
+
+    class Xposed:
+        BEFORE_HOOKED_METHOD = "before_hooked_method"
+        AFTER_HOOKED_METHOD = "after_hooked_method"
+        REPLACE_HOOKED_METHOD = "replace_hooked_method"
+        HOOK_FILTERS = "__hook_filters__"
 
 
 class MenuItemData:
@@ -68,9 +102,38 @@ class MenuItemData:
         self.subtext = subtext
         self.condition = condition
         self.priority = priority
+        self.on_long_click = kwargs.get('on_long_click')
 
 
 # Plugin
+
+class _PluginLogger:
+    def __init__(self, plugin):
+        self.plugin = plugin
+
+    def _write(self, level, message, args):
+        text = str(message)
+        if args:
+            try:
+                text %= args
+            except (TypeError, ValueError):
+                text = " ".join(map(str, (text, *args)))
+        self.plugin.log(f"[{level}] {text}")
+
+    def debug(self, message, *args):
+        self._write("DEBUG", message, args)
+
+    def info(self, message, *args):
+        self._write("INFO", message, args)
+
+    def warning(self, message, *args):
+        self._write("WARNING", message, args)
+
+    def error(self, message, *args):
+        self._write("ERROR", message, args)
+
+    exception = error
+
 
 class BasePlugin:
     def __init__(self):
@@ -100,6 +163,30 @@ class BasePlugin:
     def on_plugin_unload(self):
         pass
 
+    def on_app_event(self, event_type):
+        pass
+
+    @property
+    def client(self):
+        if "_client_override" in self.__dict__:
+            return self.__dict__["_client_override"]
+        from client_utils import get_client
+        return get_client()
+
+    @client.setter
+    def client(self, value):
+        self.__dict__["_client_override"] = value
+
+    @client.deleter
+    def client(self):
+        self.__dict__.pop("_client_override", None)
+
+    def register_cleanup(self, callback):
+        if not callable(callback):
+            raise TypeError("cleanup must be callable")
+        self.__dict__.setdefault("_desktop_cleanups", []).append(callback)
+        return callback
+
     def create_settings(self) -> List[Any]:
         return []
 
@@ -116,17 +203,25 @@ class BasePlugin:
         _host.import_settings(self.id, data, reload_settings)
 
     def add_on_send_message_hook(self, priority: int = 0):
-        _host.add_send_hook(self.id, priority)
+        if _hooks._owner(self):
+            _host.add_send_hook(self.id, priority)
 
     def remove_on_send_message_hook(self):
-        _host.remove_send_hook(self.id)
+        if _hooks._owner(self):
+            _host.remove_send_hook(self.id)
 
     def add_hook(self, name: str, match_substring: bool = False,
                  priority: int = 0):
-        _host.add_request_hook(self.id, name, match_substring, priority)
+        if name in (_hooks.SEND_NAME, "on_send_message_hook") and not match_substring:
+            return self.add_on_send_message_hook(priority)
+        if _hooks._owner(self):
+            _host.add_request_hook(self.id, name, match_substring, priority)
 
     def remove_hook(self, name: str):
-        _host.remove_request_hook(self.id, name)
+        if name in (_hooks.SEND_NAME, "on_send_message_hook"):
+            return self.remove_on_send_message_hook()
+        if _hooks._owner(self):
+            _host.remove_request_hook(self.id, name)
 
     def on_send_message_hook(self, account: int, params: Any) -> HookResult:
         return HookResult()
@@ -147,28 +242,52 @@ class BasePlugin:
                         updates: Any) -> HookResult:
         return HookResult()
 
-    def add_menu_item(self, menu_item_data: MenuItemData) -> str:
+    def add_menu_item(self, menu_item_data, text=None, **options):
+        if not _hooks._owner(self):
+            return None
+        if text is not None:
+            menu_item_data = MenuItemData(menu_item_data, text, **options)
         return _host.add_menu_item(self.id, menu_item_data)
 
     def remove_menu_item(self, menu_item_id: str) -> bool:
-        return _host.remove_menu_item(self.id, menu_item_id)
+        return bool(_hooks._owner(self) and _host.remove_menu_item(self.id, menu_item_id))
 
-    def hook_method(self, method: Any, hook: MethodHook,
-                    priority: int = 10) -> Any:
-        _host.log(f"[{self.id}] hook_method is not available on desktop")
-        return None
+    def hook_method(self, method=None, handler=None, priority=50, filters=None,
+                    before=None, after=None, before_filters=None, after_filters=None, *,
+                    method_or_constructor=None, xposed_hook=None, hook=None):
+        if method is None:
+            method = method_or_constructor
+        if handler is None:
+            handler = xposed_hook if xposed_hook is not None else hook
+        return _hooks.register(self, method, handler, priority, filters, before, after,
+                               before_filters, after_filters)
 
-    def hook_all_methods(self, clazz: Any, method_name: str,
-                         hook: MethodHook, priority: int = 10) -> List[Any]:
-        _host.log(f"[{self.id}] hook_all_methods is not available on desktop")
-        return []
+    def hook_all_methods(self, clazz=None, method_name=None, handler=None, priority=50,
+                         filters=None, before=None, after=None, before_filters=None,
+                         after_filters=None, *, hook_class=None, xposed_hook=None, hook=None):
+        owner = clazz if clazz is not None else hook_class
+        token = self.hook_method((owner, method_name), handler, priority, filters, before,
+                                 after, before_filters, after_filters,
+                                 xposed_hook=xposed_hook, hook=hook)
+        return UnhookIdList([token] if token else [])
 
-    def hook_all_constructors(self, clazz: Any, hook: MethodHook,
-                              priority: int = 10) -> List[Any]:
-        return []
+    def hook_all_constructors(self, clazz=None, handler=None, priority=50, *args, **kwargs):
+        return self.hook_all_methods(clazz, "<init>", handler, priority, *args, **kwargs)
 
-    def unhook_method(self, unhook: Any):
-        pass
+    def unhook_method(self, unhook=None, *, unhook_obj=None):
+        if _hooks._owner(self):
+            return _hooks.remove(self.id, unhook if unhook is not None else unhook_obj)
+        return False
+
+    @property
+    def logger(self):
+        if "_logger" not in self.__dict__:
+            self._logger = _PluginLogger(self)
+        return self._logger
+
+    @logger.setter
+    def logger(self, value):
+        self._logger = value
 
     def log(self, message: Any):
         _host.log(f"[{self.id}] {message}")

@@ -2981,6 +2981,16 @@ void BuildPluginsEngine(SectionBuilder &builder) {
 	AddAbout(builder, tr::lng_extera_plugins_safe_about());
 
 	builder.addSkip();
+	builder.card([&] {
+		AddToggle(builder, u"plugins_message_events"_q, rpl::single(Extera::Text(
+			u"События сообщений для плагинов"_q,
+			u"Message events for plugins"_q)));
+	});
+	AddAbout(builder, rpl::single(Extera::Text(
+		u"Разрешает подписанным на события плагинам читать новые входящие сообщения, их правки и номера удалённых сообщений активного аккаунта. Включайте только для доверенных плагинов."_q,
+		u"Subscribed plugins can read new incoming messages, edits and deleted message IDs in the active account. Only enable this for trusted plugins."_q)));
+
+	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_plugins_runtime());
 	builder.card([&] {
 		builder.addButton({

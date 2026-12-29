@@ -12,15 +12,19 @@
 #include "core/application.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
+#include "data/data_chat_participant_status.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "data/stickers/data_custom_emoji.h"
+#include "history/history_item_helpers.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_media_types.h"
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
 #include "history/history_item.h"
+#include "history/history_item_components.h"
 #include "storage/file_download.h"
 #include "storage/storage_media_prepare.h"
 #include "storage/localimageloader.h"
@@ -53,8 +57,11 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QSaveFile>
 #include <QtCore/QTemporaryDir>
 
+#include <limits>
 #include <windows.h>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -83,6 +90,13 @@ State &Instance() {
 
 bool BypassFlag = false;
 std::atomic<int64> CurrentDialog = 0;
+std::atomic<uint64> Subscriptions = 0;
+constexpr auto kMaskBits = uint64(0xFF);
+
+void SetSubscriptions(uint64 mask) {
+	const auto generation = (Subscriptions.load() & ~kMaskBits) + kMaskBits + 1;
+	Subscriptions.store(generation | (mask & kMaskBits));
+}
 
 class Gil final {
 public:
@@ -213,9 +227,10 @@ void ShowToast(const QString &text) {
 	return nullptr;
 }
 
-[[nodiscard]] EntitiesInText ParseEntities(const QString &json) {
+[[nodiscard]] EntitiesInText ParseEntities(
+		const QJsonArray &array,
+		const QString &text) {
 	auto result = EntitiesInText();
-	const auto array = QJsonDocument::fromJson(json.toUtf8()).array();
 	for (const auto &value : array) {
 		const auto entry = value.toArray();
 		if (entry.size() < 3) {
@@ -224,7 +239,13 @@ void ShowToast(const QString &text) {
 		const auto kind = entry[0].toString();
 		const auto offset = entry[1].toInt();
 		const auto length = entry[2].toInt();
-		const auto data = (entry.size() > 3) ? entry[3].toString() : QString();
+		if (offset < 0 || length <= 0 || offset > text.size()
+			|| length > text.size() - offset
+			|| text.at(offset).isLowSurrogate()
+			|| text.at(offset + length - 1).isHighSurrogate()) {
+			continue;
+		}
+		auto data = (entry.size() > 3) ? entry[3].toString() : QString();
 		const auto type = (kind == u"bold"_q)
 			? EntityType::Bold
 			: (kind == u"italic"_q)
@@ -243,13 +264,63 @@ void ShowToast(const QString &text) {
 			? EntityType::Spoiler
 			: (kind == u"url"_q)
 			? EntityType::CustomUrl
+			: (kind == u"custom_emoji"_q)
+			? EntityType::CustomEmoji
 			: EntityType::Invalid;
-		if (type != EntityType::Invalid && length > 0) {
+		if (type == EntityType::CustomEmoji) {
+			const auto id = data.toULongLong();
+			if (!id) {
+				continue;
+			}
+			data = Data::SerializeCustomEmojiId(id);
+		} else if (type == EntityType::Blockquote) {
+			data = (kind == u"blockquote_collapsed"_q) ? u"1"_q : QString();
+		}
+		if (type != EntityType::Invalid) {
 			result.push_back({ type, offset, length, data });
 		}
 	}
 	return result;
 }
+
+[[nodiscard]] QJsonArray EntitiesForPlugin(const EntitiesInText &entities) {
+	auto result = QJsonArray();
+	for (const auto &entity : entities) {
+		auto kind = QString();
+		auto data = QString();
+		switch (entity.type()) {
+		case EntityType::Bold: kind = u"bold"_q; break;
+		case EntityType::Italic: kind = u"italic"_q; break;
+		case EntityType::Underline: kind = u"underline"_q; break;
+		case EntityType::StrikeOut: kind = u"strike"_q; break;
+		case EntityType::Code: kind = u"code"_q; break;
+		case EntityType::Spoiler: kind = u"spoiler"_q; break;
+		case EntityType::Pre:
+			kind = u"pre"_q;
+			data = entity.data();
+			break;
+		case EntityType::CustomUrl:
+			kind = u"url"_q;
+			data = entity.data();
+			break;
+		case EntityType::Blockquote:
+			kind = entity.data().isEmpty() ? u"blockquote"_q : u"blockquote_collapsed"_q;
+			break;
+		case EntityType::CustomEmoji: {
+			const auto id = Data::ParseCustomEmojiData(entity.data());
+			if (!id) {
+				continue;
+			}
+			kind = u"custom_emoji"_q;
+			data = QString::number(id);
+		} break;
+		default: continue;
+		}
+		result.append(QJsonArray{ kind, entity.offset(), entity.length(), data });
+	}
+	return result;
+}
+
 
 void SendFromPlugin(
 		int64 dialogId,
@@ -269,7 +340,8 @@ void SendFromPlugin(
 	}
 	const auto history = session->data().history(peer);
 	auto message = Api::MessageToSend(Api::SendAction(history));
-	auto parsed = TextWithEntities{ text, ParseEntities(entities) };
+	auto parsed = TextWithEntities{ text, ParseEntities(
+		QJsonDocument::fromJson(entities.toUtf8()).array(), text) };
 	message.textWithTags = TextWithTags{
 		parsed.text,
 		TextUtilities::ConvertEntitiesToTextTags(parsed.entities),
@@ -392,7 +464,8 @@ void SendFileFromPlugin(
 	if (!caption.isEmpty()) {
 		list.files.front().caption = TextWithTags{
 			caption,
-			TextUtilities::ConvertEntitiesToTextTags(ParseEntities(entities)),
+			TextUtilities::ConvertEntitiesToTextTags(ParseEntities(
+				QJsonDocument::fromJson(entities.toUtf8()).array(), caption)),
 		};
 	}
 	session->api().sendFiles(
@@ -463,7 +536,8 @@ bool TryWriteMedia(const MediaExport &data) {
 
 [[nodiscard]] QJsonObject ExportReplyMedia(
 		not_null<History*> history,
-		MsgId replyTo) {
+		MsgId replyTo,
+		bool exportFile) {
 	const auto item = history->owner().message(history->peer->id, replyTo);
 	const auto media = item ? item->media() : nullptr;
 	if (!media) {
@@ -476,6 +550,7 @@ bool TryWriteMedia(const MediaExport &data) {
 	auto mediaId = uint64(0);
 	if (photo) {
 		mediaId = photo->id;
+		result.insert(u"id"_q, QString::number(mediaId));
 		result.insert(u"type"_q, u"photo"_q);
 		result.insert(u"mime"_q, u"image/jpeg"_q);
 		result.insert(u"w"_q, photo->width());
@@ -490,6 +565,12 @@ bool TryWriteMedia(const MediaExport &data) {
 				: sticker->isWebm()
 				? u"sticker_video"_q
 				: u"sticker_static"_q)
+			: document->isVoiceMessage()
+			? u"voice"_q
+			: document->isVideoMessage()
+			? u"round_video"_q
+			: document->isSong()
+			? u"audio"_q
 			: document->isAnimation()
 			? u"gif"_q
 			: document->isVideoFile()
@@ -497,6 +578,20 @@ bool TryWriteMedia(const MediaExport &data) {
 			: u"document"_q;
 		const auto mime = document->mimeString();
 		result.insert(u"type"_q, type);
+		result.insert(u"id"_q, QString::number(mediaId));
+		result.insert(u"size"_q, double(document->size));
+		if (const auto song = document->song()) {
+			result.insert(u"title"_q, song->title);
+			result.insert(u"performer"_q, song->performer);
+		}
+		if (sticker) {
+			result.insert(u"alt"_q, sticker->alt);
+		}
+		if (sticker && sticker->set) {
+			result.insert(u"set_id"_q, QString::number(sticker->set.id));
+			result.insert(u"set_hash"_q, QString::number(sticker->set.accessHash));
+			result.insert(u"set_name"_q, sticker->set.shortName);
+		}
 		result.insert(u"mime"_q, mime);
 		result.insert(u"file_name"_q, document->filename());
 		result.insert(u"w"_q, document->dimensions.width());
@@ -520,6 +615,9 @@ bool TryWriteMedia(const MediaExport &data) {
 		}
 	} else {
 		return {};
+	}
+	if (!exportFile || item->isEphemeral() || item->ttlDestroyAt() || !item->allowsForward()) {
+		return result;
 	}
 	// Message IDs repeat across accounts and media can be replaced by edits.
 	const auto path = MediaDir() + u"%1_%2_%3_%4.%5"_q
@@ -629,6 +727,176 @@ void ShowAlert(const QString &payload) {
 
 // Native
 
+PyObject *NativeSetHookMask(PyObject *self, PyObject *args) {
+	int mask = 0;
+	if (!PyArg_ParseTuple(args, "i", &mask)) {
+		return nullptr;
+	}
+	SetSubscriptions(uint64(mask));
+	return Py_BuildValue("");
+}
+
+[[nodiscard]] bool RequestPending(const QString &token) {
+	return Instance().started
+		&& !Extera::Bool(u"plugins_safe_mode"_q)
+		&& Call(u"request_pending"_q, { { u"token"_q, token } }).toBool();
+}
+
+void FinishRead(
+		const QString &token,
+		Main::Session *session,
+		QJsonObject result) {
+	if (!Instance().started || Extera::Bool(u"plugins_safe_mode"_q)) {
+		return;
+	}
+	const auto controller = ActiveController();
+	if (!session || !controller || &controller->session() != session) {
+		result = QJsonObject{ { u"error"_q, u"DESKTOP_ACCOUNT_UNAVAILABLE"_q } };
+	} else {
+		result.insert(u"account"_q, AccountIndex(session));
+	}
+	result.insert(u"token"_q, token);
+	Call(u"request_callback"_q, result);
+}
+
+void ExportAvatar(
+		const QString &token,
+		not_null<PeerData*> peer,
+		const std::shared_ptr<Ui::PeerUserpicView> &view,
+		int attempts) {
+	if (!RequestPending(token)) {
+		return;
+	}
+	const auto session = &peer->session();
+	const auto controller = ActiveController();
+	if (!controller || &controller->session() != session) {
+		FinishRead(token, nullptr, {});
+		return;
+	}
+	if (attempts > 0 && peer->hasUserpic() && peer->useEmptyUserpic(*view)) {
+		base::call_delayed(150, session, [=] {
+			ExportAvatar(token, peer, view, attempts - 1);
+		});
+		return;
+	}
+	const auto &directory = UploadDirectory();
+	const auto path = directory.filePath(u"avatar_%1_%2.png"_q
+		.arg(AccountIndex(session)).arg(peer->id.value));
+	const auto image = PeerData::GenerateUserpicImage(peer, *view, 320, 0);
+	auto file = QSaveFile(path);
+	if (directory.isValid() && file.open(QIODevice::WriteOnly)
+		&& image.save(&file, "PNG") && file.commit()) {
+		FinishRead(token, session, { { u"path"_q, path } });
+	} else {
+		FinishRead(token, session, { { u"error"_q, u"DESKTOP_AVATAR_UNAVAILABLE"_q } });
+	}
+}
+
+void SendReadRequest(const QJsonObject &request) {
+	const auto token = request.value(u"token"_q).toString();
+	if (token.isEmpty() || !RequestPending(token)) {
+		return;
+	}
+	const auto session = SendSession(request.value(u"account"_q).toInt(-1));
+	if (!session) {
+		FinishRead(token, nullptr, {});
+		return;
+	}
+	const auto fail = [=](const MTP::Error &error) {
+		FinishRead(token, session, {
+			{ u"code"_q, error.code() },
+			{ u"error"_q, error.type() },
+		});
+	};
+	const auto name = request.value(u"name"_q).toString();
+	if (name == u"desktop_avatar"_q) {
+		const auto id = request.value(u"peer"_q).toInteger();
+		if (id && id != (std::numeric_limits<qint64>::min)()) {
+			if (const auto peer = ResolveDialog(session, id)) {
+				ExportAvatar(token, peer, std::make_shared<Ui::PeerUserpicView>(
+					peer->createUserpicView()), 40);
+				return;
+			}
+		}
+	} else if (name == u"TL_contacts_resolveUsername"_q) {
+		const auto username = request.value(u"username"_q).toString();
+		static const auto pattern = QRegularExpression(u"^[a-zA-Z0-9_]{1,32}$"_q);
+		if (pattern.match(username).hasMatch()) {
+			session->api().request(MTPcontacts_ResolveUsername(
+				MTP_flags(0),
+				MTP_string(username),
+				MTP_string()
+			)).done([=](const MTPcontacts_ResolvedPeer &result) {
+				if (!RequestPending(token)) {
+					return;
+				}
+				const auto &data = result.c_contacts_resolvedPeer();
+				session->data().processUsers(data.vusers());
+				session->data().processChats(data.vchats());
+				const auto peer = session->data().peerLoaded(peerFromMTP(data.vpeer()));
+				if (peer) {
+					FinishRead(token, session, ChatMenuContext(peer));
+				} else {
+					FinishRead(token, session, { { u"error"_q, u"PEER_ID_INVALID"_q } });
+				}
+			}).fail(fail).send();
+			return;
+		}
+	} else if (name == u"TL_messages_getStickerSet"_q) {
+		const auto id = request.value(u"set_id"_q).toString().toULongLong();
+		const auto hash = request.value(u"access_hash"_q).toString();
+		const auto shortName = request.value(u"short_name"_q).toString();
+		static const auto pattern = QRegularExpression(u"^[a-zA-Z0-9_]{1,64}$"_q);
+		if (id || pattern.match(shortName).hasMatch()) {
+			const auto input = id
+				? MTP_inputStickerSetID(MTP_long(id), MTP_long(hash.startsWith(u'-')
+					? uint64(hash.toLongLong()) : hash.toULongLong()))
+				: MTP_inputStickerSetShortName(MTP_string(shortName));
+			session->api().request(MTPmessages_GetStickerSet(
+				input,
+				MTP_int(0)
+			)).done([=](const MTPmessages_StickerSet &result) {
+				if (!RequestPending(token)) {
+					return;
+				}
+				if (result.type() != mtpc_messages_stickerSet) {
+					FinishRead(token, session, { { u"error"_q, u"STICKERSET_INVALID"_q } });
+					return;
+				}
+				const auto &data = result.c_messages_stickerSet();
+				const auto &set = data.vset().c_stickerSet();
+				auto documents = QJsonArray();
+				for (const auto &doc : data.vdocuments().v) {
+					if (doc.type() == mtpc_document) {
+						documents.append(QString::number(doc.c_document().vid().v));
+					}
+				}
+				FinishRead(token, session, {
+					{ u"set_id"_q, QString::number(set.vid().v) },
+					{ u"access_hash"_q, QString::number(set.vaccess_hash().v) },
+					{ u"title"_q, qs(set.vtitle()) },
+					{ u"short_name"_q, qs(set.vshort_name()) },
+					{ u"count"_q, set.vcount().v },
+					{ u"documents"_q, documents },
+				});
+			}).fail(fail).send();
+			return;
+		}
+	}
+	FinishRead(token, session, { { u"error"_q, u"DESKTOP_REQUEST_INVALID"_q } });
+}
+
+PyObject *NativeSendRequest(PyObject *self, PyObject *args) {
+	const char *payload = nullptr;
+	if (!PyArg_ParseTuple(args, "s", &payload)) {
+		return nullptr;
+	}
+	const auto request = QJsonDocument::fromJson(QByteArray(payload)).object();
+	crl::on_main([=] { SendReadRequest(request); });
+	return Py_BuildValue("");
+}
+
+
 PyObject *NativeLog(PyObject *self, PyObject *args) {
 	const char *text = nullptr;
 	if (!PyArg_ParseTuple(args, "s", &text)) {
@@ -708,6 +976,22 @@ PyObject *NativeSendFile(PyObject *self, PyObject *args) {
 	return Py_BuildValue("");
 }
 
+void LogPythonFailure() {
+	// PyErr_Print would exit the client on SystemExit. Use only functions
+	// from python311.dll: data imports break MSVC delay loading.
+	auto type = static_cast<PyObject*>(nullptr);
+	auto value = static_cast<PyObject*>(nullptr);
+	auto traceback = static_cast<PyObject*>(nullptr);
+	PyErr_Fetch(&type, &value, &traceback);
+	const auto name = type ? PyObject_GetAttrString(type, "__name__") : nullptr;
+	LOG(("Plugins Error: uncaught exception %1").arg(FromPy(name)));
+	Py_XDECREF(name);
+	Py_XDECREF(traceback);
+	Py_XDECREF(value);
+	Py_XDECREF(type);
+	PyErr_Clear();
+}
+
 PyObject *NativeRunOnMain(PyObject *self, PyObject *args) {
 	PyObject *callable = nullptr;
 	int delay = 0;
@@ -726,7 +1010,7 @@ PyObject *NativeRunOnMain(PyObject *self, PyObject *args) {
 		}
 		const auto result = PyObject_CallNoArgs(callable);
 		if (!result) {
-			PyErr_Print();
+			LogPythonFailure();
 		}
 		Py_XDECREF(result);
 		Py_DECREF(callable);
@@ -764,6 +1048,8 @@ PyObject *NativeCurrentPeer(PyObject *self, PyObject *args) {
 }
 
 PyMethodDef NativeMethods[] = {
+	{ "set_hook_mask", NativeSetHookMask, METH_VARARGS, nullptr },
+	{ "send_request", NativeSendRequest, METH_VARARGS, nullptr },
 	{ "log", NativeLog, METH_VARARGS, nullptr },
 	{ "toast", NativeToast, METH_VARARGS, nullptr },
 	{ "open_url", NativeOpenUrl, METH_VARARGS, nullptr },
@@ -883,7 +1169,7 @@ void Start() {
 	}
 	const auto module = PyImport_ImportModule("extera_host");
 	if (!module) {
-		PyErr_Print();
+		LogPythonFailure();
 		state.error = u"extera_host import failed"_q;
 		state.mainThread = PyEval_SaveThread();
 		return;
@@ -903,6 +1189,21 @@ void Start() {
 		ShowAutoSafeModeBox();
 	}
 	WatchPluginStartup(Extera::Bool(u"plugins_safe_mode"_q));
+	// Seed UserConfig before on_plugin_load. Python callbacks may run off
+	// the UI thread, so they only read this snapshot of the selected account.
+	Core::App().domain().activeSessionValue()
+	| rpl::on_next([](Main::Session *session) {
+		CurrentDialog = 0;
+		auto data = QJsonObject();
+		if (session) {
+			const auto user = session->user();
+			data.insert(u"account"_q, AccountIndex(session));
+			data.insert(u"self_id"_q, double(DialogId(user)));
+			data.insert(u"self_name"_q, user->name());
+			data.insert(u"self_username"_q, user->username());
+		}
+		Call(u"active_account"_q, data);
+	}, state.lifetime);
 	Call(u"init"_q, QJsonObject{
 		{ u"plugins"_q, DataPath() + u"plugins"_q },
 		{ u"settings"_q, DataPath() + u"settings"_q },
@@ -914,6 +1215,26 @@ void Start() {
 		Call(u"set_safe_mode"_q, QJsonObject{ { u"enabled"_q, enabled } });
 		notifyListChanged();
 	}, state.lifetime);
+	const auto connection = QObject::connect(
+		qGuiApp,
+		&QGuiApplication::applicationStateChanged,
+		[active = (QGuiApplication::applicationState() == Qt::ApplicationActive)](
+				Qt::ApplicationState state) mutable {
+			const auto now = (state == Qt::ApplicationActive);
+			if (active != now) {
+				active = now;
+				if (Subscription(Event::App)) {
+					Call(u"app_event"_q, { { u"event"_q, now ? u"RESUME"_q : u"PAUSE"_q } });
+				}
+			}
+		});
+	state.lifetime.add([=] { QObject::disconnect(connection); });
+	Extera::Config::Instance().boolChanges(u"plugins_message_events"_q)
+	| rpl::skip(1) | rpl::on_next([](bool enabled) {
+		if (!enabled) {
+			Call(u"drop_updates"_q);
+		}
+	}, state.lifetime);
 	state.listChanges.fire({});
 }
 
@@ -924,6 +1245,7 @@ void Shutdown() {
 	}
 	state.lifetime.destroy();
 	Call(u"shutdown"_q);
+	SetSubscriptions(0);
 	state.started = false;
 	QFile::remove(StartMarkerPath());
 }
@@ -943,7 +1265,7 @@ QJsonValue Call(const QString &method, const QJsonObject &args) {
 			method.toUtf8().constData(),
 			payload.constData());
 		if (!result) {
-			PyErr_Print();
+			LogPythonFailure();
 			return QJsonValue();
 		}
 		response = FromPy(result);
@@ -997,20 +1319,53 @@ bool IsTrustedSource(not_null<PeerData*> peer) {
 	return ranges::contains(trusted, bare);
 }
 
+uint64 Subscription(Event event) {
+	const auto token = Subscriptions.load();
+	return (token & uint64(event)) ? token : 0;
+}
+
 QJsonObject ChatMenuContext(not_null<PeerData*> peer) {
 	return QJsonObject{
 		{ u"peer"_q, double(DialogId(peer)) },
 		{ u"account"_q, AccountIndex(&peer->session()) },
+		{ u"self_id"_q, double(DialogId(peer->session().user())) },
+		{ u"peer_name"_q, peer->name() },
+		{ u"peer_username"_q, peer->username() },
+		{ u"can_send"_q, Data::CanSendTexts(peer, false) },
+		{ u"forum"_q, peer->isForum() },
+		{ u"emoji_status"_q, QString::number(peer->emojiStatusId().documentId) },
+		{ u"peer_kind"_q, peer->isUser() ? u"user"_q
+			: peer->isChat() ? u"chat"_q : u"channel"_q },
+		{ u"bot"_q, peer->isBot() },
+		{ u"megagroup"_q, peer->isMegagroup() },
+		{ u"broadcast"_q, peer->isBroadcast() },
 	};
 }
 
-QJsonObject MenuContext(not_null<HistoryItem*> item) {
+QJsonObject MenuContext(not_null<HistoryItem*> item, bool exportFile) {
 	const auto history = item->history();
 	auto result = ChatMenuContext(history->peer);
+	const auto &original = item->originalText();
 	result.insert(u"message_id"_q, double(item->id.bare));
-	result.insert(u"message_text"_q, item->originalText().text);
+	result.insert(u"message_text"_q, original.text);
+	result.insert(u"entities"_q, EntitiesForPlugin(original.entities));
+	result.insert(u"reply_to"_q, double(item->replyToId().bare));
 	result.insert(u"out"_q, item->out());
 	result.insert(u"date"_q, double(item->date()));
+	result.insert(u"post"_q, item->isPost());
+	result.insert(u"silent"_q, item->isSilent());
+	result.insert(u"pinned"_q, item->isPinned());
+	result.insert(u"mentioned"_q, item->mentionsMe());
+	if (const auto edit = item->Get<HistoryMessageEdited>()) {
+		result.insert(u"edit_date"_q, double(edit->date));
+	}
+	if (const auto forward = item->Get<HistoryMessageForwarded>()) {
+		auto header = QJsonObject{ { u"date"_q, double(forward->originalDate) } };
+		if (forward->originalSender && !forward->originalHiddenSenderInfo) {
+			header.insert(u"peer"_q, double(DialogId(forward->originalSender)));
+		}
+		result.insert(u"forward"_q, header);
+	}
 	if (history->isForum()) {
 		result.insert(u"topic"_q, double(item->topicRootId().bare));
 	}
@@ -1018,74 +1373,228 @@ QJsonObject MenuContext(not_null<HistoryItem*> item) {
 		result.insert(u"sender_id"_q, double(DialogId(from)));
 		result.insert(u"sender_name"_q, from->name());
 		result.insert(u"sender_username"_q, from->username());
+		result.insert(u"sender_emoji_status"_q, QString::number(from->emojiStatusId().documentId));
+	}
+	if (exportFile) {
+		// Metadata for animated emoji already displayed in the message.
+		// Never start document downloads while opening a context menu.
+		auto documents = QJsonArray();
+		auto seen = base::flat_set<DocumentId>();
+		for (const auto &entity : original.entities) {
+			if (entity.type() != EntityType::CustomEmoji) {
+				continue;
+			}
+			const auto id = Data::ParseCustomEmojiData(entity.data());
+			if (!id || seen.contains(id)) {
+				continue;
+			}
+			seen.insert(id);
+			const auto sticker = history->owner().document(id)->sticker();
+			if (sticker && sticker->set.id) {
+				documents.append(QJsonObject{
+					{ u"id"_q, QString::number(id) },
+					{ u"alt"_q, sticker->alt },
+					{ u"set_id"_q, QString::number(sticker->set.id) },
+					{ u"set_hash"_q, QString::number(sticker->set.accessHash) },
+				});
+			}
+		}
+		if (!documents.isEmpty()) {
+			result.insert(u"emoji_documents"_q, documents);
+		}
 	}
 	if (item->media()) {
-		result.insert(u"reply_media"_q, ExportReplyMedia(history, item->id));
+		result.insert(u"reply_media"_q, ExportReplyMedia(history, item->id, exportFile));
 	}
 	return result;
 }
 
-SendResult OnSendMessage(
-		not_null<History*> history,
-		const QString &text,
-		const FullReplyTo &reply) {
-	if (!Instance().started || BypassFlag || Extera::Bool(u"plugins_safe_mode"_q)) {
-		return {};
+bool OnSendMessage(Api::MessageToSend &message) {
+	if (!Subscription(Event::Send) || BypassFlag || message.textWithTags.text.isEmpty()) {
+		return false;
 	}
-	const auto dialog = DialogId(history->peer);
+	const auto history = message.action.history;
+	const auto &reply = message.action.replyTo;
 	const auto replyTo = (reply.messageId.peer == history->peer->id)
 		? reply.messageId.msg
 		: MsgId();
-	CurrentDialog = dialog;
-	auto args = QJsonObject{
-		{ u"peer"_q, double(dialog) },
-		{ u"text"_q, text },
-		{ u"account"_q, AccountIndex(&history->session()) },
-		{ u"reply_to"_q, double(replyTo.bare) },
-		{ u"topic"_q, double(reply.topicRootId.bare) },
-	};
-	if (replyTo && text.trimmed().startsWith('.')) {
-		if (const auto item = history->owner().message(reply.messageId)) {
-			args.insert(u"reply_context"_q, MenuContext(item));
+	const auto &text = message.textWithTags.text;
+	CurrentDialog = DialogId(history->peer);
+	auto args = ChatMenuContext(history->peer);
+	args.insert(u"text"_q, text);
+	args.insert(u"reply_to"_q, double(replyTo.bare));
+	args.insert(u"topic"_q, double(reply.topicRootId.bare));
+	args.insert(u"silent"_q, ShouldSendSilent(history->peer, message.action.options));
+	args.insert(u"no_webpage"_q, message.webPage.removed);
+	args.insert(u"schedule_date"_q, double(message.action.options.scheduled));
+	if (!message.textWithTags.tags.empty()) {
+		args.insert(u"entities"_q, EntitiesForPlugin(
+			TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags)));
+	}
+	if (replyTo) {
+		if (const auto item = history->owner().message(reply.messageId)
+			; item && !item->isEphemeral() && !item->ttlDestroyAt() && item->allowsForward()) {
+			const auto trimmed = QStringView(text).trimmed();
+			const auto command = trimmed.startsWith(u'.')
+				|| trimmed.startsWith(u'/') || trimmed.startsWith(u'!');
+			args.insert(u"reply_context"_q, MenuContext(item, command));
 		}
 	}
 	const auto result = Call(u"send_hook"_q, args).toObject();
 	const auto strategy = result.value(u"strategy"_q).toString();
-	if (strategy == u"cancel"_q) {
-		return { SendStrategy::Cancel };
-	} else if (strategy == u"modify"_q) {
-		return {
-			SendStrategy::Modify,
-			result.value(u"text"_q).toString(),
-		};
+	if (strategy != u"modify"_q) {
+		return strategy == u"cancel"_q;
 	}
-	return {};
+	const auto updated = result.value(u"text"_q);
+	if (updated.isString()) {
+		auto next = updated.toString();
+		auto tags = TextUtilities::ConvertEntitiesToTextTags(
+			ParseEntities(result.value(u"entities"_q).toArray(), next));
+		message.textWithTags = TextWithTags{ std::move(next), std::move(tags) };
+	}
+	if (const auto silent = result.value(u"silent"_q); silent.isBool()) {
+		message.action.options.silent = silent.toBool();
+	}
+	if (const auto hide = result.value(u"no_webpage"_q); hide.isBool()) {
+		message.webPage.removed = hide.toBool();
+	}
+	return false;
 }
 
-std::vector<MenuItem> MenuItems(const QString &type) {
+bool CancelTyping(not_null<PeerData*> peer, int64 topic) {
+	auto args = ChatMenuContext(peer);
+	args.insert(u"topic"_q, double(topic));
+	return Call(u"typing_hook"_q, args).toBool();
+}
+
+void RequestFinished(
+		uint64 subscription,
+		not_null<PeerData*> peer,
+		bool typing,
+		const QString &error,
+		int code,
+		const QString &response,
+		int messageId,
+		int date) {
+	if (!subscription || subscription != Subscriptions.load()) {
+		return;
+	}
+	auto data = ChatMenuContext(peer);
+	data.insert(u"name"_q, typing ? u"TL_messages_setTyping"_q : u"TL_messages_sendMessage"_q);
+	data.insert(u"error"_q, error);
+	data.insert(u"code"_q, code);
+	data.insert(u"response"_q, response);
+	data.insert(u"message_id"_q, messageId);
+	data.insert(u"date"_q, date);
+	crl::on_main(&peer->session(), [=] {
+		if (subscription == Subscriptions.load()) {
+			Call(u"request_post"_q, data);
+		}
+	});
+}
+
+namespace {
+
+[[nodiscard]] bool WantsUpdates(not_null<Main::Session*> session) {
+	if (!Subscription(Event::Incoming) || !Extera::Bool(u"plugins_message_events"_q)) {
+		return false;
+	}
+	const auto controller = ActiveController();
+	return controller && &controller->session() == session.get();
+}
+
+void QueueUpdate(not_null<Main::Session*> session, QJsonObject data) {
+	const auto token = Subscriptions.load();
+	crl::on_main(session, [=] {
+		if (token == Subscriptions.load() && WantsUpdates(session)) {
+			Call(u"queue_update"_q, data);
+		}
+	});
+}
+
+} // namespace
+
+void NotifyMessage(not_null<HistoryItem*> item, bool edited) {
+	if (!Subscription(Event::Incoming)) {
+		return;
+	}
+	const auto history = item->history();
+	const auto peer = history->peer;
+	if (!WantsUpdates(&history->session()) || !item->isRegular() || item->out()
+		|| item->isService() || item->isEphemeral() || item->ttlDestroyAt() || !item->allowsForward()
+		|| peer->isNotificationsUser() || peer->isServiceUser()) {
+		return;
+	}
+	auto data = MenuContext(item, false);
+	data.insert(u"name"_q, peer->isChannel()
+		? (edited ? u"TL_updateEditChannelMessage"_q : u"TL_updateNewChannelMessage"_q)
+		: (edited ? u"TL_updateEditMessage"_q : u"TL_updateNewMessage"_q));
+	QueueUpdate(&history->session(), std::move(data));
+}
+
+void NotifyDeleted(not_null<Main::Session*> session, PeerData *channel, QJsonArray ids) {
+	if (ids.isEmpty() || !WantsUpdates(session)) {
+		return;
+	}
+	auto data = channel ? ChatMenuContext(channel) : QJsonObject();
+	data.insert(u"account"_q, AccountIndex(session));
+	data.insert(u"name"_q, channel
+		? u"TL_updateDeleteChannelMessages"_q : u"TL_updateDeleteMessages"_q);
+	data.insert(u"ids"_q, std::move(ids));
+	QueueUpdate(session, std::move(data));
+}
+
+void NotifyScreen(not_null<PeerData*> peer, bool profile, bool opening) {
+	const auto token = Subscription(Event::Screens);
+	if (!token) {
+		return;
+	}
+	auto data = ChatMenuContext(peer);
+	data.insert(u"screen"_q, profile ? u"ProfileActivity"_q : u"ChatActivity"_q);
+	data.insert(u"event"_q, opening ? u"onFragmentCreate"_q : u"onFragmentDestroy"_q);
+	crl::on_main(&peer->session(), [=] {
+		if (token == Subscriptions.load()) {
+			Call(u"screen_event"_q, data);
+			if (opening && !profile && token == Subscriptions.load()) {
+				auto resume = data;
+				resume.insert(u"event"_q, u"onResume"_q);
+				Call(u"screen_event"_q, resume);
+			}
+		}
+	});
+}
+
+std::vector<MenuItem> MenuItems(const QString &type, const QJsonObject &context) {
 	auto result = std::vector<MenuItem>();
+	if (!Subscription(Event::Menus)) {
+		return result;
+	}
 	const auto list = Call(u"menu_list"_q, QJsonObject{
 		{ u"type"_q, type },
+		{ u"context"_q, context },
 	}).toArray();
 	for (const auto &value : list) {
 		const auto entry = value.toObject();
 		result.push_back({
 			entry.value(u"id"_q).toString(),
+			entry.value(u"token"_q).toString(),
 			entry.value(u"text"_q).toString(),
 		});
 	}
 	return result;
 }
 
-void ClickMenuItem(const QString &id, QJsonObject context) {
+void ClickMenuItem(const MenuItem &item, QJsonObject context) {
 	if (context.contains(u"peer"_q)) {
 		CurrentDialog = int64(context.value(u"peer"_q).toDouble());
 	}
 	Call(u"menu_click"_q, QJsonObject{
-		{ u"id"_q, id },
+		{ u"id"_q, item.id },
+		{ u"token"_q, item.token },
 		{ u"context"_q, context },
 	});
 }
+
 
 rpl::producer<> listChanges() {
 	return Instance().listChanges.events();

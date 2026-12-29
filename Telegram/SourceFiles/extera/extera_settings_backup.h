@@ -36,6 +36,7 @@ inline void MigrateAppearance(QJsonObject &values) {
 [[nodiscard]] inline bool LocalOnly(const QString &key) {
 	return key == u"plugins_enabled"_s
 		|| key == u"plugins_safe_mode"_s
+		|| key == u"plugins_message_events"_s
 		|| key == u"player_window_geometry"_s
 		|| key == u"wallpaper_video"_s
 		|| key == u"ai_chat_key"_s

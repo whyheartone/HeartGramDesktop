@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_main_menu.h"
 
 #include "extera/extera_config.h"
+#include "extera/extera_plugins.h"
 #include "extera/extera_text.h"
 #include "extera/extera_feed.h"
 #include "extera/extera_navigation.h"
@@ -906,6 +907,16 @@ void MainMenu::setupMenu() {
 			UrlClickHandler::Open(u"tg://settings/heartgram/plugins"_q);
 		});
 		tag("plugins");
+		if (Extera::Plugins::Subscription(Extera::Plugins::Event::Menus)) {
+			auto context = Extera::Plugins::ChatMenuContext(controller->session().user());
+			context.insert(u"peer"_q, 0);
+			for (const auto &item : Extera::Plugins::MenuItems(u"drawer_menu"_q, context)) {
+				addAction(rpl::single(item.text), { &st::exteraIconPlugins }
+				)->setClickedCallback([=] {
+					Extera::Plugins::ClickMenuItem(item, context);
+				});
+			}
+		}
 
 		{
 			addAction(

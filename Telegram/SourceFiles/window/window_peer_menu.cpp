@@ -1780,6 +1780,14 @@ void Filler::fill(Fn<void()> selectChat) {
 	case Section::SavedSublist: fillMonoforumPeerActions(); break;
 	default: Unexpected("_request.section in Filler::fill.");
 	}
+	if (_peer && !_folder
+		&& (_request.section == Section::History
+			|| _request.section == Section::Replies
+			|| _request.section == Section::Profile)) {
+		Extera::Plugins::AddChatMenuItems([&](QString text, Fn<void()> callback) {
+			_addAction(std::move(text), std::move(callback), &st::exteraIconPlugins);
+		}, _peer, _request.section == Section::Profile);
+	}
 }
 
 void Filler::addCreateTopic() {

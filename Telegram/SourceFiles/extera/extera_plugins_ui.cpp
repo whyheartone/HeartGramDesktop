@@ -1,5 +1,6 @@
 #include "ayu/ayu_ui_settings.h"
 #include "extera/extera_plugins_ui.h"
+#include "base/event_filter.h"
 
 #include "apiwrap.h"
 #include "boxes/sticker_set_box.h"
@@ -160,12 +161,16 @@ void FillSettings(
 		{ u"id"_q, id },
 		{ u"page"_q, page },
 	}).toArray();
+	const auto token = items.isEmpty()
+		? QString()
+		: items.first().toObject().value(u"token"_q).toString();
 	const auto changed = [=](int index, QJsonValue value) {
 		const auto saved = Call(u"setting_changed"_q, QJsonObject{
 			{ u"id"_q, id },
 			{ u"page"_q, page },
 			{ u"index"_q, index },
 			{ u"value"_q, value },
+			{ u"token"_q, token },
 		}).toBool();
 		if (!saved) {
 			controller->showToast(Extera::Text(
@@ -179,6 +184,28 @@ void FillSettings(
 		const auto index = item.value(u"index"_q).toInt();
 		const auto text = item.value(u"text"_q).toString();
 		const auto subtext = item.value(u"subtext"_q).toString();
+		const auto secondary = item.value(u"long_clickable"_q).toBool();
+		const auto click = [=](bool longClick) {
+			Call(u"setting_click"_q, QJsonObject{
+				{ u"id"_q, id },
+				{ u"page"_q, page },
+				{ u"index"_q, index },
+				{ u"token"_q, token },
+				{ u"long_click"_q, longClick },
+			});
+		};
+		const auto bindSecondary = [=](not_null<QWidget*> widget) {
+			if (!secondary) {
+				return;
+			}
+			base::install_event_filter(widget, [=](not_null<QEvent*> event) {
+				if (event->type() != QEvent::ContextMenu) {
+					return base::EventFilterResult::Continue;
+				}
+				click(true);
+				return base::EventFilterResult::Cancel;
+			});
+		};
 		if (kind == u"header"_q) {
 			Ui::AddSkip(container);
 			Ui::AddSubsectionTitle(container, rpl::single(text));
@@ -195,6 +222,7 @@ void FillSettings(
 					container,
 					rpl::single(text),
 					st::settingsButtonNoIcon));
+			bindSecondary(button);
 			button->toggleOn(rpl::single(item.value(u"value"_q).toBool()));
 			button->toggledChanges(
 			) | rpl::on_next([=](bool value) {
@@ -221,6 +249,7 @@ void FillSettings(
 				rpl::single(text),
 				label,
 				st::settingsButtonNoIcon);
+			bindSecondary(button);
 			button->setClickedCallback([=] {
 				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 					SingleChoiceBox(box, {
@@ -260,6 +289,7 @@ void FillSettings(
 			const auto label = row.label;
 			const auto show = [=](double v) { label->setText(QString::number(v, 'g', 8)); };
 			show(value);
+			bindSecondary(row.slider);
 			row.slider->setMaterialStyle(Extera::Bool(u"md3_sliders"_q));
 			row.slider->setPseudoDiscrete(count + 1, convert, value, show, [=](double v) {
 				show(v);
@@ -286,6 +316,7 @@ void FillSettings(
 				rpl::single(title),
 				label,
 				st::settingsButtonNoIcon);
+			bindSecondary(button);
 			const auto multiline = item.value(u"multiline"_q).toBool();
 			const auto maxLength = item.value(u"max_length"_q).toInt();
 			button->setClickedCallback([=] {
@@ -307,6 +338,7 @@ void FillSettings(
 						: accent
 						? st::settingsButtonLightNoIcon
 						: st::settingsButtonNoIcon));
+			bindSecondary(button);
 			if (item.value(u"submenu"_q).toBool()) {
 				button->setClickedCallback([=] {
 					auto child = page;
@@ -314,14 +346,8 @@ void FillSettings(
 					ShowSettingsPage(controller, id, text, child);
 				});
 			} else if (item.value(u"clickable"_q).toBool()) {
-				button->setClickedCallback([=] {
-					Call(u"setting_click"_q, QJsonObject{
-						{ u"id"_q, id },
-						{ u"page"_q, page },
-						{ u"index"_q, index },
-					});
-				});
-			} else {
+				button->setClickedCallback([=] { click(false); });
+			} else if (!secondary) {
 				button->setAttribute(Qt::WA_TransparentForMouseEvents);
 			}
 		}
@@ -790,6 +816,19 @@ void FillPluginsList(
 					object_ptr<Ui::FlatLabel>(card, st::boxLabel),
 					st::exteraPluginDescriptionPadding);
 				text->setMarkedText(WithLinks(description), textContext);
+			}
+			const auto missing = info.value(u"unsupported_hooks"_q).toArray();
+			if (!missing.isEmpty()) {
+				auto names = QStringList();
+				for (const auto &hook : missing) {
+					names.push_back(hook.toString());
+				}
+				const auto label = Extera::Text(
+					u"На ПК недоступно: %1"_q,
+					u"Unavailable on desktop: %1"_q).arg(names.join(u", "_q));
+				card->add(
+					object_ptr<Ui::FlatLabel>(card, rpl::single(label), st::exteraAbout),
+					st::exteraPluginDescriptionPadding);
 			}
 			const auto error = info.value(u"error"_q).toString();
 			if (!error.isEmpty()) {
@@ -1827,16 +1866,15 @@ void ChooseAndInstall(not_null<Window::SessionController*> controller) {
 
 void AddChatMenuItems(
 		const Fn<void(QString, Fn<void()>)> &add,
-		not_null<PeerData*> peer) {
-	if (!Started()) {
+		not_null<PeerData*> peer,
+		bool profile) {
+	if (!Subscription(Event::Menus)) {
 		return;
 	}
 	const auto context = ChatMenuContext(peer);
-	for (const auto &item : MenuItems(u"chat_action_menu"_q)) {
-		const auto id = item.id;
-		add(item.text, [=] {
-			ClickMenuItem(id, context);
-		});
+	const auto key = profile ? u"profile_action_menu"_q : u"chat_action_menu"_q;
+	for (const auto &item : MenuItems(key, context)) {
+		add(item.text, [=] { ClickMenuItem(item, context); });
 	}
 }
 
@@ -1847,10 +1885,11 @@ void AddMessageMenuItems(
 	if (last == menu.get()) {
 		return;
 	}
-	if (!Started()) {
+	if (!Subscription(Event::Menus) || item->isEphemeral()
+		|| item->ttlDestroyAt() || !item->allowsForward()) {
 		return;
 	}
-	const auto entries = MenuItems(u"message_context_menu"_q);
+	const auto entries = MenuItems(u"message_context_menu"_q, MenuContext(item, false));
 	if (entries.empty()) {
 		return;
 	}
@@ -1861,12 +1900,14 @@ void AddMessageMenuItems(
 	// The context (it starts the download of the replied media) is made
 	// when an entry is clicked, not for every right click on a message.
 	const auto itemId = item->fullId();
-	const auto session = &item->history()->session();
+	const auto weak = base::make_weak(&item->history()->session());
 	for (const auto &entry : entries) {
-		const auto id = entry.id;
 		submenu->addAction(entry.text, [=] {
-			if (const auto item = session->data().message(itemId)) {
-				ClickMenuItem(id, MenuContext(item));
+			const auto session = weak.get();
+			const auto item = session ? session->data().message(itemId) : nullptr;
+			if (item && !item->isEphemeral() && !item->ttlDestroyAt() && item->allowsForward()
+				&& Subscription(Event::Menus)) {
+				ClickMenuItem(entry, MenuContext(item));
 			}
 		});
 	}

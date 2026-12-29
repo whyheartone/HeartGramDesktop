@@ -461,5 +461,601 @@ class Consumer(BasePlugin):
         self.assertEqual(client.get_reply_media(params), info)
 
 
+    def hook_fixture(self, *extra_ids):
+        for plugin_id in extra_ids:
+            path = self.root / (plugin_id + ".plugin")
+            path.write_text(PLUGIN.replace("hg_test", plugin_id), "utf-8")
+            call("install", path=str(path), sha256=call("metadata", path=str(path))["sha256"])
+        call("set_safe_mode", enabled=False)
+        plugins = [host._records[name].instance for name in ("hg_test", *extra_ids)]
+        for plugin in plugins:
+            plugin.remove_on_send_message_hook()
+        return plugins
+
+    def test_mobile_chain_priorities_overlapping_patterns_and_cancel(self):
+        from base_plugin import HookStrategy, HookResult
+        first, second, third = self.hook_fixture("second_test", "third_test")
+        trail = []
+        def change(name, account, request):
+            trail.append((name, account, request.message, request.peer.channel_id))
+            request.message += "a"
+            request.silent = True
+            return HookResult(HookStrategy.MODIFY, request=request)
+        def final(name, account, request):
+            request.message += "b"
+            request.no_webpage = True
+            return HookResult("MODIFY_FINAL", request=request)
+        first.add_hook("messages_sendMessage", priority=70)
+        first.add_hook("sendMessage", True, 100)
+        second.add_hook("TL_messages_sendMessage", priority=90)
+        third.add_hook("TL_messages_sendMessage", priority=0)
+        first.pre_request_hook = change
+        second.pre_request_hook = final
+        third.pre_request_hook = lambda *args: HookResult("CANCEL")
+        self.assertEqual(call("send_hook", text="x", account=3, peer=-24),
+                         dict(strategy="modify", text="xab", no_webpage=True, silent=True))
+        self.assertEqual(trail, [("TL_messages_sendMessage", 3, "x", 24)])
+        second.remove_hook("TL_messages_sendMessage")
+        self.assertEqual(call("send_hook", text="x", peer=-24)["strategy"], "cancel")
+        self.assertEqual(len(trail), 2)
+        first.remove_hook("sendMessage")
+        first.remove_hook("messages_sendMessage")
+        self.assertEqual(call("send_hook", text="y", peer=10)["strategy"], "cancel")
+        self.assertEqual(len(trail), 2)
+
+    def test_failed_hooks_and_default_do_not_leak_changes(self):
+        from base_plugin import HookResult
+        first, second, third = self.hook_fixture("second_test", "third_test")
+        for plugin, priority in zip((first, second, third), (3, 2, 1)):
+            plugin.add_hook("send_message_hook", priority=priority)
+        def broken(account, params):
+            params.message = "broken"
+            raise ValueError("isolated")
+        def observe(account, params):
+            params.message = "ignored"
+            return HookResult()
+        first.on_send_message_hook = broken
+        second.on_send_message_hook = observe
+        third.on_send_message_hook = lambda account, params: (
+            HookResult("CANCEL") if params.message == ".private" else HookResult())
+        self.assertEqual(call("send_hook", peer=101, text=".private"), {"strategy": "cancel"})
+        self.assertEqual(call("send_hook", peer=101, text="plain"), {"strategy": "default"})
+
+    def test_mobile_formatted_response_and_preserve_unmodified_tags(self):
+        from base_plugin import HookResult, HookStrategy
+        from org.telegram.tgnet import TLRPC as TL
+        plugin, = self.hook_fixture()
+        plugin.add_on_send_message_hook()
+        def rewrite(account, params):
+            if params.message != ".wiki":
+                return None
+            params.message = "🙂 wiki"
+            params.entities.add(TL.TL_messageEntityBlockquote(offset=0, length=7, collapsed=True))
+            params.entities.add(TL.TL_messageEntityTextUrl(offset=3, length=4, url="https://example.org"))
+            return HookResult(HookStrategy.MODIFY, params=params)
+        plugin.on_send_message_hook = rewrite
+        self.assertEqual(call("send_hook", account=2, peer=-52, text=".wiki"), dict(
+            strategy="modify", text="🙂 wiki", entities=[
+                ["blockquote_collapsed", 0, 7, ""], ["url", 3, 4, "https://example.org"]]))
+        self.assertEqual(call("send_hook", text="🙂", peer=12,
+                              entities=[["custom_emoji", 0, 2, "9007199254740993"]]),
+                         {"strategy": "default"})
+
+    def test_reflection_before_after_filters_unhook_and_replace(self):
+        from base_plugin import MethodHook, HookFilter, hook_filters, MethodReplacement
+        from hook_utils import find_class, get_method
+        from org.telegram.messenger import SendMessagesHelper
+        plugin, = self.hook_fixture()
+        order = []
+        class Observe(MethodHook):
+            @hook_filters(HookFilter.Condition('args[0].message == "x"'))
+            def before_hooked_method(self, param):
+                order.append(("in", param.thisObject.currentAccount))
+                param.args.get(0).message += "!"
+            @hook_filters([HookFilter.RESULT_NOT_NULL])
+            def after_hooked_method(self, param):
+                order.append(("out", param.getResult().message))
+        method = get_method(find_class("org.telegram.messenger.SendMessagesHelper"), "sendMessage")
+        token = plugin.hook_method(method, Observe(), priority=80)
+        other = plugin.hook_all_methods(SendMessagesHelper.class_, "sendMessage",
+            before=lambda p: order.append("in"), after=lambda p: order.append("out"), priority=50)
+        self.assertEqual(call("send_hook", text="x", account=5, peer=123)["text"], "x!")
+        self.assertEqual(order, [("in", 5), "in", "out", ("out", "x!")])
+        other.unhook()
+        self.assertEqual(call("send_hook", text="y", peer=123), {"strategy": "default"})
+        self.assertEqual(order[-1], ("out", "y"))
+        self.assertTrue(token.unhook())
+        self.assertFalse(token.unhook())
+        plugin.hook_method((SendMessagesHelper, "sendMessage"), MethodReplacement())
+        self.assertEqual(call("send_hook", text="x", peer=123), {"strategy": "cancel"})
+        self.assertIsNone(plugin.hook_method(("UnknownAndroidView", "onDraw"), before=lambda p: None))
+        self.assertIn("UnknownAndroidView.onDraw", call("list")[0]["unsupported_hooks"])
+        call("set_enabled", id="hg_test", enabled=False)
+        self.assertEqual(call("send_hook", text="x", peer=123), {"strategy": "default"})
+
+    def test_typing_post_and_active_subscriptions(self):
+        import desktop_hooks as hooks
+        from base_plugin import HookResult
+        masks, results = [], []
+        with patch.object(native, "set_hook_mask", masks.append, create=True):
+            plugin, = self.hook_fixture()
+            plugin.add_hook("TL_messages_setTyping")
+            self.assertEqual(masks[-1], hooks.MENUS | hooks.TYPING)
+            plugin.pre_request_hook = lambda n, a, r: HookResult("CANCEL") if r.top_msg_id == 12 else None
+            self.assertTrue(call("typing_hook", peer=-7, account=3, topic=12))
+            self.assertFalse(call("typing_hook", peer=-7, account=3, topic=5))
+            plugin.post_request_hook = lambda n, a, r, e: results.append((n, a, e.text if e else type(r).__name__))
+            for error in ("", "TIMEOUT"):
+                call("request_post", peer=-7, account=3, name="TL_messages_setTyping", error=error)
+            self.assertEqual(results, [("TL_messages_setTyping", 3, "TL_boolTrue"),
+                                       ("TL_messages_setTyping", 3, "TIMEOUT")])
+            plugin.add_hook("TL_updateNewMessage")
+            self.assertTrue(masks[-1] & hooks.INCOMING)
+            call("set_safe_mode", enabled=True)
+            self.assertEqual(masks[-1], 0)
+            self.assertFalse(call("typing_hook", peer=-7, topic=12))
+
+    def test_menu_conditions_aliases_stale_tokens_and_accounts(self):
+        from base_plugin import MenuItemData
+        first, second = self.hook_fixture("second_test")
+        seen = []
+        def register(plugin):
+            return plugin.add_menu_item(MenuItemData("profile_action_menu", "Profile",
+                item_id="same", condition="user != null || chat != null",
+                on_click=lambda ctx: seen.append((ctx["fragment"].getDialogId(),
+                    ctx["chat"].title, plugin.client.account, ctx["account"]))))
+        self.assertNotEqual(register(first), register(second))
+        first.add_menu_item(MenuItemData("profile_action_menu", "Hidden", condition="user != null"))
+        first.add_menu_item(MenuItemData("profile_action_menu", "Unreadable", condition="danger()"))
+        info = dict(account=8, peer=-13, peer_name="Club", self_id=33)
+        items = call("menu_list", type="profile_action_menu", context=info)
+        self.assertEqual([x["text"] for x in items], ["Profile", "Profile"])
+        action = dict(id=items[0]["id"], token=items[0]["token"], context=info)
+        self.assertTrue(call("menu_click", **action))
+        self.assertEqual(seen, [(-13, "Club", 8, 8)])
+        register(first)
+        self.assertFalse(call("menu_click", **action))
+        self.assertEqual(client.get_user_config(8).getClientUserId(), 33)
+        self.assertIsNone(client.get_messages_controller(7).getChat(13))
+
+    def test_mobile_updates_observers_edits_and_deletes(self):
+        from base_plugin import HookResult
+        from org.telegram.messenger import NotificationCenter, MessageObject
+        plugin, = self.hook_fixture()
+        plugin.add_hook("TL_update", True)
+        seen = []
+        plugin.on_updates_hook = lambda n, a, u: seen.append((n, a, u.updates.size()))
+        def update(name, account, event):
+            seen.append((name, account))
+            if event.message and event.message.message == "ignore":
+                return HookResult("CANCEL")
+        plugin.on_update_hook = update
+        class Listener:
+            def didReceivedNotification(self, event, account, args):
+                if event == NotificationCenter.messagesDeleted:
+                    seen.append(("delete", account, list(args[0]), args[1]))
+                else:
+                    msg = args[1].get(0)
+                    seen.append((event, args[0], msg.getSenderId(), msg.messageText,
+                                 msg.getTopicId(), MessageObject.getTopicId(account, msg.messageOwner)))
+        center = client.get_notification_center(3)
+        listener = Listener()
+        record = host._records[plugin.id]
+        for event in (center.didReceiveNewMessages, center.replaceMessagesObjects, center.messagesDeleted):
+            _compat.call_plugin(record, None, center.addObserver, listener, event)
+        data = dict(account=3, peer=-10, sender_id=64, message_id=73, topic=6, peer_kind="channel")
+        for name, body in (("TL_updateNewChannelMessage", "hi"), ("TL_updateEditChannelMessage", "edit"),
+                           ("TL_updateNewChannelMessage", "ignore")):
+            call("update_event", name=name, message_text=body, **data)
+        call("update_event", name="TL_updateDeleteChannelMessages", ids=[73], **data)
+        self.assertIn(("TL_updates", 3, 1), seen)
+        self.assertIn((center.didReceiveNewMessages, -10, 64, "hi", 6, 6), seen)
+        self.assertIn((center.replaceMessagesObjects, -10, 64, "edit", 6, 6), seen)
+        self.assertFalse(any("ignore" in row for row in seen))
+        self.assertEqual(seen[-1], ("delete", 3, [73], 10))
+        n = len(seen)
+        call("set_enabled", id="hg_test", enabled=False)
+        call("update_event", name="TL_updateNewChannelMessage", message_text="later", **data)
+        self.assertEqual(len(seen), n)
+
+    def test_screen_lifecycle_and_worker_cleanup(self):
+        from base_plugin import AppEvent
+        plugin, = self.hook_fixture()
+        events = []
+        plugin.on_app_event = events.append
+        plugin.register_cleanup(lambda: events.append("removed"))
+        plugin.hook_all_methods("org.telegram.ui.ChatActivity", "onFragmentCreate",
+            after=lambda p: events.append((p.thisObject.getDialogId(), p.thisObject.getCurrentUser().username)))
+        call("app_event", event="PAUSE")
+        call("app_event", event="RESUME")
+        call("screen_event", peer=23, peer_username="person", event="onFragmentCreate",
+             account=0, screen="ChatActivity")
+        call("set_safe_mode", enabled=True)
+        self.assertEqual(events, [AppEvent.PAUSE, AppEvent.RESUME, (23, "person"), AppEvent.STOP, "removed"])
+
+    def test_resolve_username_callback_petpet_and_late_completion(self):
+        from java.util.concurrent import CountDownLatch, TimeUnit
+        from org.telegram.messenger import ImageLocation, FileLoader
+        from org.telegram.tgnet import TLRPC as TL
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        peer = _compat.DialogId(-77, 42, 87)
+        pending, timers, replies = [], [], []
+        plugin.add_hook("TL_contacts_resolveUsername")
+        plugin.post_request_hook = lambda name, account, obj, error: replies.append(("post", account))
+        def ready(reply, error):
+            user = client.get_messages_controller().getUserOrChat("@TestOne")
+            replies.append((reply.users.get(0).id, user.id, _compat.current_account(), error))
+        request = TL.TL_contacts_resolveUsername(username="@testone")
+        latch = CountDownLatch(1)
+        self.assertFalse(getattr(latch, "await")(5, TimeUnit.SECONDS))
+        latch.countDown()
+        self.assertTrue(getattr(latch, "await")(1, TimeUnit.MILLISECONDS))
+        with patch.object(native, "send_request", lambda x: pending.append(json.loads(x)), create=True), \
+                patch.object(native, "run_on_main", lambda fn, ms: timers.append(fn), create=True):
+            token = _compat.call_plugin(record, peer, client.send_request, request, client.RequestCallback(ready))
+            self.assertEqual(pending[-1], dict(name="TL_contacts_resolveUsername", account=42,
+                                              username="testone", token=str(token)))
+            self.assertTrue(call("request_pending", token=token))
+            data = dict(token=token, account=42, peer=123, peer_kind="user", peer_username="testone")
+            self.assertTrue(call("request_callback", **data))
+            timers[0]()
+            self.assertEqual(replies, [("post", 42), (123, 123, 42, None)])
+            self.assertIsNone(client.get_messages_controller(3).getUserOrChat("testone"))
+            user = client.get_messages_controller(42).getUserOrChat("testone")
+            location = _compat.call_plugin(record, peer, ImageLocation.getForUserOrChat, 42, user, 1)
+            self.assertEqual(pending[-1]["peer"], 123)
+            call("request_callback", token=pending[-1]["token"], account=42, path="avatar.jpg")
+            self.assertEqual(FileLoader.getPathToAttach(location.photoSize).getPath(), "avatar.jpg")
+            token = _compat.call_plugin(record, peer, client.send_request, request, ready)
+            call("set_safe_mode", enabled=True)
+            call("set_safe_mode", enabled=False)
+            self.assertFalse(call("request_pending", token=token))
+            self.assertFalse(call("request_callback", token=token, account=42, peer=123))
+            self.assertEqual(len(replies), 2)
+
+    def test_request_boundaries_cancel_timeout_invalid_and_unknown(self):
+        from org.telegram.tgnet import TLRPC as TL
+        from base_plugin import HookResult
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        peer = _compat.DialogId(20, 1)
+        errors, timers, pending = [], [], []
+        def request(req):
+            return _compat.call_plugin(record, peer, client.send_request, req,
+                                       lambda r, e: errors.append(e.text))
+        plugin.add_hook("TL_contacts_resolveUsername")
+        with patch.object(native, "send_request", lambda x: pending.append(json.loads(x)), create=True), \
+                patch.object(native, "run_on_main", lambda fn, ms: timers.append(fn), create=True):
+            self.assertFalse(request(TL.TL_other()))
+            self.assertFalse(request(TL.TL_contacts_resolveUsername(username="a/b")))
+            plugin.pre_request_hook = lambda *a: HookResult("CANCEL")
+            self.assertFalse(request(TL.TL_contacts_resolveUsername(username="example")))
+            self.assertFalse(pending)
+            req = TL.TL_messages_getStickerSet(stickerset=TL.TL_inputStickerSetID(id=234, access_hash=-777))
+            token = request(req)
+            self.assertEqual(pending[-1]["access_hash"], "-777")
+            timers[-1]()
+            self.assertFalse(call("request_callback", token=token, account=1))
+            self.assertEqual(errors, ["DESKTOP_REQUEST_UNSUPPORTED", "DESKTOP_REQUEST_INVALID",
+                                      "DESKTOP_REQUEST_CANCELLED", "DESKTOP_TIMEOUT"])
+            token = request(req)
+            _compat.call_plugin(record, peer, client.get_connections_manager(1).cancelRequest, token)
+            self.assertFalse(call("request_pending", token=token))
+            self.assertFalse(call("request_callback", token=token))
+
+
+
+    def test_incoming_worker_bounded_does_not_block_cancel_and_discards_backlog(self):
+        import desktop_events as events
+        plugin, = self.hook_fixture()
+        plugin.add_hook("TL_updateNewMessage")
+        entered, resume, stopped = (threading.Event() for i in range(3))
+        received = []
+        def message(name, account, event):
+            received.append(event.message.id)
+            entered.set()
+            resume.wait(4)
+            stopped.set()
+        plugin.on_update_hook = message
+        data = dict(account=1, peer=123, name="TL_updateNewMessage", message_text="test")
+        self.addCleanup(resume.set)
+        self.assertTrue(call("queue_update", message_id=1, **data))
+        self.assertTrue(entered.wait(2))
+        for i in range(2, 258):
+            self.assertTrue(call("queue_update", message_id=i, **data))
+        self.assertFalse(call("queue_update", message_id=258, **data))
+        call("drop_updates")
+        with events._backlog_lock:
+            self.assertEqual(len(events._backlog), 0)
+        self.assertFalse(stopped.is_set())
+        resume.set()
+        self.assertTrue(stopped.wait(1))
+        self.assertEqual(received, [1])
+
+    def test_alert_bound_to_account_and_unloaded_plugin(self):
+        from ui.alert import AlertDialogBuilder
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        dialog = _compat.DialogId(-74, 3, 10)
+        alerts, clicks = [], []
+        with patch.object(native, "show_alert", lambda data: alerts.append(json.loads(data)), create=True):
+            for _ in range(2):
+                builder = AlertDialogBuilder()
+                builder.set_positive_button("ok", lambda: clicks.append(_compat.current_account()))
+                _compat.call_plugin(record, dialog, builder.show)
+            call("alert_click", id=alerts[0]["id"], which=-1)
+            call("set_enabled", id="hg_test", enabled=False)
+            call("set_enabled", id="hg_test", enabled=True)
+            call("alert_click", id=alerts[1]["id"], which=-1)
+            self.assertEqual(clicks, [3])
+
+    def test_successful_sticker_pack_and_document_identifiers(self):
+        from java import jclass
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        reply = _compat.MessageObject.from_context(dict(
+            account=5, peer=-80, message_id=48, reply_media=dict(type="sticker_static",
+            id="9007199254740993", set_id="9007199254740995", set_hash="-55")))
+        document = reply.getDocument()
+        self.assertEqual(document.id, 9007199254740993)
+        query = jclass("org.telegram.tgnet.TLRPC$TL_messages_getStickerSet")()
+        query.stickerset = document.attributes[0].stickerset
+        calls, pending = [], []
+        with patch.object(native, "send_request", lambda data: pending.append(json.loads(data)), create=True), \
+                patch.object(native, "run_on_main", lambda fn, ms: None, create=True):
+            token = _compat.call_plugin(record, _compat.DialogId(-80, 5), client.send_request,
+                                        query, lambda r, e: calls.append((r, e)))
+            self.assertEqual(pending[-1]["set_id"], "9007199254740995")
+            call("request_callback", token=token, account=5, set_id="9007199254740995",
+                 access_hash="-55", short_name="Demo", title="Example",
+                 count=1, documents=["9007199254740993"])
+        response, error = calls[0]
+        self.assertIsNone(error)
+        self.assertEqual(response.set.short_name, "Demo")
+        self.assertEqual(response.documents.get(0).id, document.id)
+
+
+    def test_selected_account_nested_scope_and_slot_reuse(self):
+        from hook_utils import get_static_private_field
+        from org.telegram.messenger import UserConfig
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        call("active_account", account=0, self_id=99, self_name="Test Owner")
+        self.assertEqual(UserConfig.selectedAccount, 0)
+        self.assertEqual(get_static_private_field("org.telegram.messenger.UserConfig",
+                                                "selectedAccount"), 0)
+        self.assertEqual(client.get_user_config().getCurrentUser().first_name, "Test")
+        peer = _compat.DialogId(-77, 0, 4)
+        collected = []
+        def check():
+            collected.append((client.get_hook_account(), client.get_selected_account(),
+                              client.get_account_instance().getUserConfig().getClientUserId()))
+        bound = _compat.call_plugin(record, peer, _compat.bind_callback, check)
+        call("active_account", account=1, self_id=101)
+        with client.hook_scope(1):
+            bound()
+            with client.account_scope(0):
+                check()
+            self.assertEqual(client.get_hook_account(), 1)
+        self.assertIsNone(client.get_hook_account())
+        self.assertEqual(collected, [(0, 1, 99), (0, 1, 99)])
+        call("active_account", account=0, self_id=154)
+        bound()
+        self.assertEqual(len(collected), 2)
+        self.assertIsNone(client.get_messages_controller().getUser(99))
+        call("active_account")
+        self.assertEqual(client.get_selected_account(), -1)
+        self.assertIsNone(_compat.current_account())
+
+    def test_named_queues_run_serially_and_discard_disabled_owner(self):
+        from android_utils import R
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        peer = _compat.DialogId(123, 8)
+        trace = []
+        gate, entered, finished = threading.Event(), threading.Event(), threading.Event()
+        queue = client.get_queue_by_name(client.STAGE_QUEUE)
+        def first():
+            entered.set()
+            gate.wait(3)
+            trace.append(("first", client.get_hook_account()))
+        _compat.call_plugin(record, peer, queue.postRunnable, first)
+        try:
+            self.assertTrue(entered.wait(2))
+            late = R(lambda: trace.append("late"))
+            queue.postRunnable(late, 60000)
+            queue.cancelRunnable(late)
+            client.get_client(3).run_on_queue(
+                lambda: trace.append(("second", client.get_hook_account())), queue=client.STAGE_QUEUE)
+            queue.postRunnable(R(lambda: trace.append("third")))
+            queue.postRunnable(finished.set)
+            self.assertFalse(finished.is_set())
+            _compat.call_plugin(record, peer, queue.postRunnable, lambda: trace.append("old"), 60000)
+            call("set_enabled", id="hg_test", enabled=False)
+        finally:
+            gate.set()
+        self.assertTrue(finished.wait(2))
+        self.assertEqual(trace, [("first", 8), ("second", 3), "third"])
+        with queue._wake:
+            self.assertFalse(queue._pending)
+
+    def test_method_errors_restore_arguments_and_filter_plain_functions(self):
+        from java.lang import Class
+        from base_plugin import HookFilter, hook_filters, PluginsConstants, MenuItemType
+        from hook_utils import get_private_field, set_private_field
+        from org.telegram.messenger import SendMessagesHelper
+        plugin, = self.hook_fixture()
+        method = Class.forName("org.telegram.messenger.SendMessagesHelper").getDeclaredMethod("sendMessage")
+        observations = []
+        def broken(param):
+            param.args[0].message = "invalid"
+            param.setResult(None)
+            raise SystemExit(1)
+        @hook_filters(HookFilter.argument_is_instance_of(index=0,
+                      cls=SendMessagesHelper.SendMessageParams),
+                      HookFilter.condition('args[0].message == "test"'))
+        def before(param):
+            obj = param.args[0]
+            param.setObjectExtra("prior", get_private_field(obj, "message"))
+            set_private_field(obj, "message", "ok")
+        def after(param):
+            observations.append((param.getObjectExtra("prior"), param.getResultOrThrowable().message))
+        plugin.hook_method(method, broken, priority=100)
+        plugin.hook_method(method, before, after=after)
+        self.assertEqual(call("send_hook", text="test", peer=10), {"strategy": "modify", "text": "ok"})
+        self.assertEqual(call("send_hook", text="other", peer=10), {"strategy": "default"})
+        self.assertEqual(observations, [("test", "ok"), (None, "other")])
+        self.assertEqual(PluginsConstants.MenuItemTypes.MAIN_MENU, MenuItemType.MAIN_MENU)
+        with patch.object(host, "log") as log:
+            plugin.logger.info("status %d", 3)
+            log.assert_called_once_with("[hg_test] [INFO] status 3")
+
+    def test_system_exit_in_plugin_load_does_not_stop_host(self):
+        path = self.root / "bad_exit.plugin"
+        path.write_text(PLUGIN.replace("hg_test", "bad_exit") + "\nraise SystemExit(2)\n", "utf-8")
+        call("install", path=str(path), sha256=call("metadata", path=str(path))["sha256"])
+        call("set_safe_mode", enabled=False)
+        self.assertIn("SystemExit", host._records["bad_exit"].error)
+        self.assertTrue(host._records["hg_test"].instance)
+        self.assertIsNone(host._records["bad_exit"].instance)
+
+
+    def test_mobile_media_and_forwarded_message_metadata(self):
+        from org.telegram.tgnet import TLRPC as TL
+        from org.telegram.messenger import MessageObject
+        message = MessageObject.from_context(dict(
+            peer=-10, sender_id=55, account=3, message_id=12, message_text="Caption", edit_date=134,
+            silent=True, pinned=True, forward={"date": 122, "peer": -56},
+            reply_media=dict(type="audio", id="144115188075855875", duration_ms=20300,
+                             title="Title", performer="Artist", size=74565, file_name="test.mp3")))
+        owner = message.messageOwner
+        self.assertTrue(message.isForwarded() and owner.silent and owner.pinned)
+        self.assertEqual((owner.fwd_from.from_id.channel_id, owner.edit_date), (56, 134))
+        self.assertTrue(message.isMusic() and not message.isVoice())
+        self.assertEqual((message.getSize(), message.getDuration(), message.caption), (74565, 20, "Caption"))
+        self.assertEqual(message.getDocument().id, 144115188075855875)
+        self.assertIsInstance(owner.media, TL.MessageMedia)
+        attr = message.getDocument().attributes.get(0)
+        self.assertIsInstance(attr, TL.DocumentAttribute)
+        self.assertEqual((attr.title, attr.performer, attr.voice), ("Title", "Artist", False))
+        for kind, method in (("round_video", "isRoundVideo"), ("voice", "isVoice")):
+            msg = MessageObject.from_context(dict(peer=1, reply_media=dict(type=kind), forward={"date": 123}))
+            self.assertTrue(getattr(msg, method)())
+            self.assertIsNone(msg.messageOwner.fwd_from.from_id)
+            self.assertFalse(msg.getDocument()._path)
+
+    def test_ui_runnables_cancel_and_unload(self):
+        from android_utils import R, safe_call, run_on_ui_thread, get_activity, get_context
+        from org.telegram.messenger import AndroidUtilities
+        plugin, = self.hook_fixture()
+        ui = self.capture_ui()
+        record = host._records[plugin.id]
+        peer = _compat.DialogId(-77, 7, 99)
+        callbacks = []
+        def schedule():
+            action = R(lambda: callbacks.append("cancelled"))
+            AndroidUtilities.runOnUIThread(action, 2500)
+            AndroidUtilities.cancelRunOnUIThread(action)
+            AndroidUtilities.runOnUIThread(R(lambda: callbacks.append(client.get_hook_account())))
+            run_on_ui_thread(lambda: callbacks.append("stale"), 3000)
+        _compat.call_plugin(record, peer, schedule)
+        ui.get(timeout=2)()
+        ui.get(timeout=2)()
+        call("set_enabled", id="hg_test", enabled=False)
+        call("set_enabled", id="hg_test", enabled=True)
+        ui.get(timeout=2)()
+        self.assertEqual(callbacks, [7])
+        self.assertIsNone(safe_call(None))
+        self.assertIsNone(safe_call(lambda: 0 / 0))
+        self.assertIsNotNone(get_activity())
+        self.assertIsNotNone(get_context())
+
+    def test_analyzer_reports_mobile_message_events_without_execution(self):
+        path = self.root / "mobile_notifications.plugin"
+        for code in ("def on_update_hook(self, *args): pass",
+                     "self.add_hook('TL_updateEditChannelMessage')",
+                     "center.addObserver(self, NotificationCenter.didReceiveNewMessages)"):
+            path.write_text("__id__='event_test'\nraise SystemExit(2)\n" + code + "\n", "utf-8")
+            report = call("analyze", path=str(path))
+            self.assertIn("messages_read", {f["id"] for f in report["findings"]})
+
+
+    def test_mobile_setting_arguments_right_click_and_reload(self):
+        from ui.settings import Text, Selector, EditText, Slider
+        plugin, = self.hook_fixture()
+        clicks = []
+        def make():
+            return [Text("Open", "Description", "msg_link", True, False,
+                         lambda view: clicks.append("normal"), lambda: clicks.append("secondary")),
+                    Selector("theme", "Style", 0, ["A", "B"], "Description", "msg_theme", clicks.append),
+                    EditText("note", "Note", "", True, 80, None, clicks.append),
+                    Slider("fraction", "Value", 0.1, 0, 1, 0.25, on_change=clicks.append),
+                    Selector("old", "Old", 0, ["Old"], "msg_info", clicks.append),
+                    EditText("old_note", "Old", "", False, 8, clicks.append)]
+        plugin.create_settings = make
+        rows = call("settings", id=plugin.id)
+        token = rows[0]["token"]
+        self.assertEqual(rows[1]["subtext"], "Description")
+        self.assertTrue(rows[0]["clickable"] and rows[0]["long_clickable"])
+        self.assertEqual(rows[3]["value"], 0)
+        self.assertEqual(rows[4]["icon"], "msg_info")
+        for long_click in (False, True):
+            self.assertTrue(call("setting_click", id=plugin.id, index=0, token=token,
+                                 long_click=long_click))
+        for index, value in enumerate((1, "word", 0.64, 0, "test"), 1):
+            self.assertTrue(call("setting_changed", id=plugin.id, index=index,
+                                 token=token, value=value))
+        self.assertEqual(clicks, ["normal", "secondary", 1, "word", 0.75, 0, "test"])
+        self.assertEqual(Slider("s", "Level", 2, 0, 10, 2).normalize(float("nan")), 2)
+        call("set_enabled", id="hg_test", enabled=False)
+        call("set_enabled", id="hg_test", enabled=True)
+        self.assertNotEqual(call("settings", id="hg_test")[0]["token"], token)
+        self.assertFalse(call("setting_changed", id="hg_test", token=token, index=0, value=True))
+        self.assertFalse(call("setting_click", id="hg_test", token=token, index=0))
+
+
+    def test_mobile_reply_from_plain_thread_cannot_cross_account_or_reload(self):
+        from base_plugin import HookResult, HookStrategy
+        from org.telegram.tgnet import TLRPC as TL
+        from java.util import ArrayList
+        plugin, = self.hook_fixture()
+        captured = []
+        def intercept(account, params):
+            captured.append(params)
+            return HookResult(HookStrategy.CANCEL)
+        plugin.on_send_message_hook = intercept
+        plugin.add_on_send_message_hook()
+        call("active_account", account=0, self_id=120)
+        self.assertEqual(call("send_hook", text=".test", account=0, peer=-10, topic=11),
+                         {"strategy": "cancel"})
+        params = captured[0]
+        params.message = "Heading\nExcerpt"
+        params.entities = ArrayList()
+        params.entities.add(TL.TL_messageEntityBlockquote(offset=8, length=7, collapsed=True))
+        results = Queue()
+        def complete():
+            try:
+                client.get_send_messages_helper().sendMessage(params)
+                results.put("ok")
+            except (ValueError, RuntimeError) as error:
+                results.put(type(error).__name__)
+        def finish():
+            worker = threading.Thread(target=complete)
+            worker.start()
+            worker.join(2)
+            return results.get(timeout=2)
+        self.assertEqual(finish(), "ok")
+        self.assertEqual(SENT[0][-2:], (0, 11))
+        self.assertEqual(json.loads(SENT[0][3])[0][0], "blockquote_collapsed")
+        call("active_account", account=2, self_id=333)
+        self.assertEqual(finish(), "ValueError")
+        call("active_account", account=0, self_id=120)
+        call("set_enabled", id="hg_test", enabled=False)
+        call("set_enabled", id="hg_test", enabled=True)
+        self.assertEqual(finish(), "RuntimeError")
+        self.assertEqual(len(SENT), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,13 +1,13 @@
 from contextvars import ContextVar, copy_context
-import html
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import os
 import re
 import sys
-from html.parser import HTMLParser
+import threading
 
 import _extera
 import _media
@@ -146,6 +146,12 @@ class _Intent(Stub):
 
 
 class _Context(Stub):
+    def getDialogId(self):
+        return current_dialog() or 0
+
+    def getCurrentAccount(self):
+        return current_account() or 0
+
     def startActivity(self, intent, *args):
         uri = getattr(intent, "uri", None)
         if uri is not None:
@@ -185,8 +191,13 @@ class _AndroidUtilities(Stub):
 
     @staticmethod
     def runOnUIThread(runnable, delay=0):
-        run = getattr(runnable, "run", runnable)
-        _extera.run_on_main(run, int(delay or 0))
+        from android_utils import run_on_ui_thread
+        run_on_ui_thread(runnable, delay)
+
+    @staticmethod
+    def cancelRunOnUIThread(runnable):
+        from android_utils import cancel_run_on_ui_thread
+        cancel_run_on_ui_thread(runnable)
 
     @staticmethod
     def dp(value):
@@ -263,6 +274,10 @@ def _dynamic_proxy(*interfaces):
 # the file at reply_media["path"] once it is downloaded.
 
 class _TLObject:
+    def getClass(self):
+        from desktop_hooks import JavaClass
+        return JavaClass("org.telegram.tgnet.TLRPC$" + type(self).__name__)
+
     def __init__(self, **values):
         self.__dict__.update(values)
 
@@ -276,7 +291,23 @@ class _TLRPCNamespace:
     def __getattr__(self, item):
         if item.startswith("__") and item.endswith("__"):
             raise AttributeError(item)
-        cls = type(item, (_TLObject,), {})
+        parent = {"TL_message": "Message", "TL_photo": "Photo", "TL_document": "Document",
+                  "TL_user": "User", "TL_channel": "Chat", "TL_chat": "Chat",
+                  "TL_userEmpty": "User", "TL_peerChat": "Peer", "TL_peerChannel": "Peer",
+                  "TL_peerUser": "Peer"}.get(item)
+        if item.startswith("TL_messageEntity"):
+            parent = "MessageEntity"
+        elif item.startswith("TL_messageMedia"):
+            parent = "MessageMedia"
+        elif item.startswith("TL_documentAttribute"):
+            parent = "DocumentAttribute"
+        elif item.startswith("TL_inputPeer"):
+            parent = "InputPeer"
+        elif item.startswith("TL_inputStickerSet"):
+            parent = "InputStickerSet"
+        elif item.startswith("TL_update"):
+            parent = "Updates" if item.startswith(("TL_updates", "TL_updateShort")) else "Update"
+        cls = type(item, (getattr(self, parent) if parent else _TLObject,), {})
         setattr(self, item, cls)
         return cls
 
@@ -355,45 +386,233 @@ def _media_from_info(info):
     w, h = int(info.get("w") or 0), int(info.get("h") or 0)
     if kind == "photo":
         size = TLRPC.TL_photoSize(w=w, h=h, type="y", _path=path)
-        photo = TLRPC.TL_photo(sizes=_JList([size]), _path=path)
+        photo = TLRPC.TL_photo(id=int(info.get("id") or 0), sizes=_JList([size]), _path=path)
         return TLRPC.TL_messageMediaPhoto(photo=photo)
-    attributes = _JList()
+    attributes = _ArrayList()
+    duration = max(0, int(info.get("duration_ms") or 0)) / 1000.0
     if kind.startswith("sticker"):
-        attributes.append(TLRPC.TL_documentAttributeSticker(alt=""))
+        sticker_set = None
+        if info.get("set_id") and int(info["set_id"]):
+            sticker_set = TLRPC.TL_inputStickerSetID(id=int(info["set_id"]),
+                                                       access_hash=int(info["set_hash"]))
+        elif info.get("set_name"):
+            sticker_set = TLRPC.TL_inputStickerSetShortName(short_name=info["set_name"])
+        attributes.append(TLRPC.TL_documentAttributeSticker(alt=info.get("alt", ""), stickerset=sticker_set))
         attributes.append(TLRPC.TL_documentAttributeImageSize(w=w, h=h))
-    if kind in ("gif", "video", "sticker_video"):
+    if kind in ("gif", "video", "sticker_video", "round_video"):
         attributes.append(TLRPC.TL_documentAttributeVideo(
-            w=w, h=h, duration=float(info.get("duration_ms") or 0) / 1000.0))
+            w=w, h=h, duration=duration, round_message=kind == "round_video"))
+    if kind in ("voice", "audio"):
+        attributes.append(TLRPC.TL_documentAttributeAudio(
+            voice=kind == "voice", duration=int(duration), title=info.get("title", ""),
+            performer=info.get("performer", "")))
+    if info.get("file_name"):
+        attributes.append(TLRPC.TL_documentAttributeFilename(file_name=info["file_name"]))
     if kind == "gif":
         attributes.append(TLRPC.TL_documentAttributeAnimated())
     document = TLRPC.TL_document(
-        mime_type=info.get("mime") or "", attributes=attributes,
+        id=int(info.get("id") or 0), mime_type=info.get("mime") or "", attributes=attributes,
         file_name=info.get("file_name") or os.path.basename(path),
+        size=int(info.get("size") or 0), _duration=duration,
         _path=path, _gif=(kind == "gif"), _kind=kind)
     return TLRPC.TL_messageMediaDocument(document=document)
 
 
+# Retain a bounded set of peer snapshots, always scoped to the originating account.
 _known_users = {}
+_known_documents = {}
+_self_ids = {}
+
+
+def clear_account(account):
+    for cache in (_known_users, _known_documents):
+        for key in list(cache):
+            if key[0] == account:
+                cache.pop(key, None)
+    _self_ids.pop(account, None)
+
+
+def _status(document):
+    return TLRPC.TL_emojiStatus(document_id=int(document)) if int(document or 0) else None
+
+
+class _AnimatedEmojiDrawable:
+    @staticmethod
+    def findDocument(account, doc_id):
+        return _known_documents.get((int(account), int(doc_id)))
+
+
+class _DialogObject:
+    @staticmethod
+    def isEncryptedDialog(dialog):
+        # This client exposes only ordinary cloud chats in plugin contexts.
+        return False
+
+    @staticmethod
+    def getEmojiStatusDocumentId(status):
+        return int(getattr(status, "document_id", None) or 0)
+
+    @staticmethod
+    def getPeerDialogId(peer):
+        return to_dialog_id(peer)
+
+
+class _ChatObject:
+    @staticmethod
+    def isForum(chat):
+        return bool(chat and chat.forum)
+
+    @staticmethod
+    def isChannel(chat):
+        return isinstance(chat, TLRPC.TL_channel)
+
+    @staticmethod
+    def canSendMessages(chat):
+        return bool(chat and chat.can_send_messages)
+
+    @staticmethod
+    def isMegagroup(chat):
+        return bool(chat and chat.megagroup)
+
+
+class _Long(int):
+    @classmethod
+    def valueOf(cls, value):
+        return cls(value)
+
+    def longValue(self):
+        return int(self)
+
+    intValue = longValue
+
+
+class _JavaClassLoader:
+    @staticmethod
+    def forName(name, *args):
+        from desktop_hooks import JavaClass
+        return JavaClass(str(name))
+
+
+def current_dialog():
+    origin = _invocation.get()
+    return origin[2] if origin else None
+
+
+_scoped_account = ContextVar("plugin_account", default=None)
+
+
+def hook_account():
+    scoped = _scoped_account.get()
+    return scoped if scoped is not None else getattr(current_dialog(), "account", None)
+
+
+def current_account(account=None):
+    if account is not None:
+        return int(account)
+    bound = hook_account()
+    if bound is not None:
+        return bound
+    selected = _UserConfig.selectedAccount
+    return selected if selected >= 0 else None
+
+
+def remember(account, peer_id, name, username="", **attributes):
+    key = (account, peer_id)
+    if not peer_id:
+        return None
+    previous = _known_users.get(key)
+    if previous and not name and not username:
+        return previous
+    if peer_id > 0:
+        first, _, last = str(name or "").partition(" ")
+        obj = TLRPC.TL_user(id=peer_id, first_name=first, last_name=last,
+                            username=username, deleted=False, bot=False, premium=False)
+    else:
+        cls = TLRPC.TL_chat if attributes.get("kind") == "chat" else TLRPC.TL_channel
+        obj = cls(id=-peer_id, title=name, username=username)
+    if previous and type(obj) is type(previous):
+        for field in ("forum", "megagroup", "broadcast", "bot", "emoji_status", "can_send_messages"):
+            setattr(obj, field, getattr(previous, field, None))
+    vars(obj).update(attributes)
+    if len(_known_users) >= 512 and key not in _known_users:
+        _known_users.pop(next(iter(_known_users)), None)
+    _known_users[key] = obj
+    return obj
+
+
+def peer_object(dialog, kind=None):
+    dialog = int(dialog or 0)
+    if dialog > 0:
+        return TLRPC.TL_peerUser(user_id=dialog, chat_id=0, channel_id=0)
+    if kind == "chat":
+        return TLRPC.TL_peerChat(user_id=0, chat_id=-dialog, channel_id=0)
+    return TLRPC.TL_peerChannel(user_id=0, chat_id=0, channel_id=-dialog)
+
+
+def bind_peers(data):
+    account = data.get("account", 0)
+    peer = int(data.get("peer") or 0)
+    me = int(data.get("self_id") or 0)
+    if me:
+        if _self_ids.get(account, me) != me:
+            clear_account(account)
+        _self_ids[account] = me
+        remember(account, me, data.get("self_name", ""), data.get("self_username", ""))
+    return remember(account, peer, data.get("peer_name", ""), data.get("peer_username", ""),
+                    kind=data.get("peer_kind"), bot=data.get("bot", False),
+                    can_send_messages=data.get("can_send", False), forum=data.get("forum", False),
+                    emoji_status=_status(data.get("emoji_status")),
+                    broadcast=data.get("broadcast", False), megagroup=data.get("megagroup", False))
 
 
 class _UsersRegistry:
-    """MessagesController.getInstance(a).getUser(id) for people seen in menus."""
+    def __init__(self, account=None):
+        self.currentAccount = current_account(account)
 
-    @staticmethod
-    def getInstance(*args):
-        return _UsersRegistry
+    @classmethod
+    def getInstance(cls, account=None):
+        return cls(account)
 
-    @staticmethod
-    def getUser(user_id):
-        return _known_users.get(int(user_id or 0))
+    def getUser(self, user_id):
+        from desktop_hooks import invoke
+        return invoke(("MessagesController", "getUser"), self, [user_id],
+                      lambda uid: _known_users.get((self.currentAccount, int(uid or 0))),
+                      current_dialog())
 
-    @staticmethod
-    def getChat(chat_id):
+    def getChat(self, chat_id):
+        from desktop_hooks import invoke
+        return invoke(("MessagesController", "getChat"), self, [chat_id],
+                      lambda cid: _known_users.get((self.currentAccount, -abs(int(cid or 0)))),
+                      current_dialog())
+
+    def getUserOrChat(self, peer):
+        if isinstance(peer, str) and not peer.lstrip("-").isdigit():
+            name = peer.lstrip("@").casefold()
+            return next((obj for (account, _), obj in reversed(list(_known_users.items()))
+                         if account == self.currentAccount and name
+                         and str(obj.username or "").casefold() == name), None)
+        return self.getUser(peer) if int(peer) > 0 else self.getChat(peer)
+
+    def getUserFull(self, user_id):
         return None
 
-    @staticmethod
-    def getUserFull(user_id):
-        return None
+
+class _UserConfig:
+    selectedAccount = -1
+
+    def __init__(self, account=None):
+        self.currentAccount = current_account(account)
+        self.clientUserId = _self_ids.get(self.currentAccount, 0)
+
+    @classmethod
+    def getInstance(cls, account=None):
+        return cls(account)
+
+    def getClientUserId(self):
+        return self.clientUserId
+
+    def getCurrentUser(self):
+        return _known_users.get((self.currentAccount, self.clientUserId))
 
 
 class MessageObject:
@@ -410,22 +629,60 @@ class MessageObject:
         self.id = msg_id
         self._out = bool(out)
         self._sender_id = int(sender_id)
+        self.currentAccount = getattr(peer, "account", current_account())
 
     @staticmethod
-    def from_context(context):
+    def from_context(context, notify=True):
         sender = int(context.get("sender_id") or 0)
-        name = str(context.get("sender_name") or "")
-        first, _, last = name.partition(" ")
-        if sender:
-            _known_users[sender] = TLRPC.TL_user(
-                id=sender, first_name=first, last_name=last,
-                username=str(context.get("sender_username") or ""),
-                photo=None, deleted=False, bot=False, premium=False)
-        return MessageObject(
-            int(context.get("peer") or 0), int(context.get("message_id") or 0),
-            context.get("reply_media") or None,
-            str(context.get("message_text") or ""),
-            context.get("out"), context.get("date") or 0, sender)
+        account = context.get("account", 0)
+        peer = DialogId(context.get("peer") or 0, account, context.get("topic", 0))
+        bind_peers(context)
+        if sender != peer:
+            remember(account, sender, context.get("sender_name", ""), context.get("sender_username", ""),
+                     emoji_status=_status(context.get("sender_emoji_status")))
+        for entry in context.get("emoji_documents", ()):
+            key = account, int(entry["id"])
+            if len(_known_documents) >= 512 and key not in _known_documents:
+                _known_documents.pop(next(iter(_known_documents)), None)
+            sticker_set = TLRPC.TL_inputStickerSetID(id=int(entry["set_id"]),
+                                                       access_hash=int(entry["set_hash"]))
+            attr = TLRPC.TL_documentAttributeCustomEmoji(alt=entry.get("alt", ""), stickerset=sticker_set)
+            _known_documents[key] = TLRPC.TL_document(id=key[1], attributes=_ArrayList([attr]))
+        obj = MessageObject(peer, int(context.get("message_id") or 0),
+                            context.get("reply_media") or None, str(context.get("message_text") or ""),
+                            context.get("out"), context.get("date") or 0, sender)
+        obj.currentAccount = account
+        owner = obj.messageOwner
+        owner.peer_id = peer_object(peer, context.get("peer_kind"))
+        owner.entities = to_entities(context.get("entities"))
+        owner.edit_date = int(context.get("edit_date") or 0)
+        owner.post = bool(context.get("post"))
+        owner.silent = bool(context.get("silent"))
+        owner.mentioned = bool(context.get("mentioned"))
+        owner.pinned = bool(context.get("pinned"))
+        if "forward" in context:
+            header = context["forward"]
+            owner.fwd_from = TLRPC.TL_messageFwdHeader(
+                date=int(header.get("date") or 0),
+                from_id=peer_object(header["peer"]) if header.get("peer") else None)
+        obj.caption = obj.messageText if owner.media and obj.messageText else None
+        if context.get("reply_to") or context.get("topic"):
+            owner.reply_to = TLRPC.TL_messageReplyHeader(reply_to_msg_id=context.get("reply_to", 0),
+                                                          reply_to_top_id=context.get("topic", 0))
+        if notify:
+            from desktop_hooks import invoke
+            invoke(("MessageObject", "<init>"), obj, [account, owner, False, False],
+                   lambda *args: None, peer)
+        return obj
+
+    def getFromPeerObject(self):
+        return _known_users.get((self.currentAccount, self._sender_id))
+
+    def getTopicId(self, *args):
+        # Android also exposes MessageObject.getTopicId(account, owner, ...).
+        owner = self.messageOwner if isinstance(self, MessageObject) else (args[0] if args else self)
+        return (getattr(getattr(owner, "dialog_id", None), "topic", 0)
+                or getattr(getattr(owner, "reply_to", None), "reply_to_top_id", 0) or 0)
 
     def isOutOwner(self):
         return self._out
@@ -435,17 +692,54 @@ class MessageObject:
     def getFromChatId(self):
         return self._sender_id
 
+    def _read(self, name, value):
+        from desktop_hooks import invoke
+        return invoke(("MessageObject", name), self, [], lambda: value, self.messageOwner.dialog_id)
+
     def getSenderId(self):
-        return self._sender_id
+        return self._read("getSenderId", self._sender_id)
 
     def isForwarded(self):
-        return False
+        return self.messageOwner.fwd_from is not None
+
+    def isFromUser(self):
+        return self._sender_id > 0
+
+    def isFromChat(self):
+        return self.getDialogId() < 0
+
+    def isMediaEmpty(self):
+        return self.messageOwner.media is None
 
     def isReply(self):
-        return False
+        return self.messageOwner.reply_to is not None
 
     def isVoice(self):
-        return False
+        return self.isVoiceDocument(self.getDocument())
+
+    def isMusic(self):
+        return self.isMusicDocument(self.getDocument())
+
+    def isRoundVideo(self):
+        return self.isRoundVideoDocument(self.getDocument())
+
+    def getDuration(self):
+        return int(getattr(self.getDocument(), "_duration", 0) or 0)
+
+    def getSize(self):
+        return int(getattr(self.getDocument(), "size", 0) or 0)
+
+    @staticmethod
+    def isRoundVideoDocument(document):
+        return getattr(document, "_kind", "") == "round_video"
+
+    @staticmethod
+    def isMusicDocument(document):
+        return getattr(document, "_kind", "") == "audio"
+
+    @staticmethod
+    def isVoiceDocument(document):
+        return getattr(document, "_kind", "") == "voice"
 
     def isSticker(self):
         return self.isStickerDocument(self.getDocument())
@@ -481,19 +775,21 @@ class MessageObject:
         return Stub("MessageObject." + item)
 
     def getId(self):
-        return self.id
+        return self._read("getId", self.id)
 
     def getDialogId(self):
-        return self.messageOwner.dialog_id
+        return self._read("getDialogId", self.messageOwner.dialog_id)
 
     # Android exposes both obj.getDocument() and MessageObject.getDocument(owner).
     def getDocument(self):
         owner = self.messageOwner if isinstance(self, MessageObject) else self
-        return getattr(getattr(owner, "media", None), "document", None)
+        value = getattr(getattr(owner, "media", None), "document", None)
+        return self._read("getDocument", value) if isinstance(self, MessageObject) else value
 
     def getPhoto(self):
         owner = self.messageOwner if isinstance(self, MessageObject) else self
-        return getattr(getattr(owner, "media", None), "photo", None)
+        value = getattr(getattr(owner, "media", None), "photo", None)
+        return self._read("getPhoto", value) if isinstance(self, MessageObject) else value
 
     @staticmethod
     def isGifDocument(document, *args):
@@ -673,7 +969,57 @@ class _ByteArrayOutputStream:
         pass
 
 
+class _TimeUnit:
+    MILLISECONDS, SECONDS, MINUTES = 0.001, 1, 60
+
+
+class _CountDownLatch:
+    def __init__(self, count):
+        self._count = max(0, int(count))
+        self._lock = threading.Condition()
+
+    def getCount(self):
+        return self._count
+
+    def countDown(self):
+        with self._lock:
+            if self._count:
+                self._count -= 1
+                if not self._count:
+                    self._lock.notify_all()
+
+    def wait(self, timeout=None, unit=1):
+        # The GUI thread also delivers the native response.
+        if threading.current_thread() is threading.main_thread():
+            return not self._count
+        seconds = max(0, float(timeout) * unit) if timeout is not None else None
+        with self._lock:
+            return self._lock.wait_for(lambda: not self._count, seconds)
+
+
+setattr(_CountDownLatch, "await", _CountDownLatch.wait)
+
+
 class _ImageLocation:
+    TYPE_SMALL, TYPE_BIG = 0, 1
+
+    @staticmethod
+    def getForUserOrChat(account, peer, size):
+        if not isinstance(peer, (TLRPC.User, TLRPC.Chat)) or not peer.id:
+            return None
+        from desktop_events import request_async
+        ident = int(peer.id) * (-1 if isinstance(peer, TLRPC.Chat) else 1)
+        photo = TLRPC.TL_photoSize(_path=None)
+        def ready(path, error):
+            photo._path = path if not error else None
+        if not request_async(None, ready, account, avatar_id=ident):
+            return None
+        return TLRPC.FileLocation(photoSize=photo, location=photo)
+
+    @staticmethod
+    def getForObject(size, parent=None):
+        return size
+
     @staticmethod
     def getForPhoto(size, photo=None):
         return size
@@ -773,7 +1119,33 @@ _ENTITY_KINDS = {
     "TL_messageEntityTextUrl": "url",
     "TL_messageEntitySpoiler": "spoiler",
     "TL_messageEntityBlockquote": "blockquote",
+    "TL_messageEntityCustomEmoji": "custom_emoji",
 }
+
+
+def to_entities(items):
+    result = _ArrayList()
+    types = {v: k for k, v in _ENTITY_KINDS.items()}
+    for item in items or ():
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        kind, offset, length = item[:3]
+        data = item[3] if len(item) > 3 else ""
+        if kind == "blockquote_collapsed":
+            kind, data = "blockquote", "1"
+        if kind not in types:
+            continue
+        value = getattr(TLRPC, types[kind])(offset=offset, length=length)
+        if kind == "url":
+            value.url = data
+        elif kind == "pre":
+            value.language = data
+        elif kind == "blockquote":
+            value.collapsed = bool(data)
+        elif kind == "custom_emoji":
+            value.document_id = int(data) if str(data).isdigit() else 0
+        result.append(value)
+    return result
 
 
 def entities_to_list(entities):
@@ -783,6 +1155,9 @@ def entities_to_list(entities):
         if isinstance(entity, (list, tuple)):
             result.append(list(entity))
             continue
+        materialize = getattr(entity, "to_tlrpc_object", None)
+        if callable(materialize):
+            entity = materialize()
         kind = _ENTITY_KINDS.get(type(entity).__name__)
         if not kind:
             continue
@@ -791,6 +1166,8 @@ def entities_to_list(entities):
             data = str(getattr(entity, "url", "") or "")
         elif kind == "pre":
             data = str(getattr(entity, "language", "") or "")
+        elif kind == "custom_emoji":
+            data = str(getattr(entity, "document_id", 0) or 0)
         elif kind == "blockquote" and getattr(entity, "collapsed", False):
             kind = "blockquote_collapsed"
         result.append([
@@ -802,6 +1179,20 @@ def entities_to_list(entities):
     return result
 
 
+def jclass(name):
+    name = str(name)
+    if name == "org.telegram.messenger.SendMessagesHelper$SendMessageParams":
+        return SendMessageParams
+    if name.startswith("org.telegram.tgnet.TLRPC$"):
+        return getattr(TLRPC, name.split("$", 1)[1])
+    module, _, attr = name.rpartition(".")
+    existing = SHIMS.get(module, {}).get(attr)
+    if existing is not None:
+        return existing
+    from hook_utils import find_class
+    return find_class(name) or Stub(name)
+
+
 SHIMS = {
     "android.widget": {"Toast": _Toast},
     "android.net": {"Uri": _Uri},
@@ -811,7 +1202,10 @@ SHIMS = {
         "ApplicationLoader": _ApplicationLoader,
         "BuildVars": _BuildVars,
         "MessageObject": MessageObject,
+        "ChatObject": _ChatObject,
+        "DialogObject": _DialogObject,
         "MessagesController": _UsersRegistry,
+        "UserConfig": _UserConfig,
         "FileLoader": _FileLoader,
         "ImageLocation": _ImageLocation,
         "ImageLoader": _media.ImageLoader,
@@ -824,9 +1218,12 @@ SHIMS = {
         "MediaMetadataRetriever": _media.MediaMetadataRetriever,
     },
     "org.telegram.ui.Components": {
+        "AnimatedEmojiDrawable": _AnimatedEmojiDrawable,
         "RLottieDrawable": _media.RLottieDrawable,
         "AnimatedFileDrawable": _media.AnimatedFileDrawable,
     },
+    "java.lang": {"Long": _Long, "Integer": _Long, "Class": _JavaClassLoader, "String": str},
+    "java.util.concurrent": {"CountDownLatch": _CountDownLatch, "TimeUnit": _TimeUnit},
     "java.util": {
         "Locale": _JavaLocale,
         "ArrayList": _ArrayList,
@@ -845,7 +1242,7 @@ SHIMS = {
     },
     "android.graphics": {"Bitmap": _Bitmap, "BitmapFactory": _BitmapFactory},
     "java": {
-        "jclass": lambda name: Stub(str(name)),
+        "jclass": jclass,
         "dynamic_proxy": _dynamic_proxy,
         "jarray": lambda kind: (lambda values: list(values)),
         "cast": lambda kind, value: value,
@@ -981,6 +1378,21 @@ class _PluginFinder(importlib.abc.MetaPathFinder):
 
 def install(storage=""):
     global STORAGE_ROOT
+    import client_utils as client
+    from desktop_hooks import JavaClass
+    SHIMS["org.telegram.messenger"].update(NotificationCenter=client.NotificationCenter,
+                                            SendMessagesHelper=client._SendMessagesHelper)
+    SHIMS["org.telegram.tgnet"]["ConnectionsManager"] = client.ConnectionsManager
+    from desktop_events import ChatActivity, ProfileActivity
+    for target in (ChatActivity, ProfileActivity):
+        target.class_ = JavaClass("org.telegram.ui." + target.__name__)
+        SHIMS["org.telegram.ui"][target.__name__] = target
+    for target in (_UsersRegistry, client.NotificationCenter, MessageObject, _UserConfig,
+                   client.ConnectionsManager, client._SendMessagesHelper, SendMessageParams):
+        name = {client._SendMessagesHelper: "SendMessagesHelper", _UsersRegistry: "MessagesController",
+                _UserConfig: "UserConfig", SendMessageParams: "SendMessagesHelper$SendMessageParams"}
+        module = "tgnet" if target is client.ConnectionsManager else "messenger"
+        target.class_ = JavaClass("org.telegram." + module + "." + name.get(target, target.__name__))
     if storage:
         STORAGE_ROOT = storage
         os.makedirs(storage, exist_ok=True)
@@ -1010,21 +1422,45 @@ _invocation = ContextVar("plugin_invocation", default=None)
 
 def call_plugin(record, dialog, fn, *args):
     token = _invocation.set((record, record.instance, dialog))
+    scope = _scoped_account.set(getattr(dialog, "account", None))
     try:
         return fn(*args)
     finally:
+        _scoped_account.reset(scope)
         _invocation.reset(token)
 
 
 def bind_callback(fn):
     context = copy_context()
+    account = current_account()
+    owner = _self_ids.get(account)
+    if account is not None:
+        context.run(_scoped_account.set, account)
 
-    def run():
-        origin = context.get(_invocation)
-        if origin and origin[0].instance is not origin[1]:
-            return  # Unloaded while the callback was queued.
-        return context.run(fn if callable(fn) else fn.run)
+    def run(*args, **kwargs):
+        # A listener can be invoked repeatedly or recursively, including after
+        # switching accounts. A reused slot must never receive an old callback.
+        if owner and _self_ids.get(account) != owner:
+            return
+        current = context.copy()
+        origin = current.get(_invocation)
+        if origin:
+            from desktop_hooks import _active
+            if not current.run(_active, origin[0].id, origin[1]):
+                return
+        return current.run(fn if callable(fn) else fn.run, *args, **kwargs)
     return run
+
+
+def call_listener(fn, *args):
+    # A TypeError inside a callback must not execute that callback twice.
+    try:
+        inspect.signature(fn).bind(*args)
+    except TypeError:
+        return fn()
+    except ValueError:
+        pass
+    return fn(*args)
 
 
 class SendMessageParams:
@@ -1037,7 +1473,7 @@ class SendMessageParams:
         self.caption = None
         self.entities = _ArrayList()
         if reply_to and reply_context:
-            self.replyToMsg = MessageObject.from_context(reply_context)
+            self.replyToMsg = MessageObject.from_context(dict(reply_context, account=account))
             self.replyToMsg.messageOwner.dialog_id = self.peer
         else:
             self.replyToMsg = MessageObject(self.peer, reply_to, reply_media) if reply_to else None
@@ -1058,97 +1494,18 @@ def _utf16_len(text):
     return len(text.encode("utf-16-le")) // 2
 
 
-class _HtmlToEntities(HTMLParser):
-    TAGS = {
-        "b": "bold", "strong": "bold", "i": "italic", "em": "italic",
-        "u": "underline", "ins": "underline", "s": "strike",
-        "strike": "strike", "del": "strike", "code": "code", "pre": "pre",
-        "blockquote": "blockquote", "tg-spoiler": "spoiler", "a": "url",
-        "span": "span",
-    }
-
-    def __init__(self):
-        HTMLParser.__init__(self, convert_charrefs=True)
-        self.text = ""
-        self.stack = []
-        self.entities = []
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == "br":
-            self.text += "\n"
-            return
-        kind = self.TAGS.get(tag)
-        if kind == "span" and "tg-spoiler" not in (attrs.get("class") or ""):
-            kind = None
-        if kind == "span":
-            kind = "spoiler"
-        if kind == "blockquote" and "expandable" in attrs:
-            kind = "blockquote_collapsed"
-        self.stack.append((tag, kind, _utf16_len(self.text), attrs))
-
-    def handle_endtag(self, tag):
-        for index in range(len(self.stack) - 1, -1, -1):
-            if self.stack[index][0] == tag:
-                _, kind, start, attrs = self.stack.pop(index)
-                length = _utf16_len(self.text) - start
-                if kind and length > 0:
-                    data = attrs.get("href", "") if kind == "url" else ""
-                    if kind == "pre":
-                        data = attrs.get("language", "")
-                    self.entities.append([kind, start, length, data])
-                return
-
-    def handle_data(self, data):
-        self.text += data
+def _formatted(text, mode):
+    from extera_utils.text_formatting import parse_raw, _materialize_entities
+    plain, spans = parse_raw(text, mode)
+    return plain, entities_to_list(_materialize_entities(spans))
 
 
 def parse_html(text):
-    parser = _HtmlToEntities()
-    parser.feed(text)
-    parser.close()
-    return parser.text, parser.entities
-
-
-_MD = [
-    (re.compile(r"\*\*(.+?)\*\*", re.S), "bold"),
-    (re.compile(r"__(.+?)__", re.S), "italic"),
-    (re.compile(r"~~(.+?)~~", re.S), "strike"),
-    (re.compile(r"\|\|(.+?)\|\|", re.S), "spoiler"),
-    (re.compile(r"`([^`]+?)`", re.S), "code"),
-]
+    return _formatted(text, "html")
 
 
 def parse_markdown(text):
-    entities = []
-    changed = True
-    while changed:
-        changed = False
-        best = None
-        for pattern, kind in _MD:
-            match = pattern.search(text)
-            if match and (best is None or match.start() < best[0].start()):
-                best = (match, kind)
-        if best:
-            match, kind = best
-            inner = match.group(1)
-            start = _utf16_len(text[:match.start()])
-            shift = _utf16_len(match.group(0)) - _utf16_len(inner)
-            for entity in entities:
-                if entity[1] > start:
-                    entity[1] -= shift
-            entities.append([kind, start, _utf16_len(inner), ""])
-            text = text[:match.start()] + inner + text[match.end():]
-            changed = True
-    link = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
-    while True:
-        match = link.search(text)
-        if not match:
-            break
-        start = _utf16_len(text[:match.start()])
-        entities.append(["url", start, _utf16_len(match.group(1)), match.group(2)])
-        text = text[:match.start()] + match.group(1) + text[match.end():]
-    return text, entities
+    return _formatted(text, "markdown")
 
 
 def format_text(text, parse_mode):
@@ -1253,20 +1610,36 @@ def _outgoing_text(text, parse_mode, entities):
 
 
 def _destination(peer, account, topic):
+    if account is None:
+        account = hook_account()
     origin = _invocation.get()
     if origin:
         record, instance, dialog = origin
-        if record.instance is not instance:
+        from desktop_hooks import _active
+        if not _active(record.id, instance):
             raise RuntimeError("plugin unloaded before send")
+        if account is None and isinstance(dialog, DialogId):
+            account = dialog.account
         if (not isinstance(peer, DialogId) and isinstance(dialog, DialogId)
                 and to_dialog_id(peer) == dialog
                 and (account is None or account == dialog.account)):
             peer = dialog
     if isinstance(peer, DialogId):
+        owner = getattr(peer, "origin", None)
+        if owner:
+            import extera_host as host
+            record = host._records.get(owner[0])
+            if (not record or not record.enabled or not record.instance or host._safe_mode
+                    or owner[1] != record.instance_token):
+                raise RuntimeError("plugin unloaded before reply")
+        sender = getattr(peer, "self_id", None)
+        if sender and _self_ids.get(peer.account) != sender:
+            raise RuntimeError("original account unavailable")
         if account is not None and peer.account is not None and account != peer.account:
             raise ValueError("account does not match the message's peer")
         account = peer.account if account is None else account
         topic = topic or peer.topic
+    account = current_account(account)
     return int(account) if account is not None else -1, int(topic or 0)
 
 

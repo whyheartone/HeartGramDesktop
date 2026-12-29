@@ -259,6 +259,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"am_random_chat"_q, false },
 		{ u"am_random_mode"_q, 1 },
 		{ u"plugins_safe_mode"_q, false },
+		{ u"plugins_message_events"_q, false },
 	};
 	return result;
 }

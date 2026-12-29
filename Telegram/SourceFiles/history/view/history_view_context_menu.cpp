@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_context_menu.h"
 #include "extera/extera_menu.h"
+#include "extera/extera_plugins_ui.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
@@ -616,6 +617,7 @@ bool AddForwardMessageAction(
 		}
 	}, &st::menuIconForward);
 	Extera::AddMessageMenuActions(menu, item, list->controller());
+	Extera::Plugins::AddMessageMenuItems(menu, item);
 	return true;
 }
 
