@@ -19,6 +19,8 @@ def check(directory, harness=None):
     exe = release / "client.exe"
     out = directory / "HeartGram.exe"
     files = {
+        "python/python.exe": b"test interpreter",
+        "python/extera/plugin_analyzer.py": b"print(1)",
         "python/python311.dll": b"test dll",
         "python/python311.zip": b"stdlib",
         "python/extera/extera_host.py": b"print(42)",
@@ -54,8 +56,10 @@ def check(directory, harness=None):
         assert {k: archive.read(k) for k in archive.namelist()} == files
     pack("--lite")
     assert out.read_bytes().endswith(b"HEARTGRAM-LITE-BUILD")
-    (release / "python/python311.zip").unlink()
-    pack(fail=True)
+    for key in ("python/python.exe", "python/extera/plugin_analyzer.py", "python/python311.zip"):
+        (release / key).unlink()
+        pack(fail=True)
+        (release / key).write_bytes(files[key])
     assert out.read_bytes().endswith(b"HEARTGRAM-LITE-BUILD")
     if not harness:
         return
@@ -73,6 +77,8 @@ def check(directory, harness=None):
     dll = directory / "python/python311.dll"
     stamp = dll.stat().st_mtime_ns
     (directory / "python/extera/extera_host.py").unlink()
+    (directory / "python/extera/plugin_analyzer.py").unlink()
+    (directory / "python/python.exe").unlink()
     (directory / "python/python311.zip").write_bytes(b"")
     (directory / "modules/x64/example.dll").unlink()
     run()

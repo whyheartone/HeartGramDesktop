@@ -11,6 +11,46 @@ import json
 import re
 import zlib
 
+META_KEYS = (
+    "__id__", "__name__", "__description__", "__author__", "__version__",
+    "__icon__", "__min_version__", "__app_version__", "__sdk_version__",
+    "__requirements__", "__desktop__", "__desktop_os__", "__ported_from__",
+)
+
+
+def read_metadata(path, *, expected_hash=None):
+    with open(path, "rb") as f:
+        source = f.read()
+    if expected_hash is not None and hashlib.sha256(source).hexdigest() != expected_hash:
+        raise ValueError("File changed after plugin preview")
+    tree = ast.parse(source.decode("utf-8-sig"), filename=path)
+    return metadata(tree), source
+
+
+def metadata(tree):
+    meta = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target = node.target
+        else:
+            continue
+        if isinstance(target, ast.Name) and target.id in META_KEYS:
+            try:
+                meta[target.id.strip("_")] = ast.literal_eval(node.value)
+            except (TypeError, ValueError, SyntaxError):
+                continue
+    # The id becomes both a module name and a filename on every supported OS.
+    # Allow existing dotted ids but never paths, drive names or Windows devices.
+    key = meta.get("id")
+    if (not isinstance(key, str) or not re.fullmatch(r"[\w-][\w.-]{0,127}", key)
+            or key.casefold() == "_state" or key.endswith(".") or re.fullmatch(
+                r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", key.partition(".")[0], re.I)):
+        raise ValueError("Invalid plugin __id__")
+    return meta
+
+
 DANGER, WARN, INFO = "danger", "warn", "info"
 
 # id: (category, level, ru name, ru text, en name, en text)
@@ -356,13 +396,30 @@ def analyze(path, lang="ru"):
     with open(path, "rb") as f:
         data = f.read()
     text = data.decode("utf-8-sig", "replace")
-    lines = text.splitlines()
-    scan = _Scan(lines)
-    tree = None
     try:
         tree = ast.parse(text)
     except SyntaxError as error:
-        scan.add("hidden_parts", error.lineno or 1)
+        return _report(data, text, None, lang, error.lineno or 1)
+    return _report(data, text, tree, lang)
+
+
+def preview(path, lang):
+    # One snapshot and one AST for the identity and the findings. Never import
+    # a plugin to inspect it. The host checks these exact bytes again on install.
+    with open(path, "rb") as f:
+        data = f.read()
+    text = data.decode("utf-8-sig")
+    tree = ast.parse(text, filename=path)
+    meta = metadata(tree)
+    report = _report(data, text, tree, lang)
+    return {"meta": meta, "report": report}
+
+
+def _report(data, text, tree, lang, syntax_error=None):
+    lines = text.splitlines()
+    scan = _Scan(lines)
+    if syntax_error:
+        scan.add("hidden_parts", syntax_error)
     if tree is not None:
         scan.visit(tree)
         _function_flags(tree, scan)
@@ -425,4 +482,8 @@ def main(path):
 
 if __name__ == "__main__":
     import sys
-    main(sys.argv[1])
+    if len(sys.argv) == 4 and sys.argv[1] == "--preview":
+        # ASCII keeps the pipe independent of the Windows console code page.
+        print(json.dumps(preview(sys.argv[3], sys.argv[2]), allow_nan=False))
+    else:
+        main(sys.argv[1])

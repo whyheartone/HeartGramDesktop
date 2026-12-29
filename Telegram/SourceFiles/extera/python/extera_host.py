@@ -1,8 +1,8 @@
-import ast
+import hashlib
 import json
 import os
-import re
 import sys
+import tempfile
 import threading
 import traceback
 import types
@@ -10,6 +10,7 @@ import uuid
 
 import _extera
 import _compat
+from plugin_analyzer import read_metadata
 
 PLUGINS_DIR = ""
 SETTINGS_DIR = ""
@@ -21,13 +22,6 @@ _menu_items = {}
 _settings_cache = {}
 _safe_mode = False
 
-META_KEYS = (
-    "__id__", "__name__", "__description__", "__author__", "__version__",
-    "__icon__", "__min_version__", "__app_version__", "__sdk_version__",
-    "__requirements__", "__desktop__", "__desktop_os__", "__ported_from__",
-)
-
-
 # Log
 
 def log(message):
@@ -35,35 +29,6 @@ def log(message):
         _extera.log(str(message))
     except Exception:
         pass
-
-
-# Metadata
-
-def read_metadata(path):
-    with open(path, "rb") as f:
-        source = f.read()
-    tree = ast.parse(source.decode("utf-8-sig"), filename=path)
-    meta = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            target = node.target
-        else:
-            continue
-        if isinstance(target, ast.Name) and target.id in META_KEYS:
-            try:
-                meta[target.id.strip("_")] = ast.literal_eval(node.value)
-            except (TypeError, ValueError, SyntaxError):
-                continue
-    # The id becomes both a module name and a filename on every supported OS.
-    # Allow existing dotted ids but never paths, drive names or Windows devices.
-    key = meta.get("id")
-    if (not isinstance(key, str) or not re.fullmatch(r"[\w-][\w.-]{0,127}", key)
-            or key.endswith(".") or re.fullmatch(
-                r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", key.partition(".")[0], re.I)):
-        raise ValueError("Invalid plugin __id__")
-    return meta, source
 
 
 # Settings storage
@@ -79,19 +44,31 @@ def _load_settings(plugin_id):
     try:
         with open(_settings_path(plugin_id), encoding="utf-8") as f:
             data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
     except Exception:
         data = {}
     _settings_cache[plugin_id] = data
     return data
 
 
-def _save_settings(plugin_id):
+def _write_atomic(path, data):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    temp = tempfile.NamedTemporaryFile(dir=directory, delete=False)
     try:
-        os.makedirs(SETTINGS_DIR, exist_ok=True)
-        with open(_settings_path(plugin_id), "w", encoding="utf-8") as f:
-            json.dump(_settings_cache.get(plugin_id, {}), f, ensure_ascii=False)
-    except Exception as e:
-        log(f"settings save failed for {plugin_id}: {e}")
+        with temp:
+            temp.write(data)
+        os.replace(temp.name, path)
+    finally:
+        if os.path.exists(temp.name):
+            os.unlink(temp.name)
+
+
+def _save_settings(plugin_id, values):
+    data = json.dumps(values, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    _write_atomic(_settings_path(plugin_id), data)
+    _settings_cache[plugin_id] = values
 
 
 def get_setting(plugin_id, key, default=None):
@@ -101,8 +78,9 @@ def get_setting(plugin_id, key, default=None):
 
 def set_setting(plugin_id, key, value, reload_settings=False):
     with _lock:
-        _load_settings(plugin_id)[key] = value
-        _save_settings(plugin_id)
+        values = dict(_load_settings(plugin_id))
+        values[key] = value
+        _save_settings(plugin_id, values)
     if reload_settings:
         _extera.settings_changed(plugin_id)
 
@@ -114,8 +92,7 @@ def export_settings(plugin_id):
 
 def import_settings(plugin_id, data, reload_settings=True):
     with _lock:
-        _settings_cache[plugin_id] = dict(data or {})
-        _save_settings(plugin_id)
+        _save_settings(plugin_id, dict(data or {}))
     if reload_settings:
         _extera.settings_changed(plugin_id)
 
@@ -202,37 +179,42 @@ def _state_path():
     return os.path.join(SETTINGS_DIR, "_state.json")
 
 
-def _load_state():
+def _load_state(*, writing=False):
     try:
         with open(_state_path(), encoding="utf-8") as f:
             state = json.load(f)
-            return state if isinstance(state, dict) else {}
-    except Exception:
+        if isinstance(state, dict) and all(isinstance(v, bool) for v in state.values()):
+            return state
+        log("Invalid plugin state, keeping plugins disabled")
+    except FileNotFoundError:
         return {}
-
-
-def _save_state(state):
-    try:
-        os.makedirs(SETTINGS_DIR, exist_ok=True)
-        with open(_state_path(), "w", encoding="utf-8") as f:
-            json.dump(state, f)
-    except Exception as e:
-        log(f"state save failed: {e}")
+    except (OSError, ValueError) as error:
+        if writing and isinstance(error, OSError):
+            raise
+        log(f"Cannot read plugin state: {error}")
+    # Missing means first run. Corrupt must never re-enable disabled plugins.
+    return None
 
 
 def is_enabled(plugin_id):
     record = _records.get(plugin_id)
-    return record.enabled if record else bool(_load_state().get(plugin_id, True))
+    if record:
+        return record.enabled
+    state = _load_state()
+    return state is not None and state.get(plugin_id, True)
 
 
 def _set_enabled_state(plugin_id, enabled):
-    state = _load_state()
+    state = _load_state(writing=True)
+    if state is None:
+        # Only an explicit toggle repairs invalid JSON. Preserve other switches.
+        state = {key: record.enabled for key, record in _records.items()}
     state[plugin_id] = bool(enabled)
-    _save_state(state)
+    _write_atomic(_state_path(), json.dumps(state).encode("utf-8"))
     _records[plugin_id].enabled = bool(enabled)
 
 
-def _instantiate(record):
+def _instantiate(record, source=None):
     base = _base()
     module = types.ModuleType("plugin_" + record.id)
     module.__file__ = record.path
@@ -240,9 +222,10 @@ def _instantiate(record):
     sys.modules[module.__name__] = module
     if record.id not in sys.modules:
         sys.modules[record.id] = module
-    with open(record.path, encoding="utf-8-sig") as f:
-        source = f.read()
-    exec(compile(source, record.path, "exec"), module.__dict__)
+    if source is None:
+        with open(record.path, "rb") as f:
+            source = f.read()
+    exec(compile(source.decode("utf-8-sig"), record.path, "exec"), module.__dict__)
     plugin_class = None
     for value in list(module.__dict__.values()):
         if (isinstance(value, type)
@@ -284,11 +267,11 @@ def module_for(plugin_id):
     return record.module
 
 
-def _activate(record):
+def _activate(record, source=None):
     record.error = None
     try:
         if record.instance is None:
-            _instantiate(record)
+            _instantiate(record, source)
         record.instance.on_plugin_load()
         log(f"plugin {record.id} loaded")
     except Exception:
@@ -327,7 +310,8 @@ def load_all():
         except Exception as e:
             log(f"bad plugin file {name}: {e}")
             continue
-        record = Record(path, meta, bool(state.get(meta["id"], True)))
+        enabled = state is not None and state.get(meta["id"], True)
+        record = Record(path, meta, enabled)
         _records[record.id] = record
     if not _safe_mode:
         for record in list(_records.values()):
@@ -450,42 +434,39 @@ def _menu_click(args):
 
 
 def _install(args):
-    import tempfile
     path = args["path"]
-    meta, source = read_metadata(path)
-    os.makedirs(PLUGINS_DIR, exist_ok=True)
-    old = _records.get(meta["id"])
-    target = old.path if old else os.path.join(PLUGINS_DIR, meta["id"] + ".plugin")
-    if os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(target)):
-        # Publish exactly the parsed source. A failed write leaves the installed
-        # version and its registered callbacks intact.
-        temp = tempfile.NamedTemporaryFile(dir=PLUGINS_DIR, delete=False)
-        try:
-            with temp:
-                temp.write(source)
-            os.replace(temp.name, target)
-        finally:
-            if os.path.exists(temp.name):
-                os.unlink(temp.name)
+    meta, source = read_metadata(path, expected_hash=args.get("sha256") or "")
+    key = meta["id"]
+    old = _records.get(key)
+    target = old.path if old else os.path.join(PLUGINS_DIR, key + ".plugin")
+    destination = os.path.normcase(os.path.abspath(target))
+    same_file = os.path.normcase(os.path.abspath(path)) == destination
+    if not old and ((not same_file and os.path.exists(target)) or any(
+            os.path.normcase(other.id) == os.path.normcase(key)
+            or os.path.normcase(os.path.abspath(other.path)) == destination
+            for other in _records.values())):
+        raise ValueError("Plugin filename already in use")
+    if not same_file:
+        _write_atomic(target, source)
     if old:
         _deactivate(old)
-    record = Record(target, meta, enabled=old.enabled if old else True)
-    _records[record.id] = record
-    _set_enabled_state(record.id, record.enabled)
+    record = Record(target, meta, enabled=is_enabled(key))
+    _records[key] = record
     if record.enabled and not _safe_mode:
-        _activate(record)
+        _activate(record, source)
     return record.info()
 
 
 def _delete(args):
-    record = _records.pop(args["id"], None)
+    record = _records.get(args["id"])
     if not record:
         return False
-    _deactivate(record)
     try:
         os.remove(record.path)
-    except Exception:
+    except FileNotFoundError:
         pass
+    _deactivate(record)
+    del _records[record.id]
     return True
 
 
@@ -524,7 +505,11 @@ def _setting_changed(args):
     key = getattr(item, "key", None)
     value = args.get("value")
     if key:
-        set_setting(plugin_id, key, value)
+        try:
+            set_setting(plugin_id, key, value)
+        except Exception:
+            _extera.settings_changed(plugin_id)
+            raise
     callback = getattr(item, "on_change", None)
     if callback:
         try:
@@ -560,8 +545,8 @@ def _alert_click(args):
 
 
 def _metadata(args):
-    meta, _ = read_metadata(args["path"])
-    return meta
+    meta, source = read_metadata(args["path"])
+    return {**meta, "sha256": hashlib.sha256(source).hexdigest()}
 
 
 def _analyze(args):

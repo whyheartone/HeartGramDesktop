@@ -1,5 +1,6 @@
 """Offline desktop plugin regressions. Run python -B heartgram-tools/plugin_tests.py."""
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -8,10 +9,12 @@ if sys.path and Path(sys.path[0]).resolve() == Path(__file__).resolve().parent:
     sys.path.pop(0)
 
 from queue import Queue
+import subprocess
 import tempfile
 import threading
 import types
 import unittest
+from unittest.mock import patch
 
 SDK = Path(__file__).resolve().parents[1] / "Telegram/SourceFiles/extera/python"
 sys.path.insert(0, str(SDK))
@@ -105,7 +108,7 @@ class HostTest(unittest.TestCase):
             '\n__version__ = "2"\n__desktop_os__ = "windows"\n')
         path.write_text(updated, encoding="utf-8-sig")
         self.assertEqual(call("metadata", path=str(path))["desktop_os"], "windows")
-        row = call("install", path=str(path))
+        row = call("install", path=str(path), sha256=call("metadata", path=str(path))["sha256"])
         self.assertFalse(row["enabled"] or row["loaded"])
         self.assertEqual(row["version"], "2")
         self.assertEqual(Path(row["path"]).read_bytes(), path.read_bytes())
@@ -114,26 +117,138 @@ class HostTest(unittest.TestCase):
 
     def test_invalid_filename_is_rejected_before_install(self):
         path = self.root / "broken.plugin"
-        for key in ("../outside", "a/b", r"a\\b", "C:test", "nul", "com1.test", "", 7):
+        for key in ("../outside", "a/b", r"a\\b", "C:test", "nul", "com1.test", "_STATE", "", 7):
             with self.subTest(key=key):
                 path.write_text(f"__id__ = {key!r}", encoding="utf-8")
                 with self.assertRaises(ValueError):
-                    host._install({"path": str(path)})
+                    host._install({"path": str(path),
+                                   "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
         self.assertEqual([p.name for p in self.plugins.iterdir()], ["hg_test.plugin"])
 
     def test_failed_upgrade_leaves_active_plugin_running(self):
-        from unittest.mock import patch
         call("set_safe_mode", enabled=False)
         path = self.root / "update.plugin"
         path.write_text(PLUGIN + '\n__version__ = "2"', encoding="utf-8")
         installed = self.plugins / "hg_test.plugin"
         before = installed.read_bytes()
+        digest = call("metadata", path=str(path))["sha256"]
         with patch("os.replace", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
-                host._install({"path": str(path)})
+                host._install({"path": str(path), "sha256": digest})
         self.assertTrue(call("list")[0]["loaded"])
         self.assertEqual(installed.read_bytes(), before)
         self.assertEqual(list(self.plugins.iterdir()), [installed])
+
+    def test_settings_write_failure_preserves_disk_and_memory(self):
+        host.set_setting("hg_test", "size", 3)
+        file = self.root / "settings/hg_test.json"
+        with self.assertRaises(TypeError):
+            host.set_setting("hg_test", "size", object())
+        with patch("os.replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                host.import_settings("hg_test", {"size": 6})
+        self.assertEqual(host.export_settings("hg_test"), {"size": 3})
+        self.assertEqual(json.loads(file.read_bytes()), {"size": 3})
+        self.assertEqual(list(file.parent.iterdir()), [file])
+        host._settings_cache.clear()
+        file.write_text("[]", encoding="utf-8")
+        self.assertEqual(host.get_setting("hg_test", "size", 7), 7)
+
+    def test_failed_toggle_does_not_change_live_state(self):
+        call("set_safe_mode", enabled=False)
+        call("set_enabled", id="hg_test", enabled=True)
+        with patch("os.replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                host._set_enabled({"id": "hg_test", "enabled": False})
+        self.assertTrue(call("list")[0]["loaded"] and host._load_state()["hg_test"])
+
+    def test_isolated_preview_matches_host_and_never_runs_the_plugin(self):
+        path = self.root / "пример плагина.plugin"
+        path.write_text('raise RuntimeError("Must not run during preview")\n' + PLUGIN,
+                        encoding="utf-8-sig")
+        command = [sys.executable, "-I", "-B", "-S", SDK / "plugin_analyzer.py",
+                   "--preview", "ru", path]
+        result = subprocess.run(command, capture_output=True, timeout=15, check=True)
+        preview = json.loads(result.stdout)
+        meta = call("metadata", path=str(path))
+        self.assertEqual(preview["report"]["sha256"], meta.pop("sha256"))
+        self.assertEqual(preview["meta"], meta)
+        self.assertEqual(preview["report"], call("analyze", path=str(path), lang="ru"))
+        path.write_text("invalid syntax !!!", encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
+
+    def test_locked_delete_leaves_plugin_active(self):
+        call("set_safe_mode", enabled=False)
+        with patch("os.remove", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                host._delete({"id": "hg_test"})
+        self.assertTrue(call("list")[0]["loaded"])
+        self.assertEqual(call("send_hook", text="test", peer=1)["text"], "test!")
+        self.assertTrue(call("delete", id="hg_test"))
+        self.assertFalse(call("list"))
+        self.assertFalse((self.plugins / "hg_test.plugin").exists())
+        self.assertEqual(host.get_setting("hg_test", "loads"), 1)
+
+    def test_install_checks_preview_and_rejects_filename_collision(self):
+        path = self.root / "update.plugin"
+        path.write_text(PLUGIN, encoding="utf-8-sig")
+        digest = call("metadata", path=str(path))["sha256"]
+        self.assertEqual(call("analyze", path=str(path))["sha256"], digest)
+        before = (self.plugins / "hg_test.plugin").read_bytes()
+        path.write_text(PLUGIN + "\n# edited", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            host._install({"path": str(path), "sha256": digest})
+        self.assertEqual((self.plugins / "hg_test.plugin").read_bytes(), before)
+        path.write_text(PLUGIN.replace("hg_test", "lib"), encoding="utf-8")
+        lib = self.plugins / "lib.plugin"
+        lib.write_bytes(b"value=42")
+        digest = call("metadata", path=str(path))["sha256"]
+        with self.assertRaises(ValueError):
+            host._install({"path": str(path), "sha256": digest})
+        self.assertEqual(lib.read_bytes(), b"value=42")
+
+    def test_changed_plugin_is_rejected_before_parsing_on_the_ui_thread(self):
+        path = self.root / "replacement.plugin"
+        path.write_text(PLUGIN, encoding="utf-8")
+        digest = call("metadata", path=str(path))["sha256"]
+        path.write_bytes(b"not valid python !")
+        with patch("plugin_analyzer.ast.parse", side_effect=AssertionError):
+            for value in (digest, "", None):
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    host._install({"path": str(path), "sha256": value})
+
+    def test_corrupt_state_never_enables_plugins_on_restart(self):
+        second = self.plugins / "extra.plugin"
+        second.write_text(PLUGIN.replace("hg_test", "extra"), encoding="utf-8")
+        state = Path(host._state_path())
+        for data in ("{", "[]", '{"hg_test": "false"}'):
+            with self.subTest(data=data):
+                state.write_text(data, encoding="utf-8")
+                host._records.clear()
+                host.load_all()
+                call("set_safe_mode", enabled=False)
+                self.assertEqual(len(call("list")), 2)
+                self.assertTrue(all(not p["enabled"] and not p["loaded"] for p in call("list")))
+                self.assertEqual(state.read_text(encoding="utf-8"), data)
+        call("set_enabled", id="hg_test", enabled=True)
+        self.assertEqual(host._load_state(), {"hg_test": True, "extra": False})
+        self.assertFalse(host.is_enabled("extra"))
+
+    def test_in_place_install_and_disabled_reinstall(self):
+        path = self.plugins / "extra.plugin"
+        path.write_text(PLUGIN.replace("hg_test", "extra"), encoding="utf-8")
+        digest = call("metadata", path=str(path))["sha256"]
+        self.assertTrue(call("install", path=str(path), sha256=digest)["enabled"])
+        call("set_enabled", id="extra", enabled=False)
+        self.assertTrue(call("delete", id="extra"))
+        path.write_text(PLUGIN.replace("hg_test", "extra"), encoding="utf-8")
+        self.assertFalse(call("install", path=str(path), sha256=digest)["enabled"])
+        with patch("builtins.open", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                host._set_enabled({"id": "extra", "enabled": True})
+        self.assertFalse(host.is_enabled("extra"))
 
     def test_safe_mode_resume_and_unload(self):
         self.assertFalse(call("list")[0]["loaded"])
@@ -203,7 +318,6 @@ class Consumer(BasePlugin):
     def on_plugin_load(self):
         self.set_setting("total", hg_plain.value + hg_utils.value)
 """, encoding="utf-8")
-        from unittest.mock import patch
         with patch.object(host, "_load_state", wraps=host._load_state) as read_state:
             call("init", plugins=str(self.plugins), settings=str(settings), safe_mode=False)
             plugins = {item["id"]: item for item in call("list")}

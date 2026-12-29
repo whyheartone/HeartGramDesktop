@@ -18,7 +18,6 @@
 #include "styles/style_chat_helpers.h"
 #include "ayu/features/project_badges/project_badges.h"
 #include "extera/extera_text.h"
-#include <QtCore/QCryptographicHash>
 #include "styles/style_boxes.h"
 #include "ui/chat/attach/attach_prepare.h"
 #include "api/api_common.h"
@@ -55,8 +54,15 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
-#include <QtCore/QJsonArray>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QProcess>
+#include <QtCore/QTimer>
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#endif
 #include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
 #include <QtSvg/QSvgRenderer>
@@ -155,12 +161,16 @@ void FillSettings(
 		{ u"page"_q, page },
 	}).toArray();
 	const auto changed = [=](int index, QJsonValue value) {
-		Call(u"setting_changed"_q, QJsonObject{
+		const auto saved = Call(u"setting_changed"_q, QJsonObject{
 			{ u"id"_q, id },
 			{ u"page"_q, page },
 			{ u"index"_q, index },
 			{ u"value"_q, value },
-		});
+		}).toBool();
+		if (!saved) {
+			controller->showToast(Extera::Text(
+				u"Не удалось сохранить настройку плагина"_q, u"Could not save plugin setting"_q));
+		}
 	};
 	Ui::AddSkip(container);
 	for (const auto &entry : items) {
@@ -737,10 +747,14 @@ void FillPluginsList(
 			button->toggleOn(rpl::single(info.value(u"enabled"_q).toBool()));
 			button->toggledChanges(
 			) | rpl::on_next([=](bool enabled) {
-				Call(u"set_enabled"_q, QJsonObject{
+				const auto result = Call(u"set_enabled"_q, QJsonObject{
 					{ u"id"_q, id },
 					{ u"enabled"_q, enabled },
 				});
+				if (!result.isObject()) {
+					controller->showToast(Extera::Text(
+						u"Не удалось изменить состояние плагина"_q, u"Could not change plugin state"_q));
+				}
 				// Rebuild settings and load errors after the toggle callback returns.
 				crl::on_main(container, [] { notifyListChanged(); });
 			}, button->lifetime());
@@ -833,12 +847,19 @@ void FillPluginsList(
 			remove->show();
 			remove->setClickedCallback([=] {
 				controller->show(Ui::MakeConfirmBox({
-					.text = tr::lng_extera_plugins_delete_sure(),
+					.text = rpl::single(Extera::Text(
+						u"Удалить плагин? Его настройки сохранятся для повторной установки."_q,
+						u"Remove this plugin? Its settings will be kept for reinstalling."_q)),
 					.confirmed = [=](Fn<void()> close) {
-						Call(u"delete"_q, QJsonObject{ { u"id"_q, id } });
-						SetPluginPinned(id, false);
-						notifyListChanged();
+						const auto removed = Call(u"delete"_q, QJsonObject{ { u"id"_q, id } }).toBool();
 						close();
+						if (removed) {
+							SetPluginPinned(id, false);
+						} else {
+							controller->showToast(Extera::Text(
+								u"Не удалось удалить плагин"_q, u"Could not remove plugin"_q));
+						}
+						notifyListChanged();
 					},
 					.confirmText = tr::lng_extera_plugins_delete(),
 					.confirmStyle = &st::attentionBoxButton,
@@ -1568,27 +1589,77 @@ void ShowAnalysisBox(
 	}));
 }
 
-void ShowInstallBox(
+namespace {
+
+// Read metadata and run the syntax scan outside the GUI thread and the host
+// interpreter. Only the most recent request in a window may open a dialog.
+void StartPluginPreview(
+		QObject *parent,
+		const QString &runtime,
+		const QString &path,
+		const QString &lang,
+		Fn<void(QJsonObject)> done) {
+	const auto name = u"heartgram_plugin_preview"_q;
+	if (const auto previous = parent->findChild<QProcess*>(
+			name,
+			Qt::FindDirectChildrenOnly)) {
+		previous->setObjectName(QString());
+		previous->kill();
+	}
+	const auto process = new QProcess(parent);
+	process->setObjectName(name);
+	process->setWorkingDirectory(runtime);
+	process->setStandardErrorFile(QProcess::nullDevice());
+#ifdef Q_OS_WIN
+	process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+		args->flags |= CREATE_NO_WINDOW;
+	});
+#endif
+	const auto complete = [=](QJsonObject result) {
+		process->deleteLater();
+		if (!process->objectName().isEmpty()) {
+			process->setObjectName(QString());
+			done(std::move(result));
+		}
+	};
+	QObject::connect(process, &QProcess::errorOccurred, parent, [=](QProcess::ProcessError error) {
+		if (error == QProcess::FailedToStart) {
+			complete({});
+		}
+	});
+	QObject::connect(process, &QProcess::finished, parent, [=](int code, QProcess::ExitStatus status) {
+		complete((!code && status == QProcess::NormalExit)
+			? QJsonDocument::fromJson(process->readAllStandardOutput()).object()
+			: QJsonObject());
+	});
+	QTimer::singleShot(15000, process, [=] {
+		if (process->state() != QProcess::NotRunning) {
+			process->kill();
+		}
+	});
+	process->start(runtime + u"/python.exe"_q, {
+		u"-I"_q, u"-B"_q, u"-S"_q,
+		runtime + u"/extera/plugin_analyzer.py"_q,
+		u"--preview"_q, lang, path,
+	}, QIODevice::ReadOnly);
+}
+
+void ShowAnalyzedPlugin(
 		not_null<Window::SessionController*> controller,
 		const QString &path,
-		bool trusted) {
-	const auto meta = Call(u"metadata"_q, QJsonObject{
-		{ u"path"_q, path },
-	}).toObject();
-	if (meta.isEmpty()) {
+		bool trusted,
+		const QJsonObject &preview) {
+	const auto meta = preview.value(u"meta"_q).toObject();
+	const auto report = preview.value(u"report"_q).toObject();
+	const auto id = meta.value(u"id"_q).toString();
+	const auto hash = report.value(u"sha256"_q).toString();
+	if (id.isEmpty() || hash.size() != 64) {
 		controller->showToast(tr::lng_extera_plugins_bad_file(tr::now));
 		return;
 	}
-	const auto id = meta.value(u"id"_q).toString();
-	auto verifiedBy = QString();
-	if (auto file = QFile(path); file.open(QIODevice::ReadOnly)) {
-		const auto hash = QCryptographicHash::hash(
-			file.readAll(),
-			QCryptographicHash::Sha256).toHex();
-		if (ProjectBadges::IsVerifiedPlugin(QString::fromLatin1(hash))) {
-			verifiedBy = ProjectBadges::Project();
-		}
-	}
+	const auto verifiedBy = ProjectBadges::IsVerifiedPlugin(hash)
+		? ProjectBadges::Project()
+		: QString();
 	auto installed = QString();
 	auto exists = false;
 	for (const auto &entry : Call(u"list"_q, QJsonObject()).toArray()) {
@@ -1668,18 +1739,9 @@ void ShowInstallBox(
 			SetupLinks(label, box);
 		}
 
-		const auto report = Call(u"analyze"_q, QJsonObject{
-			{ u"path"_q, path },
-			{ u"lang"_q, Extera::Text(u"ru"_q, u"en"_q) },
-		}).toObject();
-		if (!report.isEmpty()) {
-			box->addRow(
-				object_ptr<AnalysisReport>(
-					box,
-					meta.value(u"name"_q).toString(),
-					report),
-				style::margins());
-		}
+		box->addRow(
+			object_ptr<AnalysisReport>(box, meta.value(u"name"_q).toString(), report),
+			style::margins());
 
 		const auto install = box->addRow(
 			object_ptr<Ui::RoundButton>(
@@ -1710,8 +1772,15 @@ void ShowInstallBox(
 			const auto name = meta.value(u"name"_q).toString();
 			const auto info = Call(u"install"_q, QJsonObject{
 				{ u"path"_q, path },
+				{ u"sha256"_q, hash },
 			}).toObject();
 			box->closeBox();
+			if (info.isEmpty()) {
+				controller->showToast(Extera::Text(
+					u"Не удалось установить плагин. Откройте файл заново."_q,
+					u"Could not install plugin. Reopen the file."_q));
+				return;
+			}
 			notifyListChanged();
 			controller->showToast(info.value(u"error"_q).toString().isEmpty()
 				? (exists
@@ -1725,14 +1794,33 @@ void ShowInstallBox(
 	}));
 }
 
+} // namespace
+
+void ShowInstallBox(
+		not_null<Window::SessionController*> controller,
+		const QString &path,
+		bool trusted) {
+	const auto weak = base::make_weak(controller);
+	StartPluginPreview(
+		controller->widget().get(),
+		QCoreApplication::applicationDirPath() + u"/python"_q,
+		path,
+		Extera::Text(u"ru"_q, u"en"_q),
+		[=](QJsonObject preview) {
+			if (const auto strong = weak.get(); strong && Started()) {
+				ShowAnalyzedPlugin(strong, path, trusted, preview);
+			}
+		});
+}
+
 void ChooseAndInstall(not_null<Window::SessionController*> controller) {
 	FileDialog::GetOpenPath(
 		Core::App().getFileDialogParent(),
 		tr::lng_extera_plugins_install(tr::now),
-		u"exteraGram Plugin (*.plugin *.elyx);;Python (*.py)"_q,
-		[=](FileDialog::OpenResult &&result) {
-			if (!result.paths.isEmpty()) {
-				ShowInstallBox(controller, result.paths.front(), false);
+		u"HeartGram Plugin (*.plugin *.elyx);;Python (*.py)"_q,
+		[weak = base::make_weak(controller)](FileDialog::OpenResult &&result) {
+			if (const auto strong = weak.get(); strong && !result.paths.isEmpty()) {
+				ShowInstallBox(strong, result.paths.front(), false);
 			}
 		});
 }

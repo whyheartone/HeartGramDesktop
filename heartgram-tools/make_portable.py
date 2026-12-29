@@ -24,7 +24,8 @@ def package(exe, out, lite=False):
     release = os.path.dirname(os.path.abspath(exe))
     if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(out)):
         raise ValueError("Portable output must differ from the input executable")
-    required = ("python/python311.dll", "python/python311.zip", "python/extera/extera_host.py")
+    required = ("python/python.exe", "python/python311.dll", "python/python311.zip",
+                "python/extera/extera_host.py", "python/extera/plugin_analyzer.py")
     for name in required:
         if not os.path.isfile(os.path.join(release, name)):
             raise FileNotFoundError(name)

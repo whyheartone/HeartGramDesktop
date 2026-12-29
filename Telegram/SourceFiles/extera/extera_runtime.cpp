@@ -151,7 +151,8 @@ struct Archive {
 		const auto rawName = QByteArrayView(archive.directory).sliced(
 			nameOffset, nameLength);
 		// On a warm start only stat the bootstrap files and optional helpers.
-		if (current && rawName != "python/python311.dll"
+		if (current && rawName != "python/python.exe"
+				&& rawName != "python/python311.dll"
 				&& rawName != "python/python311.zip"
 				&& !rawName.startsWith("python/extera/")
 				&& !rawName.startsWith("modules/")) {
