@@ -550,8 +550,11 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 		applyRemove(position);
 		changed = true;
 	}
-	if (!settings.hideAllChatsFolder() && !ranges::contains(begin(_list), end(_list), 0, &ChatFilter::id)) {
+	if (_list.empty()
+		|| (!settings.hideAllChatsFolder()
+			&& !ranges::contains(_list, FilterId(), &ChatFilter::id))) {
 		_list.insert(begin(_list), ChatFilter());
+		changed = true;
 	}
 	if (changed || !_loaded || _reloading) {
 		_loaded = true;
@@ -577,9 +580,8 @@ void ChatFilters::apply(const MTPUpdate &update) {
 	}, [&](const MTPDupdateDialogFilters &data) {
 		load(true);
 	}, [&](const MTPDupdateDialogFilterOrder &data) {
-		if (applyOrder(data.vorder().v)) {
-			_listChanged.fire({});
-		} else {
+		// applyOrder already notifies observers when the order changes.
+		if (!applyOrder(data.vorder().v)) {
 			load(true);
 		}
 	}, [](auto&&) {
@@ -702,6 +704,10 @@ void ChatFilters::set(ChatFilter filter) {
 	const auto i = ranges::find(_list, filter.id(), &ChatFilter::id);
 	if (i == end(_list)) {
 		applyInsert(std::move(filter), _list.size());
+		if (AyuSettings::getInstance().hideAllChatsFolder()
+			&& !_list.front().id()) {
+			_list.erase(begin(_list));
+		}
 		_listChanged.fire({});
 	} else if (applyChange(*i, std::move(filter))) {
 		_listChanged.fire({});
@@ -723,6 +729,10 @@ void ChatFilters::remove(FilterId id) {
 		return;
 	}
 	applyRemove(i - begin(_list));
+	// Even when All Chats is hidden, the tabs require a non-empty model.
+	if (_list.empty()) {
+		_list.emplace_back();
+	}
 	_listChanged.fire({});
 }
 
