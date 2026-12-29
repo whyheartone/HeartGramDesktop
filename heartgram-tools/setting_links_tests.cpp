@@ -1,5 +1,6 @@
 // c++ -std=c++20 setting_links_tests.cpp $(pkg-config --cflags --libs Qt6Core)
 #include "../Telegram/SourceFiles/core/deep_links/heartgram_settings_links.h"
+#include "../Telegram/SourceFiles/core/deep_links/heartgram_clean_links.h"
 
 #include <QtCore/QUrlQuery>
 
@@ -18,6 +19,34 @@ using namespace Qt::StringLiterals;
 	const auto query = QUrlQuery(parsed);
 	assert(query.queryItems().size() == 1);
 	return Ids(query.queryItemValue(u"r"_s, QUrl::FullyDecoded));
+}
+
+void TestCleanLinks() {
+	using Core::DeepLinks::CleanTrackingQuery;
+	const auto page = u"https://example.org/a%20b"_s;
+	const auto noisy = page + u"?UTM_source=test&item=1&fbclid=x&item=2&v=a+b%26%2F#p?x=3"_s;
+	const auto clean = page + u"?item=1&item=2&v=a+b%26%2F#p?x=3"_s;
+	assert(CleanTrackingQuery(noisy, true) == clean);
+	assert(CleanTrackingQuery(noisy, false) == noisy);
+	assert(CleanTrackingQuery(clean, true) == clean);
+	assert(CleanTrackingQuery(page + u"?utm_medium=x#p"_s, true) == page + u"#p"_s);
+	assert(CleanTrackingQuery(page + u"?gclid=x"_s, true) == page);
+	assert(CleanTrackingQuery(page + u"?utm_zone=32&yclid=y"_s, true) == page + u"?utm_zone=32"_s);
+	for (const auto &url : {
+			u"tg://resolve?domain=user&utm_source=x"_s,
+			u"https://t.me/HeartGramSettings/settings?r=monet_mode&utm_source=x"_s,
+			u"https://foo.telegram.me./x?utm_source=x"_s,
+			u"https://telegram.dog/x?utm_source=x"_s,
+			page + u"#fragment?utm_source=x"_s,
+			page + u"?utm_source=x;id=5"_s,
+			page + u"?utm_source=x&code=123"_s,
+			page + u"?token=hello&utm_term=y"_s,
+			page + u"?a=%25&gclid=y&X-Amz-Signature=x"_s,
+			page + u"?sig=123&fbclid=1"_s,
+			page + u"?url=https://example.com/&utm_medium=1"_s,
+			page + u"?next=/index?a=1&utm_source=x"_s }) {
+		assert(CleanTrackingQuery(url, true) == url);
+	}
 }
 
 void TestRows() {
@@ -94,6 +123,7 @@ void TestMd3() {
 } // namespace
 
 int main() {
+	TestCleanLinks();
 	TestRows();
 	TestChannels();
 	TestMd3();

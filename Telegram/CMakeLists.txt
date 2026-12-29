@@ -945,6 +945,7 @@ PRIVATE
     core/deep_links/deep_links_settings.cpp
     core/deep_links/deep_links_settings.h
     core/deep_links/deep_links_types.h
+    core/deep_links/heartgram_clean_links.h
     core/deep_links/heartgram_settings_links.h
     core/external_control.cpp
     core/external_control.h

@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_feed_events.h"
 #include "api/api_text_entities.h"
 #include "core/local_url_handlers.h"
+#include "core/deep_links/heartgram_clean_links.h"
 #include "core/file_utilities.h"
 #include "core/application.h"
 #include "core/bank_card_click_handler.h"
@@ -465,51 +466,6 @@ std::shared_ptr<ClickHandler> UiIntegration::createLinkHandler(
 	return Integration::createLinkHandler(data, context);
 }
 
-// Keep the original encoding, order, duplicate fields and fragment intact.
-static QString CleanTrackingQuery(const QString &url) {
-	const auto query = url.indexOf('?');
-	if (query < 0 || !Extera::Bool(u"clean_links"_q)
-			|| (!url.startsWith(u"https://"_q, Qt::CaseInsensitive)
-				&& !url.startsWith(u"http://"_q, Qt::CaseInsensitive))) {
-		return url;
-	}
-	const auto hash = url.indexOf('#');
-	const auto end = hash < 0 ? url.size() : hash;
-	if (end <= query) {
-		return url;
-	}
-	const auto host = QUrl(url).host().toLower();
-	if (host.isEmpty() || host == u"t.me"_q || host.endsWith(u".t.me"_q)
-			|| host == u"telegram.me"_q || host == u"telegram.org"_q
-			|| host.endsWith(u".telegram.org"_q)) {
-		return url;
-	}
-	const auto parts = url.mid(query + 1, end - query - 1).split('&');
-	auto keep = QStringList();
-	for (const auto &part : parts) {
-		const auto key = part.section('=', 0, 0).toLower();
-		if (key.contains('%') || key.contains(u"sign"_q) || key == u"sig"_q
-				|| key.contains(u"token"_q) || key.startsWith(u"x-amz-"_q)
-				|| key.startsWith(u"x-goog-"_q) || key == u"hash"_q
-				|| key == u"code"_q || key == u"state"_q || key == u"auth"_q
-				|| key == u"expires"_q || key == u"hmac"_q
-				|| key == u"oauth"_q || key == u"redirect_uri"_q
-				|| key == u"access_key"_q || key == u"policy"_q
-				|| part.contains(u"://"_q)) {
-			return url;
-		}
-		if (!key.startsWith(u"utm_"_q) && key != u"fbclid"_q
-				&& key != u"gclid"_q && key != u"yclid"_q
-				&& key != u"msclkid"_q && key != u"mc_eid"_q
-				&& key != u"mc_cid"_q && key != u"ttclid"_q) {
-			keep.push_back(part);
-		}
-	}
-	return (keep.size() == parts.size()) ? url : (url.left(query)
-		+ (keep.isEmpty() ? QString() : (u"?"_q + keep.join('&')))
-		+ url.mid(end));
-}
-
 bool UiIntegration::handleUrlClick(
 		const QString &original,
 		const QVariant &context) {
@@ -517,7 +473,9 @@ bool UiIntegration::handleUrlClick(
 	// unless the url itself was given to us by the server for this login.
 	const auto url = context.value<ClickHandlerContext>().keepWebAuthTokens
 		? original
-		: CleanTrackingQuery(UrlWithoutWebAuthTokens(original));
+		: Core::DeepLinks::CleanTrackingQuery(
+			UrlWithoutWebAuthTokens(original),
+			Extera::Bool(u"clean_links"_q));
 	const auto local = Core::TryConvertUrlToLocal(url);
 	if (Core::InternalPassportOrOAuthLink(local)) {
 		return true;
@@ -552,8 +510,9 @@ bool UiIntegration::handleUrlClick(
 		// A locked app opens no window of its own and logs in nowhere.
 		const auto my = context.value<ClickHandlerContext>();
 		if (!my.keepWebAuthTokens
-			&& !local.startsWith(u"tonsite://"_q, Qt::CaseInsensitive)) {
-			File::OpenUrl(original);
+			&& !local.startsWith(u"tonsite://"_q, Qt::CaseInsensitive)
+			&& !AyuUrlHandlers::IsUnsafeExternalUrl(url)) {
+			File::OpenUrl(url);
 		}
 		return true;
 	} else if (local.startsWith(u"tonsite://"_q, Qt::CaseInsensitive)) {
@@ -579,7 +538,7 @@ bool UiIntegration::handleUrlClick(
 	}
 
 	if (AyuUrlHandlers::IsUnsafeExternalUrl(url)) {
-		LOG(("AyuGram: Blocked opening unsafe url: %1").arg(url));
+		LOG(("HeartGram: Blocked opening unsafe external URL."));
 		return true;
 	}
 
