@@ -6,7 +6,12 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
+#include <QtCore/QByteArray>
+#include <QtCore/QJsonObject>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 using ID = long long;
 
@@ -90,16 +95,26 @@ public:
 			dialogId == other.dialogId &&
 			enabled == other.enabled;
 	}
+	[[nodiscard]] static QString FormatId(const std::vector<char> &bytes) {
+		// Filter IDs are binary UUIDs. Keep the same form as on Android.
+		auto hex = QString::fromLatin1(QByteArray(bytes.data(), bytes.size()).toHex());
+		if (hex.size() == 32) {
+			hex.insert(8, '-');
+			hex.insert(13, '-');
+			hex.insert(18, '-');
+			hex.insert(23, '-');
+		}
+		return hex;
+	}
+
 	[[nodiscard]] QJsonObject toJson() const {
 		QJsonObject json;
-		json["id"] = QString::fromUtf8(id.data());
+		json["id"] = FormatId(id);
 		json["text"] = QString::fromStdString(text);
 		json["enabled"] = enabled;
 		json["reversed"] = reversed;
 		json["caseInsensitive"] = caseInsensitive;
-		if (dialogId.has_value()) {
-			json["dialogId"] = dialogId.value();
-		}
+		json["dialogId"] = dialogId ? QJsonValue(*dialogId) : QJsonValue();
 		return json;
 	}
 };

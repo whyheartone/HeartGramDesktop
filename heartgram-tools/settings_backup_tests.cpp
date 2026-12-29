@@ -1,8 +1,10 @@
 // Standalone Qt Core test: c++ -std=c++20 settings_backup_tests.cpp $(pkg-config --cflags --libs Qt6Core)
+#include "../Telegram/SourceFiles/ayu/data/entities.h"
 #include "../Telegram/SourceFiles/extera/extera_settings_backup.h"
 
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QUuid>
 
 #include <cassert>
 #include <cstdio>
@@ -10,6 +12,20 @@
 int main() {
 	using namespace Extera::SettingsBackup;
 	using namespace Qt::StringLiterals;
+	// A filter UUID contains arbitrary bytes, including embedded zeroes.
+	const auto uuid = QUuid::fromString(u"ff008080-0000-4000-8000-000000000001"_s);
+	const auto bytes = uuid.toRfc4122();
+	auto filter = RegexFilter{};
+	filter.id.assign(bytes.begin(), bytes.end());
+	filter.text = "проверка";
+	const auto global = filter.toJson();
+	assert(global.value("id").toString() == uuid.toString(QUuid::WithoutBraces));
+	assert(global.value("dialogId").isNull());
+	filter.dialogId = -1001234567890LL;
+	const auto local = QJsonDocument::fromJson(QJsonDocument(filter.toJson()).toJson()).object();
+	assert(local.value("dialogId").toInteger() == *filter.dialogId);
+	assert(local.value("text").toString() == u"проверка"_s);
+
 	const auto defaults = QJsonObject{
 		{ u"wallpaper_video"_s, QString() },
 		{ u"wallpaper_filter"_s, 0 },

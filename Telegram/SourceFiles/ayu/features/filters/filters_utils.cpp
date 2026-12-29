@@ -206,8 +206,11 @@ std::vector<char> ParseFilterId(QString id) {
 		return {};
 	}
 
-	const auto bytes = QByteArray::fromHex(id.toUtf8());
-	if (bytes.size() != 16) {
+	// fromHex skips non-hex characters and pads an odd-length result.
+	// An invalid ID must never resolve to another filter during import.
+	const auto encoded = id.toLatin1().toLower();
+	const auto bytes = QByteArray::fromHex(encoded);
+	if (bytes.size() != 16 || bytes.toHex() != encoded) {
 		return {};
 	}
 	return std::vector(bytes.constData(), bytes.constData() + bytes.size());
@@ -442,15 +445,7 @@ struct BackupExclusion
 		QJsonObject json;
 		json["dialogId"] = dialogId;
 
-		// make it look like java's UUID
-		auto hexId = QString(QByteArray(filterId.data(), filterId.size()).toHex());
-		if (hexId.length() == 32) {
-			hexId.insert(8, '-');
-			hexId.insert(13, '-');
-			hexId.insert(18, '-');
-			hexId.insert(23, '-');
-		}
-		json["filterId"] = hexId;
+		json["filterId"] = RegexFilter::FormatId(filterId);
 		return json;
 	}
 };
@@ -465,35 +460,11 @@ QString FilterUtils::exportFilters() {
 		return jsonArray;
 	};
 
-	QJsonArray filtersArray;
 	QJsonObject jsonObject;
 	jsonObject["version"] = BACKUP_VERSION;
 	const auto filters = AyuDatabase::getAllRegexFilters();
 
-	for (const auto &item : filters) {
-		QJsonObject filterJson;
-		filterJson["caseInsensitive"] = item.caseInsensitive;
-		if (item.dialogId.has_value()) {
-			filterJson["dialogId"] = item.dialogId.value();
-		} else {
-			filterJson["dialogId"] = QJsonValue();
-		}
-		filterJson["enabled"] = item.enabled;
-		filterJson["reversed"] = item.reversed;
-		filterJson["text"] = QString::fromStdString(item.text);
-
-		// make it look like java's UUID
-		auto hexId = QString(QByteArray(item.id.data(), item.id.size()).toHex());
-		if (hexId.length() == 32) {
-			hexId.insert(8, '-');
-			hexId.insert(13, '-');
-			hexId.insert(18, '-');
-			hexId.insert(23, '-');
-		}
-		filterJson["id"] = hexId;
-		filtersArray.append(filterJson);
-	}
-	jsonObject["filters"] = filtersArray;
+	jsonObject["filters"] = createJsonArray(filters);
 
 	const auto excl = AyuDatabase::getAllFiltersExclusions();
 
@@ -758,10 +729,13 @@ ApplyChanges FilterUtils::prepareChanges(const QJsonObject &root) {
 				regex.caseInsensitive = filter.value("caseInsensitive").toBool();
 
 				const auto dialogIdValue = filter.value("dialogId");
-				if (!dialogIdValue.isNull()) {
-					regex.dialogId = filter.value("dialogId").toVariant().toLongLong();
-				} else {
-					regex.dialogId = std::nullopt;
+				if (!dialogIdValue.isNull() && !dialogIdValue.isUndefined()) {
+					auto ok = false;
+					const auto id = dialogIdValue.toVariant().toLongLong(&ok);
+					if (!ok || !id) {
+						continue;
+					}
+					regex.dialogId = id;
 				}
 				regex.enabled = filter.value("enabled").toBool();
 
@@ -772,7 +746,9 @@ ApplyChanges FilterUtils::prepareChanges(const QJsonObject &root) {
 
 				regex.reversed = filter.value("reversed").toBool();
 				regex.text = filter.value("text").toString().toStdString();
-
+				if (regex.text.empty()) {
+					continue;
+				}
 
 				auto it = std::ranges::find_if(existingFilters,
 											   [&regex](const RegexFilter &f)

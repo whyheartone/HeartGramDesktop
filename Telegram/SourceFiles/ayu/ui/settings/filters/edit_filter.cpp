@@ -126,7 +126,7 @@ not_null<Ui::SlideWrap<Ui::FlatLabel>*> AddError(
 
 void RegexEditBuilder(
 	not_null<Ui::GenericBox*> box,
-	RegexFilter *filter,
+	const std::optional<RegexFilter> &filter,
 	const Fn<void(RegexFilter)> &onDone,
 	std::optional<long long> dialogId,
 	bool showToast
@@ -264,7 +264,13 @@ object_ptr<Ui::GenericBox> RegexEditBox(RegexFilter *filter,
 										const Fn<void(RegexFilter)> &onDone,
 										std::optional<long long> dialogId,
 										bool showToast) {
-	return Box(RegexEditBuilder, filter, onDone, dialogId, showToast);
+	// GenericBox may prepare its content after the menu callback returns.
+	return Box(
+		RegexEditBuilder,
+		filter ? std::optional(*filter) : std::nullopt,
+		onDone,
+		dialogId,
+		showToast);
 }
 
 } // namespace Settings

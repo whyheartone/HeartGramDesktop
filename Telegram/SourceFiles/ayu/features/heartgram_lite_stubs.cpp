@@ -61,7 +61,8 @@ bool hasDeletedMessages(not_null<PeerData*> peer, ID topicId) {
 void removeDeletedMessage(not_null<HistoryItem*> item) {
 }
 
-void clearDeletedMessages(not_null<PeerData*> peer, ID topicId) {
+bool clearDeletedMessages(not_null<PeerData*> peer, ID topicId) {
+	return false;
 }
 
 } // namespace AyuMessages

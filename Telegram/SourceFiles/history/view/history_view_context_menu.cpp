@@ -1961,6 +1961,14 @@ void FillContextMenuItems(
 		}, &st::menuIconTranslate);
 	}
 
+	if (request.overSelection && view && request.selectedItems.empty()
+		&& !request.selectedText.empty() && !list->hasCopyRestrictionForSelected()) {
+		AyuUi::AddCreateFilterAction(
+			result,
+			list->controller(),
+			item,
+			request.selectedText.rich.text);
+	}
 	AddTopMessageActions(result, request, list);
 	if (lnkPhoto && request.selectedItems.empty()) {
 		AddPhotoActions(result, lnkPhoto, item, list);

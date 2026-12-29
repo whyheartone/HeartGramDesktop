@@ -880,6 +880,22 @@ void History::destroyMessagesByDates(TimeId minDate, TimeId maxDate) {
 	}
 }
 
+void History::clearDeletedCopies(MsgId topicRootId) {
+	// Some items only have a view in the list widget or in a search result.
+	auto removed = std::vector<not_null<HistoryItem*>>();
+	for (const auto &item : _items) {
+		if (item->isDeleted() && (!topicRootId || item->topicRootId() == topicRootId)) {
+			removed.push_back(item.get());
+		}
+	}
+	if (!removed.empty()) {
+		owner().notifyItemsAboutToBeDestroyed(removed);
+		for (const auto item : removed) {
+			item->destroy();
+		}
+	}
+}
+
 void History::destroyMessagesByTopic(MsgId topicRootId) {
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
 	toDestroy.reserve(_items.size());

@@ -59,19 +59,13 @@ Fn<void()> ClearDeletedMessagesHandler(not_null<Window::SessionController*> cont
 		controller->show(Ui::MakeConfirmBox({
 			.text = tr::ayu_ClearDeletedMessagesText(tr::now),
 			.confirmed = [=](Fn<void()> &&close) {
-				auto items = std::vector<not_null<HistoryItem*>>();
-				for (const auto &block : peer->owner().history(peer)->blocks) {
-					for (const auto &view : block->messages) {
-						const auto item = view->data();
-						if (item->isDeleted() && (!topicId || (item->topicRootId().bare == topicId))) {
-							items.push_back(item);
-						}
-					}
+				if (!AyuMessages::clearDeletedMessages(peer, topicId)) {
+					controller->showToast(Extera::Text(
+						u"Не удалось очистить историю удалённых сообщений."_q,
+						u"Could not clear the deleted message history."_q));
+					return;
 				}
-				AyuMessages::clearDeletedMessages(peer, topicId);
-				for (const auto item : items) {
-					item->destroy();
-				}
+				peer->owner().history(peer)->clearDeletedCopies(MsgId(topicId));
 				close();
 			},
 			.confirmText = tr::ayu_ClearDeletedMessagesActionText(tr::now),
@@ -1061,6 +1055,7 @@ void AddCreateFilterAction(not_null<Ui::PopupMenu*> menu,
 		return;
 	}
 
+	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
 	menu->addAction(
 		tr::ayu_RegexFilterQuickAdd(tr::now),
 		[=]
@@ -1071,7 +1066,7 @@ void AddCreateFilterAction(not_null<Ui::PopupMenu*> menu,
 			filter.caseInsensitive = true;
 			filter.reversed = false;
 
-			controller->show(Settings::RegexEditBox(&filter, {}, getDialogIdFromPeer(item->history()->peer), true));
+			controller->show(Settings::RegexEditBox(&filter, {}, dialogId, true));
 		},
 		&st::menuIconAddToFolder);
 }

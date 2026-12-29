@@ -408,7 +408,7 @@ void removeDeletedMessage(ID userId, ID dialogId, ID messageId) {
 	}
 }
 
-void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
+bool clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 	std::lock_guard lock(databaseMutex);
 	try {
 		storage.remove_all<DeletedMessage>(
@@ -418,7 +418,9 @@ void clearDeletedMessages(ID userId, ID dialogId, ID topicId) {
 				(column<DeletedMessage>(&DeletedMessage::topicId) == topicId or topicId == 0)
 			)
 		);
-	} catch (std::exception &) {
+		return true;
+	} catch (const std::exception &) {
+		return false;
 	}
 }
 
