@@ -78,16 +78,22 @@ struct Item {
 		Config::Instance().setString(u"menu_hidden"_q, hidden.join(','));
 		Config::Instance().setBool(u"drawer_migrated"_q, true);
 	}
+	hidden.removeDuplicates();
+	hidden.removeIf([](const QString &id) {
+		return id == kSettings || !FindItem(id);
+	});
 	return hidden;
 }
 
 [[nodiscard]] QStringList Order() {
-	auto result = String(u"menu_order"_q).split(',', Qt::SkipEmptyParts);
+	auto result = QStringList();
 	const auto hidden = Hidden();
-	result.erase(std::remove_if(result.begin(), result.end(), [&](
-			const QString &id) {
-		return (id != kDivider) && (!FindItem(id) || hidden.contains(id));
-	}), result.end());
+	for (const auto &id : String(u"menu_order"_q).split(',', Qt::SkipEmptyParts)) {
+		if (id == kDivider
+			|| (FindItem(id) && !hidden.contains(id) && !result.contains(id))) {
+			result.push_back(id);
+		}
+	}
 	auto previous = QString();
 	for (const auto &item : Items()) {
 		if (!result.contains(item.id) && !hidden.contains(item.id)) {
@@ -131,13 +137,13 @@ void AddDragHandle(not_null<Ui::RpWidget*> button) {
 			(size.height() - handle->height()) / 2,
 			size.width());
 	}, handle->lifetime());
+	// Rebuilt rows may already be visible when the handle is created.
+	handle->show();
 }
 
 } // namespace
 
-void ApplyMenuLayout(
-		not_null<Ui::VerticalLayout*> menu,
-		not_null<QWidget*> holder) {
+void ApplyMenuLayout(not_null<Ui::VerticalLayout*> menu) {
 	auto tagged = base::flat_map<QString, Ui::RpWidget*>();
 	auto first = -1;
 	for (auto i = 0; i != menu->count(); ++i) {
@@ -154,9 +160,6 @@ void ApplyMenuLayout(
 		return;
 	}
 	for (const auto &id : Hidden()) {
-		if (id == kSettings) {
-			continue;
-		}
 		const auto i = tagged.find(id);
 		if (i != end(tagged)) {
 			// Hidden rows must leave the layout: a merely hidden widget keeps
@@ -196,7 +199,9 @@ void ApplyMenuLayout(
 }
 
 void FillSettings(not_null<Ui::VerticalLayout*> container) {
-	const auto rebuild = std::make_shared<Fn<void()>>();
+	// The container owns this callback. A shared_ptr captured by the
+	// callback itself would keep it alive after closing the page.
+	const auto rebuild = container->lifetime().make_state<Fn<void()>>();
 	*rebuild = [=] {
 		container->clear();
 		auto order = Order();

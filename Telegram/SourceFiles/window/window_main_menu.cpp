@@ -1113,9 +1113,7 @@ void MainMenu::setupMenu() {
 			},
 			streamerModeToggle->lifetime());
 	}
-	const auto holder = Ui::CreateChild<Ui::RpWidget>(this);
-	holder->hide();
-	Extera::Navigation::ApplyMenuLayout(_menu, holder);
+	Extera::Navigation::ApplyMenuLayout(_menu);
 }
 
 void MainMenu::resizeEvent(QResizeEvent *e) {
