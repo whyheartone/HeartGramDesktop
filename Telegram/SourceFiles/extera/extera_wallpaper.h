@@ -16,6 +16,7 @@ public:
 
 	void configure(bool allowVideo);
 	bool paintVideo(QPainter &p, QSize fill, bool paused);
+	[[nodiscard]] const QImage &poster() const { return _poster; }
 	[[nodiscard]] bool filtering() const { return bool(_filter); }
 	[[nodiscard]] const QPixmap &filtered(
 		const QPixmap &source,
@@ -33,6 +34,7 @@ private:
 	Media::Clip::ReaderPointer _reader;
 	Media::Clip::FrameRequest _request;
 	QImage _frame;
+	QImage _poster;
 	QPixmap _still;
 	QBrush _solid;
 	QColor _solidColor;

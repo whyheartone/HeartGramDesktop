@@ -59,6 +59,8 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"wallpaper_intensity"_q, 100 },
 		{ u"wallpaper_video"_q, QString() },
 		{ u"wallpaper_effect"_q, 0 },
+		{ u"wallpaper_over_messages"_q, false },
+		{ u"wallpaper_in_dialogs"_q, false },
 		{ u"wallpaper_density"_q, 100 },
 		{ u"wallpaper_speed"_q, 100 },
 		{ u"menu_effect"_q, 4 }, // Follow Telegram's seasonal schedule.

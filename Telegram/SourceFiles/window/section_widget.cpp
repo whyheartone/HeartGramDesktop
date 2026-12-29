@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/section_widget.h"
 #include "ui/effects/snowflakes.h"
 #include "ui/power_saving.h"
+#include "ui/qt_object_factory.h"
 #include "extera/extera_config.h"
 #include "extera/extera_theme_colors.h"
 #include "extera/extera_wallpaper.h"
@@ -255,6 +256,52 @@ AbstractSectionWidget::AbstractSectionWidget(
 	}, lifetime());
 }
 
+void AbstractSectionWidget::setupFallingOverlay(
+		not_null<Ui::RpWidget*> scroll,
+		bool chatList) {
+	// ElasticScroll keeps the moving list below its fixed children. Clip the
+	// effect to the viewport, leaving the search bar and composer untouched.
+	const auto key = chatList ? u"wallpaper_in_dialogs"_q : u"wallpaper_over_messages"_q;
+	const auto refresh = [=] {
+		const auto enabled = Extera::Config::Instance().wallpaperEffect() && Extera::Bool(key);
+		if (enabled && !_fallingOverlay) {
+			const auto layer = Ui::CreateChild<Ui::RpWidget>(scroll.get());
+			_fallingOverlay = layer;
+			layer->setAttribute(Qt::WA_TransparentForMouseEvents);
+			layer->setFocusPolicy(Qt::NoFocus);
+			const auto particles = layer->lifetime().make_state<Ui::WallpaperSnow>(layer, true);
+			scroll->sizeValue() | rpl::on_next([=](QSize size) {
+				layer->setGeometry(QRect(QPoint(), size));
+			}, layer->lifetime());
+			rpl::merge(_controller->gifPauseLevelChanged(), PowerSaving::Changes()
+			) | rpl::on_next([=] {
+				layer->update();
+			}, layer->lifetime());
+			layer->paintRequest() | rpl::on_next([=] {
+				const auto &config = Extera::Config::Instance();
+				const auto paused = _controller->isGifPausedAtLeastFor(GifPauseReason::Any)
+					|| Extera::Bool(u"weak_device_mode"_q);
+				auto p = QPainter(layer);
+				p.setOpacity(0.7);
+				particles->paint(p, paused, config.wallpaperEffect(),
+					config.wallpaperDensity(), config.wallpaperSpeed());
+			}, layer->lifetime());
+		}
+		if (_fallingOverlay) {
+			_fallingOverlay->setVisible(enabled);
+			_fallingOverlay->update();
+		}
+	};
+	Extera::Config::Instance().changes() | rpl::on_next([=](const QString &changed) {
+		if (changed == key || changed == u"wallpaper_effect"_q
+				|| changed == u"wallpaper_density"_q || changed == u"wallpaper_speed"_q
+				|| changed == u"weak_device_mode"_q) {
+			refresh();
+		}
+	}, scroll->lifetime());
+	refresh();
+}
+
 Main::Session &AbstractSectionWidget::session() const {
 	return _controller->session();
 }
@@ -410,7 +457,8 @@ void SectionWidget::PaintBackground(
 		wallpaper->configure(section->controller()->defaultChatTheme().get() == theme.get());
 	}
 	PaintBackground(p, theme, fill, clip, paused, wallpaper);
-	if (section && config.wallpaperEffect()) {
+	if (section && config.wallpaperEffect()
+			&& (!section->_fallingOverlay || section->_fallingOverlay->isHidden())) {
 		auto &snow = section->_wallpaperSnow;
 		if (!snow) {
 			snow = section->lifetime().make_state<Ui::WallpaperSnow>(section, true);

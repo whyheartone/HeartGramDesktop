@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 #include "window/window_section_common.h"
 
+#include <QtCore/QPointer>
 #include <optional>
 
 class History;
@@ -90,8 +91,12 @@ public:
 	[[nodiscard]] virtual SendMenu::Details sendMenuDetails() const;
 	virtual bool processChosenSticker(ChatHelpers::FileChosen &&chosen);
 
+protected:
+	void setupFallingOverlay(not_null<Ui::RpWidget*> scroll, bool chatList = false);
+
 private:
 	friend class SectionWidget;
+	QPointer<Ui::RpWidget> _fallingOverlay;
 	const not_null<SessionController*> _controller;
 	Extera::ChatWallpaper *_wallpaper = nullptr;
 	Ui::WallpaperSnow *_wallpaperSnow = nullptr;

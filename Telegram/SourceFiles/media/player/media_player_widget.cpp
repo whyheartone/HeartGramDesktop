@@ -308,7 +308,9 @@ Widget::Widget(
 	_volumeToggle->installEventFilter(_volume.get());
 	_volume->events(
 	) | rpl::on_next([=](not_null<QEvent*> e) {
-		if (e->type() == QEvent::Enter) {
+		if (e->type() == QEvent::Show) {
+			updateVolumeGeometry();
+		} else if (e->type() == QEvent::Enter) {
 			markOver(true);
 		} else if (e->type() == QEvent::Leave) {
 			markOver(false);
@@ -462,17 +464,20 @@ void Widget::showShadowAndDropdowns() {
 	_orderController->showBack();
 }
 
-void Widget::updateDropdownsGeometry() {
-	const auto dropdownWidth = st::mediaPlayerVolumeSize.width();
-	const auto position = _volume->parentWidget()->mapFromGlobal(
-		_volumeToggle->mapToGlobal(
-			QPoint(
-				(_volumeToggle->width() - dropdownWidth) / 2,
-				height())));
-	const auto playerMargins = _volume->getMargin();
-	const auto shift = QPoint(playerMargins.left(), playerMargins.top());
-	_volume->move(position - shift);
+void Widget::updateVolumeGeometry() {
+	// The right controls move independently of the player during layout.
+	// Use the icon centre for X and the actual player bottom for Y.
+	const auto &style = st::mediaPlayerVolumeToggle;
+	const auto center = style.iconPosition.x() + style.icon.width() / 2;
+	const auto x = _volumeToggle->mapToGlobal(QPoint(center, 0)).x();
+	const auto y = mapToGlobal(QPoint(0, height())).y();
+	const auto anchor = _volume->parentWidget()->mapFromGlobal(QPoint(x, y));
+	const auto inner = _volume->rect().marginsRemoved(_volume->getMargin());
+	_volume->move(anchor - QPoint(inner.x() + inner.width() / 2, inner.y()));
+}
 
+void Widget::updateDropdownsGeometry() {
+	updateVolumeGeometry();
 	_orderController->updateDropdownGeometry();
 	_speedController->updateDropdownGeometry();
 }
@@ -965,6 +970,9 @@ void Widget::updateLabelsGeometry() {
 	moveMiniText();
 
 	updateControlsWrapGeometry();
+	if (!_volume->isHidden()) {
+		updateVolumeGeometry();
+	}
 }
 
 void Widget::updateRepeatToggleIcon() {

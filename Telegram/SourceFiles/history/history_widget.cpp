@@ -451,6 +451,7 @@ HistoryWidget::HistoryWidget(
 		update();
 	}, lifetime());
 
+	setupFallingOverlay(_scroll.data());
 	_scroll->setHandleTouch(false);
 	_scroll->lockWheelDirection();
 	const auto crossAxis = [=](QPoint delta, Qt::ScrollPhase phase) {

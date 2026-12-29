@@ -107,6 +107,7 @@ private:
 	void updateControlsVisibility();
 	void updateControlsGeometry();
 	void updateControlsWrapGeometry();
+	void updateVolumeGeometry();
 	void updateControlsWrapVisibility();
 	void createPrevNextButtons();
 	void destroyPrevNextButtons();

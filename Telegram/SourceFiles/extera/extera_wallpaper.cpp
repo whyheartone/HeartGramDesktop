@@ -40,6 +40,7 @@ void ChatWallpaper::configure(bool allowVideo) {
 	}
 	if (_path != path) {
 		_path = path;
+		_poster = QImage();
 		_frame = QImage();
 		_reader.reset();
 		_request = {};
@@ -128,6 +129,7 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 			if (_reader->state() == State::Error || _reader->state() == State::Finished) {
 				// Reader owns this callback. Release it on the next paint.
 				_frame = QImage();
+				_poster = QImage();
 				++_generation;
 				if (_preview) {
 					Ui::Toast::Show(_host, Text(u"Не удалось открыть видеообои"_q,
@@ -170,6 +172,9 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 		_next = false;
 		const auto image = _reader->current(_request, paused ? 0 : crl::now());
 		if (!image.isNull()) {
+			if (_preview && _poster.isNull()) {
+				_poster = image;
+			}
 			if (_filter) {
 				process(image, 0, true);
 			} else {

@@ -259,7 +259,7 @@ mediaPlayerVolumeToggle: IconButton(mediaPlayerRepeatButton) {
 	rippleAreaPosition: point(5px, 6px);
 }
 mediaPlayerVolumeMargin: 10px;
-mediaPlayerVolumeSize: size(27px, 100px);
+mediaPlayerVolumeSize: size(28px, 100px);
 
 mediaPlayerControlsFade: icon {{ "fade_horizontal", mediaPlayerBg }};
 

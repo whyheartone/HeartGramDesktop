@@ -10,6 +10,12 @@
 #include "extera/extera_theme_colors.h"
 #include "extera/extera_wallpaper.h"
 #include <QtCore/QFileInfo>
+#include <QtCore/QPointer>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QWheelEvent>
+#include <crl/crl_async.h>
+#include <crl/crl_on_main.h>
+#include <array>
 #include "extera/extera_settings_backup.h"
 #include "settings/sections/settings_chat.h"
 #include <QtGui/QPainterPath>
@@ -209,6 +215,39 @@ void AskRestart(Window::SessionController *controller) {
 	ShowRestartPrompt(controller);
 }
 
+void BindSubtitle(
+		not_null<Ui::SettingsButton*> button,
+		not_null<Ui::FlatLabel*> label,
+		int customToggleWidth = 0) {
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto &st = button->st();
+	const auto reserved = customToggleWidth ? customToggleWidth
+		: st.toggleSkip + 2 * st.toggle.border + st.toggle.diameter + st.toggle.width;
+	button->widthValue() | rpl::on_next([=, &st](int width) {
+		label->resizeToWidth(std::max(1,
+			width - st.padding.left() - st.padding.right() - reserved));
+	}, label->lifetime());
+	label->heightValue() | rpl::on_next([=, &st](int height) {
+		auto padding = st.padding;
+		padding.setRight(padding.right() + customToggleWidth);
+		padding.setBottom(padding.bottom()
+			+ std::max(0, height - st::exteraSubtitle.style.font->height));
+		button->setPaddingOverride(padding);
+	}, label->lifetime());
+	// The button already measures the wrapped title. Anchor the description
+	// to its reserved bottom padding so every extra title line moves it down.
+	rpl::combine(button->sizeValue(), label->heightValue()
+	) | rpl::on_next([=, &st](QSize size, int height) {
+		const auto extra = (size.width() < style::ConvertScale(160))
+			? 0 : AyuUiSettings::settingsRowExtra();
+		const auto bottom = st.padding.bottom()
+			+ std::max(0, height - st::exteraSubtitle.style.font->height);
+		label->moveToLeft(st.padding.left(),
+			size.height() - bottom - extra + st::exteraSubtitleSkip,
+			size.width());
+	}, label->lifetime());
+}
+
 void AddToggle(
 		SectionBuilder &builder,
 		const QString &key,
@@ -249,46 +288,7 @@ void AddToggle(
 			button,
 			std::move(subtitle),
 			st::exteraSubtitle);
-		label->setAttribute(Qt::WA_TransparentForMouseEvents);
-		const auto &st = subtitleSt;
-		// WHY: the label sits under the title exactly where the button draws
-		// it (the same extra, none for a narrow row), and is placed again
-		// when the height settles, so it never creeps up to the title.
-		const auto place = [=, &st] {
-			const auto width = button->width();
-			label->resizeToWidth(width
-				- st.padding.left()
-				- st.padding.right()
-				- st.toggleSkip
-				- st.toggle.diameter * 2);
-			const auto rowExtra = (width < style::ConvertScale(160))
-				? 0
-				: AyuUiSettings::settingsRowExtra();
-			label->moveToLeft(
-				st.padding.left(),
-				st.padding.top() + rowExtra + st.height + st::exteraSubtitleSkip);
-			const auto extra = std::max(
-				label->height() - st::exteraSubtitle.style.font->height,
-				0);
-			auto padding = st.padding;
-			padding.setBottom(padding.bottom() + extra);
-			button->setPaddingOverride(padding);
-		};
-		button->widthValue(
-		) | rpl::on_next([=](int) {
-			place();
-		}, label->lifetime());
-		button->heightValue(
-		) | rpl::skip(1) | rpl::on_next([=, &st](int) {
-			label->moveToLeft(
-				st.padding.left(),
-				st.padding.top()
-					+ ((button->width() < style::ConvertScale(160))
-						? 0
-						: AyuUiSettings::settingsRowExtra())
-					+ st.height
-					+ st::exteraSubtitleSkip);
-		}, label->lifetime());
+		BindSubtitle(button, label);
 	}
 	if (button) {
 		button->toggledValue(
@@ -736,6 +736,12 @@ void AddFallingEffects(SectionBuilder &builder, bool menu) {
 			: Extera::Text(u"Эффект на обоях"_q, u"Wallpaper effect"_q),
 		std::move(choices),
 		menu ? QStringList() : QStringList{ u"extera/wallpaper_snow"_q });
+	if (!menu) {
+		AddToggle(builder, u"wallpaper_over_messages"_q, rpl::single(Extera::Text(
+			u"Поверх сообщений"_q, u"Over messages"_q)));
+		AddToggle(builder, u"wallpaper_in_dialogs"_q, rpl::single(Extera::Text(
+			u"В списке чатов"_q, u"In the chat list"_q)));
+	}
 	const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
 	const auto steps = std::vector<int>{ 25, 50, 75, 100, 125, 150, 175, 200 };
 	AddSlider(builder, menu ? u"menu_effect_density"_q : u"wallpaper_density"_q, [] {
@@ -1316,7 +1322,6 @@ void AddStreamerRow(SectionBuilder &builder) {
 		button,
 		tr::lng_extera_streamer_mode_about(),
 		st::exteraSubtitle);
-	label->setAttribute(Qt::WA_TransparentForMouseEvents);
 	const auto toggle = Ui::CreateChild<Ui::AbstractButton>(button);
 	const auto view = toggle->lifetime().make_state<Ui::ToggleView>(
 		st.toggle,
@@ -1349,14 +1354,8 @@ void AddStreamerRow(SectionBuilder &builder) {
 	button->sizeValue() | rpl::on_next([=](QSize outer) {
 		toggle->resize(toggle->width(), outer.height());
 		toggle->moveToRight(st.padding.right() - skip, 0, outer.width());
-		label->resizeToWidth(outer.width()
-			- st.padding.left()
-			- st.padding.right()
-			- toggle->width());
-		label->moveToLeft(
-			st.padding.left(),
-			st.padding.top() + AyuUiSettings::settingsRowExtra() + st.height + st::exteraSubtitleSkip);
 	}, toggle->lifetime());
+	BindSubtitle(button, label, toggle->width());
 }
 
 void BuildTranslation(SectionBuilder &builder) {
@@ -1743,11 +1742,218 @@ void PaintChatHighlightSample(QPainter &p, QRect frame, QColor draft) {
 	}
 }
 
+class WallpaperStrip final : public Ui::FixedHeightWidget {
+public:
+	WallpaperStrip(QWidget *parent, QString title, QStringList labels)
+	: FixedHeightWidget(parent, headerHeight() + tileHeight())
+	, _title(std::move(title))
+	, _labels(std::move(labels)) {
+		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::StrongFocus);
+		Config().intChanges(u"wallpaper_filter"_q) | rpl::on_next([=](int id) {
+			const auto i = std::find(kOrder.begin(), kOrder.end(), id);
+			_selected = (i == kOrder.end()) ? 0 : int(i - kOrder.begin());
+			setAccessibleName(_title + u" · "_q + _labels[kOrder[_selected]]);
+			centerSelection();
+		}, lifetime());
+		widthValue() | rpl::on_next([=](int) {
+			centerSelection();
+		}, lifetime());
+	}
+
+	void sample(const QImage &poster, not_null<Ui::ChatTheme*> theme, QSize size) {
+		const auto &bg = theme->background();
+		if (!poster.isNull()) {
+			prepare(poster);
+		} else if (bg.colorForFill) {
+			if (_solid != *bg.colorForFill) {
+				auto image = QImage(1, 1, QImage::Format_RGB32);
+				image.fill(*bg.colorForFill);
+				prepare(image);
+				_solid = *bg.colorForFill;
+			}
+		} else if (!bg.isPattern && !bg.prepared.isNull()) {
+			prepare(bg.prepared);
+		} else {
+			const auto &pix = theme->backgroundState(size).now.pixmap;
+			if (!pix.isNull() && _sourceKey != pix.cacheKey()) {
+				prepare(pix.toImage(), pix.cacheKey());
+			}
+		}
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto accent = st::windowActiveTextFg->c;
+		const auto h = headerHeight();
+		const auto cap = QRect(0, 0, std::max(0, width() - 2 * h), h);
+		p.setFont(st::normalFont);
+		p.setPen(st::windowFg);
+		p.drawText(cap, Qt::AlignVCenter | Qt::AlignLeft,
+			st::normalFont->elided(_title, cap.width()));
+		for (const auto direction : { -1, 1 }) {
+			const auto center = QPointF(width() - (direction < 0 ? 1.5 : 0.5) * h, h * 0.5);
+			const auto dx = style::ConvertScale(4) * direction;
+			const auto dy = style::ConvertScale(5);
+			const auto enabled = direction < 0 ? _offset > 0 : _offset < limit();
+			p.setOpacity(enabled ? 1. : 0.3);
+			p.setPen(QPen(accent, style::ConvertScale(2), Qt::SolidLine, Qt::RoundCap));
+			p.drawLine(center + QPointF(-dx / 2., -dy), center + QPointF(dx / 2., 0));
+			p.drawLine(center + QPointF(-dx / 2., dy), center + QPointF(dx / 2., 0));
+		}
+		p.setOpacity(1.);
+		const auto &font = st::exteraSubtitle.style.font;
+		p.setFont(font);
+		const auto radius = style::ConvertScale(11);
+		const auto pad = style::ConvertScale(4);
+		for (auto i = 0; i != int(kOrder.size()); ++i) {
+			const auto id = kOrder[i];
+			const auto x = i * tileWidth() - _offset;
+			if (x >= width() || x + tileWidth() <= 0) {
+				continue;
+			}
+			const auto target = QRect(x + pad, h + pad, tileWidth() - 2 * pad, style::ConvertScale(58));
+			auto shape = QPainterPath();
+			shape.addRoundedRect(QRectF(target), radius, radius);
+			if (_samples[id].isNull()) {
+				p.fillPath(shape, st::windowBgOver->c);
+			} else {
+				p.save();
+				p.setClipPath(shape, Qt::IntersectClip);
+				p.drawImage(target, _samples[id]);
+				p.restore();
+			}
+			if (i == _selected) {
+				p.strokePath(shape, QPen(accent, style::ConvertScale(hasFocus() ? 3 : 2)));
+			}
+			p.setPen(i == _selected ? accent : st::windowSubTextFg->c);
+			p.drawText(QRect(x, target.bottom() + pad, tileWidth(), font->height + pad),
+				Qt::AlignCenter, font->elided(_labels[id], tileWidth() - pad));
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		if (e->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto x = e->pos().x();
+		const auto h = headerHeight();
+		if (e->pos().y() < h) {
+			if (x >= width() - 2 * h) {
+				const auto step = std::max(1, width() / tileWidth() - 1) * tileWidth();
+				scrollBy(x < width() - h ? -step : step);
+			}
+		} else {
+			pick((x + _offset) / tileWidth());
+		}
+	}
+
+	void wheelEvent(QWheelEvent *e) override {
+		const auto pixel = !e->pixelDelta().isNull();
+		const auto delta = pixel ? e->pixelDelta() : e->angleDelta();
+		const auto d = delta.x() ? delta.x() : delta.y();
+		const auto moved = scrollBy(pixel ? -d : -qRound(d * tileWidth() / 120.));
+		e->setAccepted(moved);
+	}
+
+	void keyPressEvent(QKeyEvent *e) override {
+		switch (e->key()) {
+		case Qt::Key_Left: pick(_selected - 1); break;
+		case Qt::Key_Right: pick(_selected + 1); break;
+		case Qt::Key_Home: pick(0); break;
+		case Qt::Key_End: pick(int(kOrder.size()) - 1); break;
+		default: FixedHeightWidget::keyPressEvent(e); break;
+		}
+	}
+
+private:
+	// Match Android's visual order without changing saved preset ids.
+	static constexpr auto kOrder = std::array{
+		0, 8, 9, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17 };
+	static int headerHeight() { return st::normalFont->height + style::ConvertScale(14); }
+	static int tileWidth() { return style::ConvertScale(80); }
+	static int tileHeight() { return style::ConvertScale(76) + st::exteraSubtitle.style.font->height; }
+	int limit() const { return std::max(0, int(kOrder.size()) * tileWidth() - width()); }
+
+	void centerSelection() {
+		_offset = std::clamp(_selected * tileWidth() + (tileWidth() - width()) / 2, 0, limit());
+		update();
+	}
+
+	bool scrollBy(int d) {
+		const auto next = std::clamp(_offset + d, 0, limit());
+		if (next == _offset) {
+			return false;
+		}
+		_offset = next;
+		update();
+		return true;
+	}
+
+	void pick(int index) {
+		if (index >= 0 && index < int(kOrder.size())) {
+			if (_selected != index) {
+				Config().setInt(u"wallpaper_filter"_q, kOrder[index]);
+			} else {
+				centerSelection();
+			}
+		}
+	}
+
+	void prepare(QImage image, qint64 key = 0) {
+		const auto source = key ? key : image.cacheKey();
+		if (image.isNull() || source == _sourceKey) {
+			return;
+		}
+		_solid = QColor();
+		_sourceKey = source;
+		const auto weak = QPointer<WallpaperStrip>(this);
+		// One small static frame for the whole strip, independent of strength
+		// and playback. Never run the filters in the paint handler.
+		crl::async([=] {
+			auto tiny = QImage(180, 145, QImage::Format_ARGB32_Premultiplied);
+			if (tiny.isNull()) {
+				return;
+			}
+			tiny.fill(Qt::transparent);
+			{
+				auto p = QPainter(&tiny);
+				p.setRenderHint(QPainter::SmoothPixmapTransform);
+				auto crop = QRect(QPoint(), tiny.size().scaled(image.size(), Qt::KeepAspectRatio)
+					.expandedTo(QSize(1, 1)));
+				crop.moveCenter(image.rect().center());
+				p.drawImage(tiny.rect(), image, crop);
+			}
+			auto samples = std::array<QImage, kOrder.size()>();
+			for (const auto id : kOrder) {
+				samples[id] = Extera::WallpaperFilter{ id, 100, 1 }.apply(tiny);
+			}
+			crl::on_main([=] {
+				if (weak && weak->_sourceKey == source) {
+					weak->_samples = samples;
+					weak->update();
+				}
+			});
+		});
+	}
+
+	const QString _title;
+	const QStringList _labels;
+	std::array<QImage, kOrder.size()> _samples;
+	QColor _solid;
+	qint64 _sourceKey = 0;
+	int _selected = 0;
+	int _offset = 0;
+};
+
 void BindThemeSample(
 		not_null<Ui::FixedHeightWidget*> widget,
 		SampleKind kind,
 		const QString &key = {},
-		ColorEditor *editor = nullptr) {
+		ColorEditor *editor = nullptr,
+		QPointer<WallpaperStrip> strip = {}) {
 	const auto raw = widget.get();
 	const auto draft = raw->lifetime().make_state<QColor>();
 	if (editor) {
@@ -1813,6 +2019,9 @@ void BindThemeSample(
 				p, theme.get(), frame.size(), frame, !wallpaper, wallpaper);
 		}
 		if (snow) {
+			if (strip && theme) {
+				strip->sample(wallpaper->poster(), theme.get(), frame.size());
+			}
 			if (Config().wallpaperEffect()) {
 				snow->paint(p, Extera::Bool(u"weak_device_mode"_q),
 					Config().wallpaperEffect(), Config().wallpaperDensity(), Config().wallpaperSpeed());
@@ -2068,7 +2277,33 @@ void BuildThemeEditor(SectionBuilder &builder) {
 	builder.addSkip();
 	builder.addSubsectionTitle(rpl::single(Extera::Text(u"Обои"_q, u"Wallpaper"_q)));
 	builder.card([&] {
-		AddThemeSample(builder, SampleKind::Wallpaper);
+		const auto title = Extera::Text(u"Стиль обоев"_q, u"Wallpaper style"_q);
+		const auto names = QStringList{
+			Extera::Text(u"Оригинал"_q, u"Original"_q), Extera::Text(u"Моно"_q, u"Mono"_q),
+			Extera::Text(u"Закат"_q, u"Sunset"_q), Extera::Text(u"Лёд"_q, u"Ice"_q),
+			Extera::Text(u"Плёнка"_q, u"Film"_q), Extera::Text(u"Сепия"_q, u"Sepia"_q),
+			Extera::Text(u"Сирень"_q, u"Lilac"_q), Extera::Text(u"Полночь"_q, u"Midnight"_q),
+			u"ASCII"_q, Extera::Text(u"Терминал"_q, u"Terminal"_q),
+			Extera::Text(u"Пиксели"_q, u"Pixels"_q), Extera::Text(u"Растр"_q, u"Halftone"_q),
+			Extera::Text(u"Дизеринг"_q, u"Dither"_q), Extera::Text(u"Кинескоп"_q, u"CRT"_q),
+			Extera::Text(u"Неон"_q, u"Neon"_q), Extera::Text(u"Сдвиг RGB"_q, u"RGB shift"_q),
+			Extera::Text(u"Тушь"_q, u"Ink"_q), Extera::Text(u"Постер"_q, u"Poster"_q),
+		};
+		builder.addControl({
+			.factory = [=](not_null<Ui::VerticalLayout*> container) {
+				auto result = object_ptr<Ui::VerticalLayout>(container);
+				const auto raw = result.data();
+				const auto preview = raw->add(object_ptr<Ui::FixedHeightWidget>(
+					raw, SampleHeight(SampleKind::Wallpaper)));
+				const auto strip = raw->add(object_ptr<WallpaperStrip>(raw, title, names));
+				BindThemeSample(preview, SampleKind::Wallpaper, {}, nullptr, strip);
+				return result;
+			},
+			.id = u"extera/wallpaper_filter"_q,
+			.title = rpl::single(title),
+			.margin = st::exteraPreviewPadding,
+			.keywords = names,
+		});
 		AddHeartGramWallpaperPicker(builder);
 		builder.addButton({
 			.id = u"extera/wallpaper_video"_q,
@@ -2113,17 +2348,6 @@ void BuildThemeEditor(SectionBuilder &builder) {
 				}));
 			},
 		});
-		AddTextChoice(builder, u"wallpaper_filter"_q, Extera::Text(u"Стиль обоев"_q, u"Wallpaper style"_q), {
-			Extera::Text(u"Оригинал"_q, u"Original"_q), Extera::Text(u"Моно"_q, u"Mono"_q),
-			Extera::Text(u"Закат"_q, u"Sunset"_q), Extera::Text(u"Лёд"_q, u"Ice"_q),
-			Extera::Text(u"Плёнка"_q, u"Film"_q), Extera::Text(u"Сепия"_q, u"Sepia"_q),
-			Extera::Text(u"Сирень"_q, u"Lilac"_q), Extera::Text(u"Полночь"_q, u"Midnight"_q),
-			u"ASCII"_q, Extera::Text(u"Терминал"_q, u"Terminal"_q),
-			Extera::Text(u"Пиксели"_q, u"Pixels"_q), Extera::Text(u"Растр"_q, u"Halftone"_q),
-			Extera::Text(u"Дизеринг"_q, u"Dither"_q), Extera::Text(u"Кинескоп"_q, u"CRT"_q),
-			Extera::Text(u"Неон"_q, u"Neon"_q), Extera::Text(u"Сдвиг RGB"_q, u"RGB shift"_q),
-			Extera::Text(u"Тушь"_q, u"Ink"_q), Extera::Text(u"Постер"_q, u"Poster"_q),
-		});
 		const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
 		AddSlider(builder, u"wallpaper_intensity"_q, [] {
 			return rpl::single(Extera::Text(u"Интенсивность стиля"_q, u"Style strength"_q));
@@ -2143,6 +2367,7 @@ void BuildThemeEditor(SectionBuilder &builder) {
 				u"wallpaper_filter"_q, u"wallpaper_intensity"_q,
 				u"wallpaper_dim"_q, u"wallpaper_tint"_q,
 				u"wallpaper_blur"_q, u"wallpaper_effect"_q,
+				u"wallpaper_over_messages"_q, u"wallpaper_in_dialogs"_q,
 				u"wallpaper_density"_q, u"wallpaper_speed"_q,
 			});
 	});

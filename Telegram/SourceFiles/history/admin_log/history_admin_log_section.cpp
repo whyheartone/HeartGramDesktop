@@ -320,6 +320,7 @@ Widget::Widget(
 
 	_scroll->setHandleTouch(false);
 	_scroll->lockWheelDirection();
+	setupFallingOverlay(_scroll.data());
 	_inner = _scroll->setOwnedWidget(
 		object_ptr<InnerWidget>(this, controller, channel));
 	Tgw::ListScroll::WatchInput(_scroll.data(), [=] {

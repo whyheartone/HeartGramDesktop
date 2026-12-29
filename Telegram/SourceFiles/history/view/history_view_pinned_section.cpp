@@ -221,6 +221,7 @@ PinnedWidget::PinnedWidget(
 		updateAdaptiveLayout();
 	}, lifetime());
 
+	setupFallingOverlay(_scroll.get());
 	_scroll->setHandleTouch(false);
 	_inner = _scroll->setOwnedWidget(object_ptr<ListWidget>(
 		this,

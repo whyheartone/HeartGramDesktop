@@ -127,14 +127,8 @@ void PrepareVolumeDropdown(
 	) | rpl::on_next([=](QSize size) {
 		const auto rect = QRect(QPoint(), size);
 		const auto inner = rect.marginsRemoved(dropdown->getMargin());
-		volume->setGeometry(
-			inner.x(),
-			inner.y() - st::lineWidth,
-			inner.width(),
-			(inner.height()
-				+ st::lineWidth
-				- ((st::mediaPlayerVolumeSize.width()
-					- st::mediaPlayerPanelPlayback.width) / 2)));
+		const auto inset = st::mediaPlayerPanelPlaybackPadding;
+		volume->setGeometry(inner.adjusted(0, inset, 0, -inset));
 	}, volume->lifetime());
 
 	std::move(
