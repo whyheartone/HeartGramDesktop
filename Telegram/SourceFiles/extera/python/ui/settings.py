@@ -137,19 +137,28 @@ class SimpleSettingFactory:
 
 # Bridge
 
-def register_items(plugin_id, items, page=()):
-    _registered.setdefault(plugin_id, {})[tuple(page)] = list(items)
+def register_items(plugin_id, items, page, window, token):
+    _registered.setdefault(plugin_id, {})[(window, tuple(page))] = (token, list(items))
 
 
 def unregister_items(plugin_id):
     _registered.pop(plugin_id, None)
 
 
-def find_item(plugin_id, index, page=()):
-    items = _registered.get(plugin_id, {}).get(tuple(page), [])
-    if 0 <= index < len(items):
-        return items[index]
-    return None
+def unregister_page(plugin_id, page, window):
+    pages = _registered.get(plugin_id)
+    if pages is not None:
+        pages.pop((window, tuple(page)), None)
+        if not pages:
+            unregister_items(plugin_id)
+
+
+def find_item(plugin_id, index, page=(), window="", token=None):
+    entry = _registered.get(plugin_id, {}).get((window, tuple(page)))
+    if not entry or (token is not None and token != entry[0]):
+        return None
+    items = entry[1]
+    return items[index] if 0 <= index < len(items) else None
 
 
 def describe(item, index):

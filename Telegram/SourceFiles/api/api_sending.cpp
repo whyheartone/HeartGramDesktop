@@ -1392,6 +1392,7 @@ void AddConfirmedLocalPlaceholder(const ConfirmedLocalFile &local) {
 		.transcription = (plain
 			? HistoryTranscription()
 			: local.file->transcription),
+		.skipSavedGif = local.file->to.options.skipSavedGif,
 	}, local.caption, local.media);
 	if (welcomeTemplate) {
 		local.history->session().welcomeMessages().appendSending(item);

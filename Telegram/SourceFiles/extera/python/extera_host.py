@@ -376,7 +376,12 @@ def _send_hook(args):
     return _events.send(args)
 
 
-def _settings_items(plugin_id, page=()):
+def _settings_closed(args):
+    import ui.settings as settings
+    settings.unregister_page(args["id"], args.get("page", ()), args.get("window", ""))
+
+
+def _settings_items(plugin_id, page=(), window="", parent_token=None):
     record = _records.get(plugin_id)
     if not record or not record.instance:
         return []
@@ -384,15 +389,18 @@ def _settings_items(plugin_id, page=()):
     try:
         create = record.instance.create_settings
         if page:
-            parent = settings.find_item(plugin_id, page[-1], page[:-1])
+            parent = settings.find_item(plugin_id, page[-1], page[:-1], window, parent_token)
             create = getattr(parent, "create_sub_fragment", None)
             if not callable(create):
                 return []
+        # A stale submenu request must not invalidate the current page.
+        settings.unregister_page(plugin_id, page, window)
         items = list(_compat.call_plugin(record, None, create) or [])
     except BaseException:
         log(f"[{plugin_id}] create_settings failed:\n{traceback.format_exc(limit=4)}")
         return []
-    settings.register_items(plugin_id, items, page)
+    token = uuid.uuid4().hex
+    settings.register_items(plugin_id, items, page, window, token)
     result = []
     for index, item in enumerate(items):
         data = settings.describe(item, index)
@@ -406,7 +414,7 @@ def _settings_items(plugin_id, page=()):
             except (TypeError, ValueError, OverflowError):
                 log(f"[{plugin_id}] invalid slider {index}")
                 continue
-        data["token"] = record.instance_token
+        data["token"] = token
         result.append(data)
     return result
 
@@ -466,6 +474,11 @@ def _menu_click(args):
     if not _menu_visible(entry[0], menu_type):
         return False
     context = _events.menu_context(args.get("context") or {}, menu_type)
+    # Bind the selected action only. Other plugins can observe the message
+    # constructor, but must not inherit the selected plugin's reply lifetime.
+    peer = context["peer"]
+    peer.origin = (record.id, record.instance_token)
+    peer.self_id = _compat._self_ids.get(peer.account)
     if not _hooks.matches(entry[1].condition, context):
         return False
     try:
@@ -549,10 +562,10 @@ def _set_enabled(args):
 def _control(args):
     import ui.settings as settings
     record = _records.get(args["id"])
-    if (_safe_mode or not record or not record.instance
-            or args.get("token", record.instance_token) != record.instance_token):
+    if _safe_mode or not record or not record.instance:
         return None
-    return settings.find_item(record.id, args["index"], args.get("page", ()))
+    return settings.find_item(record.id, args["index"], args.get("page", ()),
+                              args.get("window", ""), args.get("token"))
 
 
 def _setting_changed(args):
@@ -654,7 +667,9 @@ _METHODS = {
     "drop_updates": lambda args: _events.drop_updates(),
     "screen_event": _events.screen,
     "app_event": lambda args: _events.app(args["event"]),
-    "settings": lambda args: _settings_items(args["id"], args.get("page", ())),
+    "settings": lambda args: _settings_items(args["id"], args.get("page", ()),
+                                             args.get("window", ""), args.get("parent_token")),
+    "settings_closed": _settings_closed,
     "setting_changed": _setting_changed,
     "setting_click": _setting_click,
     "alert_click": _alert_click,

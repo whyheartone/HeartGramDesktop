@@ -66,6 +66,10 @@ def current_generation():
 def _condition_node(node, values):
     if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str, type(None))):
         return node.value
+    if (isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd))
+            and isinstance(node.operand, ast.Constant) and type(node.operand.value) in (int, float)):
+        value = node.operand.value
+        return -value if isinstance(node.op, ast.USub) else value
     if isinstance(node, ast.Name):
         return values[node.id]
     if isinstance(node, ast.BoolOp):
@@ -99,6 +103,11 @@ def _condition_node(node, values):
     raise ValueError("unsupported condition")
 
 
+# Match quoted literals as a unit so command prefixes and punctuation stay intact.
+_CONDITION_TOKENS = re.compile(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|&&|\|\||!(?!=)""")
+_OPERATORS = {"&&": " and ", "||": " or ", "!": " not "}
+
+
 def matches(expression, values):
     """Only boolean logic and comparisons. Never execute expressions from menu metadata."""
     if expression is None or expression == "":
@@ -108,7 +117,7 @@ def matches(expression, values):
     if not isinstance(expression, str) or len(expression) > 1024:
         return False
     try:
-        source = re.sub(r"!(?!=)", " not ", expression.replace("&&", " and ").replace("||", " or "))
+        source = _CONDITION_TOKENS.sub(lambda m: _OPERATORS.get(m[0], m[0]), expression)
         return bool(_condition_node(ast.parse(source.strip(), mode="eval").body,
                                     dict(values, null=None, true=True, false=False)))
     except (SyntaxError, ValueError, TypeError, KeyError, IndexError, RecursionError):
@@ -346,20 +355,20 @@ def hook_filters(*filters, before=None, after=None):
     return decorate
 
 
-def _accept(rule, param):
+def _accept(rule, param, after=False):
     obj = rule if isinstance(rule, dict) else rule.to_dict()
     kind = obj.get("type", obj.get("kind", ""))
     if kind == "condition":
         return matches(obj.get("expression"), {"args": param.args, "result": param.result,
                        "thisObject": param.thisObject, "object": obj.get("object")})
     if kind == "or":
-        return any(_accept(r, param) for r in obj["filters"])
+        return any(_accept(r, param, after) for r in obj["filters"])
     if kind.startswith("argument_"):
         index = obj.get("index", obj.get("arg_index", -1))
         if not 0 <= index < len(param.args):
             return False
         value = param.args[index]
-    elif kind.startswith("result_"):
+    elif after and kind.startswith("result_"):
         value = param.result
     else:
         return False
@@ -577,12 +586,15 @@ def invoke(key, receiver, args, original, peer=None):
             record = _owner(plugin)
             if not record or token not in entries:
                 continue
-            saved = (param._result, param._throwable)
+            saved = (param._result, param.args)
+            throwable, early = param._throwable, param.returnEarly
             snapshot = None
             try:
-                if all(_accept(rule, param) for rule in conditions):
+                if all(_accept(rule, param, after=True) for rule in conditions):
                     if outgoing:
-                        saved = (copy.deepcopy(param._result), param._throwable)
+                        # The result often aliases args[0]. Roll them back together
+                        # so the next handler observes the same request object.
+                        saved = copy.deepcopy(saved)
                     elif key == ("SendMessagesHelper$SendMessageParams", "<init>"):
                         snapshot = copy.deepcopy(vars(receiver))
                     _compat.call_plugin(record, peer, after, param)
@@ -599,7 +611,8 @@ def invoke(key, receiver, args, original, peer=None):
                 if snapshot is not None:
                     vars(receiver).clear()
                     vars(receiver).update(snapshot)
-                param._result, param._throwable = saved
+                param._result, param.args = saved
+                param._throwable, param.returnEarly = throwable, early
                 _problem(plugin.id, param.method.name)
         return None if param.hasThrowable() else param.result
     finally:

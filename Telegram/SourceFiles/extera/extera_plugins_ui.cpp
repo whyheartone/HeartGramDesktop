@@ -64,6 +64,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QProcess>
 #include <QtCore/QTimer>
+#include <QtCore/QUuid>
 #ifdef Q_OS_WIN
 #include <QtCore/qt_windows.h>
 #endif
@@ -153,16 +154,22 @@ void ShowSettingsPage(
 		not_null<Window::SessionController*> controller,
 		const QString &id,
 		const QString &title,
-		const QJsonArray &page);
+		const QJsonArray &page,
+		const QString &windowId,
+		const QString &parentToken);
 
 void FillSettings(
 		not_null<Ui::VerticalLayout*> container,
 		not_null<Window::SessionController*> controller,
 		const QString &id,
-		const QJsonArray &page) {
+		const QJsonArray &page,
+		const QString &windowId,
+		const QString &parentToken) {
 	const auto items = Call(u"settings"_q, QJsonObject{
+		{ u"parent_token"_q, parentToken.isEmpty() ? QJsonValue() : QJsonValue(parentToken) },
 		{ u"id"_q, id },
 		{ u"page"_q, page },
+		{ u"window"_q, windowId },
 	}).toArray();
 	const auto token = items.isEmpty()
 		? QString()
@@ -171,6 +178,7 @@ void FillSettings(
 		const auto saved = Call(u"setting_changed"_q, QJsonObject{
 			{ u"id"_q, id },
 			{ u"page"_q, page },
+			{ u"window"_q, windowId },
 			{ u"index"_q, index },
 			{ u"value"_q, value },
 			{ u"token"_q, token },
@@ -192,6 +200,7 @@ void FillSettings(
 			Call(u"setting_click"_q, QJsonObject{
 				{ u"id"_q, id },
 				{ u"page"_q, page },
+				{ u"window"_q, windowId },
 				{ u"index"_q, index },
 				{ u"token"_q, token },
 				{ u"long_click"_q, longClick },
@@ -346,7 +355,7 @@ void FillSettings(
 				button->setClickedCallback([=] {
 					auto child = page;
 					child.append(index);
-					ShowSettingsPage(controller, id, text, child);
+					ShowSettingsPage(controller, id, text, child, windowId, token);
 				});
 			} else if (item.value(u"clickable"_q).toBool()) {
 				button->setClickedCallback([=] { click(false); });
@@ -672,20 +681,29 @@ void ShowSettingsPage(
 		not_null<Window::SessionController*> controller,
 		const QString &id,
 		const QString &title,
-		const QJsonArray &page) {
+		const QJsonArray &page,
+		const QString &windowId,
+		const QString &parentToken) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(title));
 		box->setWidth(st::boxWideWidth);
 		const auto content = box->verticalLayout();
 		const auto list = content->add(
 			object_ptr<Ui::VerticalLayout>(content));
-		FillSettings(list, controller, id, page);
+		FillSettings(list, controller, id, page, windowId, parentToken);
+		box->lifetime().add([=] {
+			Call(u"settings_closed"_q, QJsonObject{
+				{ u"id"_q, id },
+				{ u"window"_q, windowId },
+				{ u"page"_q, page },
+			});
+		});
 		settingsChanges(
 		) | rpl::filter([=](const QString &changed) {
 			return changed == id;
 		}) | rpl::on_next([=] {
 			list->clear();
-			FillSettings(list, controller, id, page);
+			FillSettings(list, controller, id, page, windowId, {});
 			list->resizeToWidth(content->width());
 		}, box->lifetime());
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
@@ -705,7 +723,7 @@ void ShowPluginSettings(
 			break;
 		}
 	}
-	ShowSettingsPage(controller, id, title, {});
+	ShowSettingsPage(controller, id, title, {}, QUuid::createUuid().toString(), {});
 }
 
 void FillPluginsList(

@@ -100,6 +100,191 @@ class HostTest(unittest.TestCase):
         host._settings_cache.clear()
         sys.path.remove(str(self.plugins))
 
+    def test_mobile_peer_id_video_audio_and_ttl(self):
+        peer = _compat.DialogId(-44, 2, 73)
+        client.send_message({"peer_id": peer, "message": "hey"})
+        self.assertEqual(SENT[-1][1:], (-44, "hey", "[]", 0, 2, 73))
+        client.send_message({"peer_id": 7, "peer": 8, "message": "ok"})
+        self.assertEqual(SENT[-1][1], 8)
+        path = self.root / "video.mp4"
+        path.write_bytes(b"fixture")
+        client.send_video(peer, str(path), "<i>ok</i>", "HTML", 16, 2)
+        self.assertEqual(SENT[-1][:6], ("file", -44, str(path), 16, False, "ok"))
+        self.assertEqual(json.loads(SENT[-1][6]), [["italic", 0, 2, ""]])
+        client.get_client(2).send_video(peer, path, hasMediaSpoilers=True)
+        self.assertFalse(SENT[-1][4])
+        self.assertEqual(SENT[-1][7:], (2, 73, False, True, 0))
+        for helper in (client.send_audio, client.send_document):
+            helper(peer, path)
+            self.assertTrue(SENT[-1][4])
+        for helper in (client.send_photo, client.send_video, client.send_document,
+                       client.send_audio, client.send_text):
+            with self.assertRaises(ValueError):
+                helper(peer, str(path), ttl=5)
+        self.assertEqual(len(SENT), 6)
+
+    def test_stale_menu_destinations_and_drawer_context(self):
+        from base_plugin import MenuItemData
+        plugin, = self.hook_fixture()
+        seen = []
+        plugin.add_menu_item(MenuItemData("message_context_menu", "Send", item_id="save_peer",
+                                          on_click=seen.append))
+        ctx = dict(account=8, self_id=33, peer=-10, topic=4, message_id=45)
+        for action in ("replace", "reload"):
+            self.assertTrue(call("menu_click", id="save_peer", context=ctx))
+            selected = seen.pop()
+            peers = [selected["peer"], selected["fragment"].getDialogId(),
+                     selected["message"].getDialogId()]
+            client.send_text(peers[0], "allowed")
+            self.assertEqual(SENT[-1][5:7], (8, 4))
+            if action == "replace":
+                call("active_account", account=8, self_id=44)
+                ctx["self_id"] = 44
+            else:
+                call("set_enabled", id=plugin.id, enabled=False)
+                call("set_enabled", id=plugin.id, enabled=True)
+            for peer in peers:
+                with self.assertRaises(RuntimeError):
+                    client.send_text(peer, "stale")
+        self.assertEqual(len(SENT), 2)
+        with patch.object(native, "current_peer", return_value=99, create=True):
+            dialog = _compat.DialogId(0, 8)
+            self.assertEqual(_compat.call_plugin(host._records[plugin.id], dialog,
+                                                 client.get_current_dialog_id), 0)
+
+    def test_gif_conversion_rechecks_destination_before_upload(self):
+        from base_plugin import MenuItemData
+        plugin, = self.hook_fixture()
+        seen = []
+        plugin.add_menu_item(MenuItemData("profile_action_menu", "Job", item_id="job",
+                                          on_click=lambda ctx: seen.append(ctx["peer"])))
+        self.assertTrue(call("menu_click", id="job", context=dict(account=2, self_id=23, peer=55)))
+        source = self.root / "original.gif"
+        source.write_bytes(b"fixture")
+        target = self.root / "hg_gif_temp.mp4"
+        target.write_bytes(b"converted")
+        def convert(path):
+            call("set_enabled", id=plugin.id, enabled=False)
+            return str(target)
+        with patch.object(native, "upload_dir", self.root.as_posix(), create=True), \
+                patch.object(_compat, "_gif_to_mp4", side_effect=convert):
+            with self.assertRaises(RuntimeError):
+                client.send_document(seen[0], source)
+        self.assertFalse(target.exists())
+        self.assertEqual(source.read_bytes(), b"fixture")
+        self.assertFalse(SENT)
+
+    def test_unloaded_settings_writes_do_not_affect_reloaded_plugin(self):
+        plugin, = self.hook_fixture()
+        plugin.on_plugin_unload = lambda: plugin.set_setting("final", True)
+        call("set_enabled", id=plugin.id, enabled=False)
+        call("set_enabled", id=plugin.id, enabled=True)
+        current = host._records[plugin.id].instance
+        self.assertTrue(current.get_setting("final"))
+        current.set_setting("value", 7)
+        plugin.set_setting("value", 8)
+        self.assertEqual(current.get_setting("value"), 7)
+        plugin.import_settings({"value": 9})
+        self.assertEqual(current.get_setting("value"), 7)
+
+    def test_settings_window_and_generation_isolation(self):
+        from ui.settings import Text, Switch
+        plugin, = self.hook_fixture()
+        clicks = []
+        def page(key):
+            return [Text(key, on_click=lambda view: clicks.append(key),
+                         create_sub_fragment=lambda: [Text(key + "!")]), Switch(key, key)]
+        def show(window, key):
+            plugin.create_settings = lambda: page(key)
+            rows = call("settings", id=plugin.id, window=window)
+            return dict(id=plugin.id, window=window, token=rows[0]["token"])
+        a = show("one", "a")
+        b = show("two", "b")
+        self.assertTrue(call("setting_click", **a, index=0))
+        self.assertEqual(clicks, ["a"])
+        self.assertEqual(call("settings", id=plugin.id, window="one", page=[0])[0]["text"], "a!")
+        c = show("one", "c")
+        self.assertEqual(call("settings", id=plugin.id, window="one",
+                              parent_token=a["token"], page=[0]), [])
+        self.assertFalse(call("setting_click", **a, index=0))
+        self.assertFalse(call("setting_changed", **a, index=1, value=True))
+        self.assertIsNone(plugin.get_setting("c"))
+        self.assertTrue(call("setting_click", **b, index=0))
+        self.assertTrue(call("setting_click", **c, index=0))
+        self.assertEqual(clicks, ["a", "b", "c"])
+        call("settings_closed", id=plugin.id, window="one", page=[])
+        self.assertFalse(call("setting_click", **c, index=0))
+        self.assertTrue(call("setting_click", **b, index=0))
+
+    def test_conditions_keep_quoted_operators_and_signed_peer_ids(self):
+        from base_plugin import HookFilter, MenuItemData, MenuItemType
+        import desktop_hooks as hooks
+        plugin, = self.hook_fixture()
+        plugin.add_menu_item(MenuItemData(
+            MenuItemType.CHAT_ACTION_MENU, "Signed", item_id="signed",
+            condition="peer == -41 && !user && chat != null"))
+        def visible(peer):
+            return [x["id"] for x in call("menu_list", type="chat_action_menu",
+                                          context=dict(peer=peer, account=3, peer_name="Test"))]
+        self.assertIn("signed", visible(-41))
+        self.assertNotIn("signed", visible(-40))
+        seen = []
+        plugin.hook_method(("SendMessagesHelper", "sendMessage"),
+            before=lambda p: seen.append(p.args[0].message),
+            filters=HookFilter.condition(
+                r'''args[0].message == "!test && \"yes!\" || ok" || args[0].message == 'don\'t!' '''))
+        for text in ('!test && "yes!" || ok', "don't!", "other"):
+            call("send_hook", text=text, peer=-41)
+        self.assertEqual(seen, ['!test && "yes!" || ok', "don't!"])
+        for expression in ("-true", "-peer", "-(1 + 1)", "peer.__class__", "open('test')"):
+            self.assertFalse(hooks.matches(expression, dict(peer=41)))
+
+    def test_failing_after_restores_arguments_and_shared_result(self):
+        first, second = self.hook_fixture("second_test")
+        trail = []
+        def check(param):
+            trail.append((param.args[0].message, param.getResult() is param.args[0],
+                          param.hasThrowable(), param.returnEarly))
+            param.args[0].message += "!"
+        def fail(param):
+            param.args[0].message = "partial"
+            param.args.clear()
+            param.setThrowable(ValueError("failed"))
+            raise RuntimeError("handler failed")
+        method = ("SendMessagesHelper", "sendMessage")
+        first.hook_method(method, after=check, priority=80)
+        second.hook_method(method, after=fail, priority=20)
+        self.assertEqual(call("send_hook", text="ok", peer=7),
+                         dict(strategy="modify", text="ok!"))
+        self.assertEqual(trail, [("ok", True, False, False)])
+
+    def test_result_filters_only_match_after_method(self):
+        from base_plugin import HookFilter
+        plugin, = self.hook_fixture()
+        seen = []
+        plugin.hook_method(("SendMessagesHelper", "sendMessage"),
+            before=lambda p: seen.append("before"),
+            after=lambda p: seen.append("after"),
+            before_filters=HookFilter.Or(HookFilter.RESULT_IS_NULL, HookFilter.result_not_equal(5)),
+            after_filters=HookFilter.Or(HookFilter.RESULT_NOT_NULL))
+        call("send_hook", text="test", peer=7)
+        self.assertEqual(seen, ["after"])
+
+    def test_android_clipboard_plain_text_write(self):
+        from android.content import ClipData, ClipboardManager, Context
+        from org.telegram.messenger import ApplicationLoader
+
+        context = ApplicationLoader.applicationContext
+        clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+        self.assertIsInstance(clipboard, ClipboardManager)
+        self.assertFalse(hasattr(clipboard, "getPrimaryClip"))
+        with patch.object(native, "copy", create=True) as copied:
+            text = "9007199254740995 🐱"
+            clipboard.setPrimaryClip(ClipData.newPlainText("Document ID", text))
+            with self.assertRaises(TypeError):
+                clipboard.setPrimaryClip(object())
+            copied.assert_called_once_with(text)
+
     def test_update_keeps_disabled_state_and_accepts_mobile_metadata(self):
         call("set_enabled", id="hg_test", enabled=False)
         call("set_safe_mode", enabled=False)
@@ -1107,7 +1292,7 @@ class Consumer(BasePlugin):
             worker.join(2)
             return results.get(timeout=2)
         self.assertEqual(finish(), "ok")
-        self.assertEqual(SENT[0][-2:], (0, 11))
+        self.assertEqual(SENT[0][5:], (0, 11, False, False, 0, 120))
         self.assertEqual(json.loads(SENT[0][3])[0][0], "blockquote_collapsed")
         call("active_account", account=2, self_id=333)
         self.assertEqual(finish(), "ValueError")

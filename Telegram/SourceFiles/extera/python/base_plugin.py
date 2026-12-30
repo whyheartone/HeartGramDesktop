@@ -206,13 +206,19 @@ class BasePlugin:
         return _host.get_setting(self.id, key, default)
 
     def set_setting(self, key: str, value: Any, reload_settings: bool = False):
-        _host.set_setting(self.id, key, value, reload_settings)
+        with _host._lock:
+            record = _host._records.get(self.id)
+            if record and record.instance is self:
+                _host.set_setting(self.id, key, value, reload_settings)
 
     def export_settings(self) -> dict:
         return _host.export_settings(self.id)
 
     def import_settings(self, data: dict, reload_settings: bool = True):
-        _host.import_settings(self.id, data, reload_settings)
+        with _host._lock:
+            record = _host._records.get(self.id)
+            if record and record.instance is self:
+                _host.import_settings(self.id, data, reload_settings)
 
     def add_on_send_message_hook(self, priority: int = 0):
         if _hooks._owner(self):

@@ -74,8 +74,6 @@ void ClickMenuItem(const MenuItem &item, QJsonObject context);
 	not_null<HistoryItem*> item,
 	bool exportFile = true);
 [[nodiscard]] bool IsTrustedSource(not_null<PeerData*> peer);
-// Files a plugin sent as a GIF are not added to the saved GIFs.
-[[nodiscard]] bool SentByPlugin(const QString &filename);
 
 [[nodiscard]] rpl::producer<> listChanges();
 [[nodiscard]] rpl::producer<QString> settingsChanges();

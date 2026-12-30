@@ -105,6 +105,7 @@ struct HistoryItemCommonFields {
 	bool ignoreForwardFrom = false;
 	bool ignoreForwardCaptions = false;
 	bool mediaSpoiler = false;
+	bool skipSavedGif = false;
 };
 
 enum class HistoryReactionSource : char {
@@ -405,6 +406,9 @@ public:
 	[[nodiscard]] bool needCheck() const;
 
 	[[nodiscard]] bool isService() const;
+	[[nodiscard]] bool skipSavedGif() const {
+		return _skipSavedGif;
+	}
 	void applyEdition(HistoryMessageEdition &&edition);
 	void applyChanges(not_null<Data::Story*> story);
 
@@ -850,6 +854,8 @@ private:
 
 	bool _deleted = false;
 	bool _deletedAnimated = false;
+	bool _skipSavedGif = false;
+	bool _pluginGifHandled = false;
 
 	TimeId _date = 0;
 	TimeId _ttlDestroyAt = 0;

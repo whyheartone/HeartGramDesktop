@@ -146,7 +146,30 @@ class _Intent(Stub):
         return self
 
 
+class _ClipData:
+    @staticmethod
+    def newPlainText(label, text):
+        clip = _ClipData()
+        clip.text = str(text)
+        return clip
+
+
+class _ClipboardManager:
+    # Desktop exposes only plain text writes. No system clipboard reads.
+    def setPrimaryClip(self, clip):
+        if not isinstance(clip, _ClipData):
+            raise TypeError("expected ClipData.newPlainText(label, text)")
+        _extera.copy(clip.text)
+
+
 class _Context(Stub):
+    CLIPBOARD_SERVICE = "clipboard"
+
+    def getSystemService(self, name):
+        if name == self.CLIPBOARD_SERVICE:
+            return _ClipboardManager()
+        return Stub("Context.getSystemService()")
+
     def getDialogId(self):
         return current_dialog() or 0
 
@@ -1265,7 +1288,12 @@ def jclass(name):
 SHIMS = {
     "android.widget": {"Toast": _Toast},
     "android.net": {"Uri": _Uri},
-    "android.content": {"Intent": _Intent},
+    "android.content": {
+        "Intent": _Intent,
+        "Context": _Context,
+        "ClipData": _ClipData,
+        "ClipboardManager": _ClipboardManager,
+    },
     "org.telegram.messenger.browser": {"Browser": _Browser},
     "org.telegram.messenger": {
         "ApplicationLoader": _ApplicationLoader,
@@ -1730,14 +1758,14 @@ def _destination(peer, account, topic):
     return int(account) if account is not None else -1, int(topic or 0)
 
 
-def _send_options(silent, flag, schedule):
-    # Keep the six/eight-argument native calls for legacy defaults.
-    if not (silent or flag or schedule):
+def _send_options(silent, flag, schedule, owner):
+    # Slot numbers can be reused before the main thread handles the send.
+    if not (silent or flag or schedule or owner):
         return ()
     when = int(schedule or 0)
     if schedule and (isinstance(schedule, bool) or not 0 < when <= 0x7fffffff):
         raise ValueError("invalid scheduleDate")
-    return bool(silent), bool(flag), when
+    return (bool(silent), bool(flag), when) + ((int(owner),) if owner else ())
 
 
 def send_file(peer, path, reply_to=0, as_document=False, caption=None,
@@ -1748,21 +1776,36 @@ def send_file(peer, path, reply_to=0, as_document=False, caption=None,
         _extera.log("send_file: no such file " + repr(path))
         return
     destination = _destination(peer, account, topic)
-    options = _send_options(silent, spoiler, schedule)
+    owner = _self_ids.get(destination[0])
+    options = _send_options(silent, spoiler, schedule, owner)
     text, tags = _outgoing_text(caption, parse_mode, entities)
-    if path.lower().endswith(".gif"):
-        converted = _gif_to_mp4(path)
-        if converted:
-            path = converted
-            as_document = False
-    _extera.send_file(
-        to_dialog_id(peer), path, int(reply_to or 0), bool(as_document),
-        text, tags, *destination, *options)
+    converted = _gif_to_mp4(path) if path.lower().endswith(".gif") else None
+    try:
+        # Encoding can outlive a plugin reload or a change of account.
+        if (destination != _destination(peer, account, topic)
+                or owner != _self_ids.get(destination[0])):
+            raise RuntimeError("original upload destination unavailable")
+        _extera.send_file(
+            to_dialog_id(peer), converted or path, int(reply_to or 0),
+            bool(as_document and not converted), text, tags, *destination, *options)
+    except BaseException:
+        # On success the native uploader owns the generated clip.
+        if (converted and os.path.normcase(os.path.abspath(converted)) != os.path.normcase(os.path.abspath(path))
+                and os.path.normcase(os.path.abspath(os.path.dirname(converted)))
+                == os.path.normcase(os.path.abspath(_extera.upload_dir))
+                and os.path.basename(converted).startswith("hg_gif_")):
+            try:
+                os.remove(converted)
+            except OSError:
+                pass
+        raise
 
 
 def send(peer, text, parse_mode=None, reply_to=0, entities=None, account=None, topic=0, *,
          silent=False, hide_preview=False, schedule=0):
     plain, tags = _outgoing_text(text, parse_mode, entities)
+    destination = _destination(peer, account, topic)
+    owner = _self_ids.get(destination[0])
     _extera.send_message(
-        to_dialog_id(peer), plain, tags, int(reply_to or 0),
-        *_destination(peer, account, topic), *_send_options(silent, hide_preview, schedule))
+        to_dialog_id(peer), plain, tags, int(reply_to or 0), *destination,
+        *_send_options(silent, hide_preview, schedule, owner))

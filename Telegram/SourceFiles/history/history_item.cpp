@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_premium.h"
 #include "api/api_sensitive_content.h"
 #include "api/api_text_entities.h"
+#include "api/api_toggling_media.h"
 #include "api/api_transcribes.h"
 #include "api/api_updates.h"
 #include "apiwrap.h"
@@ -35,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_chat.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
+#include "data/data_file_origin.h"
 #include "data/data_folder.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
@@ -52,6 +54,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_todo_list.h"
 #include "data/data_user.h"
 #include "data/data_web_page.h"
+#include "data/stickers/data_stickers.h"
 #include "history/view/media/history_view_media_grouped.h"
 #include "history/view/history_view_item_preview.h"
 #include "history/view/history_view_message.h"
@@ -1047,6 +1050,7 @@ HistoryItem::HistoryItem(
 	? history->owner().peer(fields.from)
 	: history->peer)
 , _flags(FinalizeMessageFlags(history, fields.flags))
+, _skipSavedGif(fields.skipSavedGif)
 , _date(fields.date)
 , _starsPaid(fields.starsPaid)
 , _shortcutId(fields.shortcutId)
@@ -3134,6 +3138,17 @@ void HistoryItem::updateSentContent(
 		}
 	}
 	const auto document = _media ? _media->document() : nullptr;
+	if (_skipSavedGif && !_pluginGifHandled && media && isRegular()) {
+		// Wait for the first acknowledgement with the document's server
+		// ID. Never undo an existing favorite or a later manual save.
+		_pluginGifHandled = true;
+		if (document && document->isGifv() && !ranges::contains(
+				history()->owner().stickers().savedGifs(),
+				document->id,
+				&DocumentData::id)) {
+			Api::ToggleSavedGif(nullptr, document, fullId(), false);
+		}
+	}
 	if (document
 		&& document->isVideoMessage()
 		&& (Has<HistoryMessageTranscription>() != wasTranscription)) {

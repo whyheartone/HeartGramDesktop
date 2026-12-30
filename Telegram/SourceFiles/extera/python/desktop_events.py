@@ -171,10 +171,12 @@ def menu_context(data, kind=None, preview=False):
         # Attach private button data after constructor hooks, for the selected
         # action only. Other plugins can still advertise their menu entries.
         markup = context.pop("reply_markup", None)
-        if markup and not preview:
+        if not preview:
             message = context["message"] = copy(context["message"])
             message.messageOwner = copy(message.messageOwner)
-            message.messageOwner.reply_markup = compat.reply_markup(markup)
+            message.messageOwner.dialog_id = peer
+            if markup:
+                message.messageOwner.reply_markup = compat.reply_markup(markup)
     context.setdefault("message", None)
     context["message_object"] = context["message"]
     context["messageObject"] = context["message"]

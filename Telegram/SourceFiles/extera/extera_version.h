@@ -3,6 +3,6 @@
 namespace Extera {
 
 // Our own build counter, shown after the Telegram Desktop version.
-inline constexpr auto kBuild = 165;
+inline constexpr auto kBuild = 166;
 
 } // namespace Extera

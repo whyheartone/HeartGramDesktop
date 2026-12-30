@@ -37,10 +37,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_chat_helpers.h"
 
-// AyuGram includes
-#include "extera/extera_plugins.h"
-
-
 namespace Data {
 namespace {
 
@@ -465,8 +461,7 @@ void Stickers::checkSavedGif(not_null<HistoryItem*> item) {
 	}
 	if (const auto media = item->media()) {
 		if (const auto document = media->document()) {
-			if (document->isGifv()
-				&& !Extera::Plugins::SentByPlugin(document->filename())) {
+			if (document->isGifv() && !item->skipSavedGif()) {
 				addSavedGif(nullptr, document);
 			}
 		}

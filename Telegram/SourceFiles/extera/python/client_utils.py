@@ -156,6 +156,11 @@ def _reply_id(value):
     return int((getter() if callable(getter) else getattr(value, "id", 0)) or 0)
 
 
+def _check_ttl(ttl):
+    if ttl:
+        raise ValueError("self-destructing plugin messages are not supported on Desktop")
+
+
 def send_message(params: Any, parse_mode: Optional[str] = None,
                  on_sent: Optional[Callable] = None, account=None):
     # The Android SDK's third positional argument is the account index.
@@ -163,6 +168,8 @@ def send_message(params: Any, parse_mode: Optional[str] = None,
         account = on_sent
     get = params.get if isinstance(params, dict) else lambda key: getattr(params, key, None)
     peer = get("peer")
+    if peer is None:
+        peer = get("peer_id")
     reply = _reply_id(get("replyToMsg"))
     topic = _reply_id(get("replyToTopMsg"))
     if account is None:
@@ -170,8 +177,7 @@ def send_message(params: Any, parse_mode: Optional[str] = None,
     text = get("message") or ""
     entities = get("entities")
     path = get("path") or get("file_path")
-    if get("ttl"):
-        raise ValueError("self-destructing plugin messages are not supported on Desktop")
+    _check_ttl(get("ttl"))
     silent = get("notify") is not None and not get("notify")
     schedule = get("scheduleDate")
     if path:
@@ -222,6 +228,7 @@ def send_text(peer_id=None, text=None, replyToMsg=None, parse_mode=None,
         replyToMsg, parse_mode = parse_mode, replyToMsg
     elif replyToMsg is None and parse_mode is not None and not isinstance(parse_mode, str):
         replyToMsg, parse_mode = parse_mode, None
+    _check_ttl(kwargs.get("ttl"))
     target = _argument(peer_id, peer, "peer_id", "peer")
     _compat.send(target, text, parse_mode, _reply_id(replyToMsg),
                  kwargs.get("entities"), account, _reply_id(replyToTopMsg),
@@ -232,6 +239,7 @@ def send_text(peer_id=None, text=None, replyToMsg=None, parse_mode=None,
 def send_photo(peer_id=None, path=None, caption=None, high_quality=False,
                parse_mode=None, replyToMsg=None, account=None, *, peer=None,
                file_path=None, replyToTopMsg=None, **kwargs):
+    _check_ttl(kwargs.get("ttl"))
     target = _argument(peer_id, peer, "peer_id", "peer")
     path = _argument(path, file_path, "path", "file_path")
     _compat.send_file(target, path, _reply_id(replyToMsg), bool(high_quality),
@@ -246,7 +254,13 @@ def send_document(peer_id=None, path=None, caption=None, parse_mode=None,
                replyToTopMsg=replyToTopMsg, **kwargs)
 
 
-send_video = send_document
+def send_video(peer_id=None, path=None, caption=None, parse_mode=None,
+               replyToMsg=None, account=None, replyToTopMsg=None, **kwargs):
+    # Telegram Desktop prepares videos via its media path, not force-file mode.
+    send_photo(peer_id, path, caption, False, parse_mode, replyToMsg, account,
+               replyToTopMsg=replyToTopMsg, **kwargs)
+
+
 send_audio = send_document
 
 
@@ -313,7 +327,9 @@ class AccountClient:
     def send_document(self, *args, **kwargs):
         return send_document(*args, account=self.account, **kwargs)
 
-    send_video = send_document
+    def send_video(self, *args, **kwargs):
+        return send_video(*args, account=self.account, **kwargs)
+
     send_audio = send_document
 
     def run_on_queue(self, fn, queue=PLUGINS_QUEUE, delay=0, delay_ms=None):
@@ -492,7 +508,8 @@ def get_messages_storage(account=None):
 
 
 def get_current_dialog_id() -> int:
-    return int(_compat.current_dialog() or _extera.current_peer())
+    dialog = _compat.current_dialog()
+    return int(dialog if dialog is not None else _extera.current_peer())
 
 
 class NotificationCenterDelegate:

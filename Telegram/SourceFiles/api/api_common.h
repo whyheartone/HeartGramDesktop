@@ -45,6 +45,7 @@ struct SendOptions {
 	std::optional<bool> groupEphemeralFileCommand;
 	crl::time ttlSeconds = 0;
 	SuggestOptions suggest;
+	bool skipSavedGif = false;
 
 	[[nodiscard]] bool sendSilent() const;
 

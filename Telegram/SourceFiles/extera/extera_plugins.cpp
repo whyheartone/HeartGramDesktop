@@ -9,7 +9,6 @@
 #include "ayu/ayu_settings.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
-#include "api/api_toggling_media.h"
 #include "core/application.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
@@ -195,7 +194,7 @@ void ShowToast(const QString &text) {
 }
 
 // A plugin may finish rendering after the user switches accounts.
-[[nodiscard]] Main::Session *SendSession(int account) {
+[[nodiscard]] Main::Session *SendSession(int account, int64 owner = 0) {
 	if (!Instance().started || Extera::Bool(u"plugins_safe_mode"_q)) {
 		return nullptr;
 	}
@@ -204,7 +203,8 @@ void ShowToast(const QString &text) {
 		return nullptr;
 	}
 	const auto session = &controller->session();
-	if (account >= 0 && AccountIndex(session) != account) {
+	if ((account >= 0 && AccountIndex(session) != account)
+		|| (owner && DialogId(session->user()) != owner)) {
 		ShowToast(tr::lng_extera_plugins_no_chat(tr::now));
 		return nullptr;
 	}
@@ -345,8 +345,9 @@ void SendFromPlugin(
 		int64 topic,
 		bool silent,
 		bool noWebpage,
-		int scheduled) {
-	const auto session = SendSession(account);
+		int scheduled,
+		int64 owner) {
+	const auto session = SendSession(account, owner);
 	if (!session) {
 		return;
 	}
@@ -374,46 +375,6 @@ void SendFromPlugin(
 	BypassFlag = true;
 	session->api().sendMessage(std::move(message));
 	BypassFlag = false;
-}
-
-base::flat_set<QString> &PluginSentNames() {
-	static auto result = base::flat_set<QString>();
-	return result;
-}
-
-// The server puts every GIF a user sends into their saved GIFs: take the
-// ones that plugins made (petpet, demotiv) back out once they are sent.
-void KeepPluginGifsOutOfSaved(not_null<Main::Session*> session) {
-	static auto lifetime = rpl::lifetime();
-	static auto hooked = (Main::Session*)nullptr;
-	if (hooked == session.get()) {
-		return;
-	}
-	hooked = session.get();
-	lifetime.destroy();
-	session->data().itemIdChanged(
-	) | rpl::on_next([=](const Data::Session::IdChange &change) {
-		const auto item = session->data().message(change.newId);
-		const auto media = item ? item->media() : nullptr;
-		const auto document = media ? media->document() : nullptr;
-		if (!document
-			|| !(document->isGifv() || document->isAnimation())
-			|| !SentByPlugin(document->filename())) {
-			return;
-		}
-		const auto unsave = [=] {
-			if (const auto controller = ActiveController()) {
-				Api::ToggleSavedGif(
-					controller->uiShow(),
-					document,
-					change.newId,
-					false);
-			}
-		};
-		unsave();
-		base::call_delayed(4000, session, unsave);
-		base::call_delayed(15000, session, unsave);
-	}, lifetime);
 }
 
 const QTemporaryDir &UploadDirectory() {
@@ -449,13 +410,13 @@ void SendFileFromPlugin(
 		int64 topic,
 		bool silent,
 		bool spoiler,
-		int scheduled) {
+		int scheduled,
+		int64 owner) {
 	auto temporary = TemporaryUpload(path);
-	const auto session = SendSession(account);
+	const auto session = SendSession(account, owner);
 	if (!session) {
 		return;
 	}
-	KeepPluginGifsOutOfSaved(session);
 	const auto peer = ResolveDialog(session, dialogId);
 	if (!peer) {
 		ShowToast(tr::lng_extera_plugins_no_chat(tr::now));
@@ -472,12 +433,9 @@ void SendFileFromPlugin(
 	if (temporary) {
 		list.files.front().temporaryPath = std::move(temporary);
 	}
-	if (PluginSentNames().size() > 200) {
-		PluginSentNames().clear();
-	}
-	PluginSentNames().emplace(QFileInfo(path).completeBaseName().toLower());
 	auto action = Api::SendAction(session->data().history(peer));
 	ConfigurePluginSend(action, silent, scheduled);
+	action.options.skipSavedGif = true;
 	list.files.front().spoiler = spoiler;
 	if (replyTo > 0) {
 		action.replyTo.messageId = FullMsgId(peer->id, MsgId(replyTo));
@@ -985,15 +943,16 @@ PyObject *NativeSendMessage(PyObject *self, PyObject *args) {
 	int silent = 0;
 	int noWebpage = 0;
 	int scheduled = 0;
-	if (!PyArg_ParseTuple(args, "LssL|iLppi", &dialog, &text, &entities, &reply,
-			&account, &topic, &silent, &noWebpage, &scheduled)) {
+	long long owner = 0;
+	if (!PyArg_ParseTuple(args, "LssL|iLppiL", &dialog, &text, &entities, &reply,
+			&account, &topic, &silent, &noWebpage, &scheduled, &owner)) {
 		return nullptr;
 	}
 	const auto textValue = QString::fromUtf8(text);
 	const auto entitiesValue = QString::fromUtf8(entities);
 	crl::on_main([=] {
 		SendFromPlugin(dialog, textValue, entitiesValue, reply, account, topic,
-			silent != 0, noWebpage != 0, scheduled);
+			silent != 0, noWebpage != 0, scheduled, owner);
 	});
 	return Py_BuildValue("");
 }
@@ -1010,9 +969,10 @@ PyObject *NativeSendFile(PyObject *self, PyObject *args) {
 	int silent = 0;
 	int spoiler = 0;
 	int scheduled = 0;
-	if (!PyArg_ParseTuple(args, "Ls|LpssiLppi", &dialog, &path, &reply,
+	long long owner = 0;
+	if (!PyArg_ParseTuple(args, "Ls|LpssiLppiL", &dialog, &path, &reply,
 			&asDocument, &caption, &entities, &account, &topic,
-			&silent, &spoiler, &scheduled)) {
+			&silent, &spoiler, &scheduled, &owner)) {
 		return nullptr;
 	}
 	const auto value = QString::fromUtf8(path);
@@ -1020,7 +980,7 @@ PyObject *NativeSendFile(PyObject *self, PyObject *args) {
 	const auto tags = QString::fromUtf8(entities);
 	crl::on_main([=] {
 		SendFileFromPlugin(dialog, value, reply, asDocument != 0, text, tags, account, topic,
-			silent != 0, spoiler != 0, scheduled);
+			silent != 0, spoiler != 0, scheduled, owner);
 	});
 	return Py_BuildValue("");
 }
@@ -1343,11 +1303,6 @@ int64 DialogId(not_null<PeerData*> peer) {
 		return -int64(peerToChannel(channel->id).bare);
 	}
 	return 0;
-}
-
-bool SentByPlugin(const QString &filename) {
-	const auto base = QFileInfo(filename).completeBaseName().toLower();
-	return !base.isEmpty() && PluginSentNames().contains(base);
 }
 
 bool IsTrustedSource(not_null<PeerData*> peer) {
