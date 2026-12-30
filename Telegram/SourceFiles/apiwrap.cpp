@@ -6104,13 +6104,20 @@ void ApiWrap::sendAlbumWithUploaded(
 		not_null<HistoryItem*> item,
 		const MessageGroupId &groupId,
 		const MTPInputMedia &media) {
+	const auto albumIt = _sendingAlbums.find(groupId.raw());
+	if (albumIt == _sendingAlbums.end() || albumIt->second->sent) {
+		return;
+	}
+	const auto album = albumIt->second;
 	const auto localId = item->fullId();
+	// A late completion must not replace an accepted item's random id.
+	if (!ranges::any_of(album->items, [&](const auto &part) {
+		return (part.msgId == localId) && !part.media;
+	})) {
+		return;
+	}
 	const auto randomId = base::RandomValue<uint64>();
 	_session->data().registerMessageRandomId(randomId, localId);
-
-	const auto albumIt = _sendingAlbums.find(groupId.raw());
-	Assert(albumIt != _sendingAlbums.end());
-	const auto &album = albumIt->second;
 	album->fillMedia(item, media, randomId);
 	sendAlbumIfReady(album.get());
 }
@@ -6128,7 +6135,12 @@ void ApiWrap::sendAlbumWithCancelled(
 		// item and sendAlbumWithCancelled is called for already sent album.
 		return;
 	}
-	const auto &album = albumIt->second;
+	const auto album = albumIt->second;
+	if (album->sent || !ranges::any_of(album->items, [&](const auto &part) {
+		return part.msgId == item->fullId();
+	})) {
+		return;
+	}
 	album->removeItem(item);
 	sendAlbumIfReady(album.get());
 }

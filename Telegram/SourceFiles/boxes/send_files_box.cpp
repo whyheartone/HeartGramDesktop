@@ -1005,6 +1005,9 @@ void SendFilesBox::prepare() {
 	setCloseByOutsideClick(false);
 
 	boxClosing() | rpl::on_next([=] {
+		// Preparation may finish while the closing animation still owns us.
+		_boxClosed = true;
+		_whenReadySend = nullptr;
 		if (!_confirmed
 			&& !_stashed
 			&& !_textTaken
@@ -2812,6 +2815,9 @@ bool SendFilesBox::addFiles(Ui::PreparedList list) {
 }
 
 void SendFilesBox::addPreparedAsyncFile(Ui::PreparedFile &&file) {
+	if (_boxClosed || _confirmed || _stashed) {
+		return;
+	}
 	Expects(file.information != nullptr);
 
 	_preparing = std::nullopt;
@@ -3054,6 +3060,9 @@ bool SendFilesBox::validateLength(const QString &text) const {
 void SendFilesBox::send(
 		Api::SendOptions options,
 		bool ctrlShiftEnter) {
+	if (_boxClosed || _confirmed || _stashed) {
+		return;
+	}
 	const auto sumSize = ranges::accumulate(
 		_list.files, int64(0),
 		[](int64 sum, const auto &file) { return sum + file.size; });
@@ -3234,6 +3243,9 @@ void SendFilesBox::send(
 }
 
 void SendFilesBox::stash() {
+	if (_boxClosed || _confirmed || _stashed) {
+		return;
+	}
 	if (!_stashCallback || (_stashCheck && !_stashCheck())) {
 		return;
 	} else if (_preparing && !Core::App().passcodeLocked()) {

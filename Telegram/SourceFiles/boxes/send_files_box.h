@@ -361,6 +361,7 @@ private:
 	uint64 _priceOnHide = 0;
 	std::unique_ptr<Ui::RpWidget> _priceTag;
 	QImage _priceTagBg;
+	bool _boxClosed = false;
 	bool _confirmed = false;
 	bool _stashed = false;
 	bool _textTaken = false;
