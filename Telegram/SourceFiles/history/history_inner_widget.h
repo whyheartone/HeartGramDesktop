@@ -744,7 +744,6 @@ private:
 	Ui::Animations::Simple _scrollDateOpacity;
 	Extera::AnimatedMessages::Controller _entrance;
 	Ui::Animations::Basic _extraAnimation;
-	base::flat_map<FullMsgId, QImage> _extraSnapshots;
 	SingleQueuedInvokation _scrollDateCheck;
 	base::Timer _scrollDateHideTimer;
 	Element *_scrollDateLastItem = nullptr;

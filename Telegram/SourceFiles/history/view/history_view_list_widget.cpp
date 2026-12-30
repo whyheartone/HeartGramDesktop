@@ -3744,13 +3744,13 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			const auto frame = _entrance.messageFrame(
 				item, QSize(width(), height), band, top, _visibleTop, _visibleBottom);
 			if (frame) {
-				p.save();
-				p.setOpacity(p.opacity() * frame->opacity);
-				p.setTransform(frame->transform, true);
-				auto local = context;
-				local.clip = QRect(0, 0, width(), height);
-				view->draw(p, local);
-				p.restore();
+				const auto size = QSize(width(), height);
+				_entrance.drawFrame(p, *frame, item->fullId(), size,
+					style::DevicePixelRatio(), [&](QPainter &target) {
+						auto local = context;
+						local.clip = QRect(QPoint(), size);
+						view->draw(target, local);
+					});
 			} else {
 				view->draw(p, context);
 			}

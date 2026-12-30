@@ -24,6 +24,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_info.h"
 #include "test/test_l10n_seams.h"
 
+#include "scheme.h"
+
+#include <algorithm>
 #include <ksandbox.h>
 #include <zlib.h>
 
@@ -2944,7 +2947,10 @@ bool SessionPrivate::sendSecureRequest(
 
 	auto from = request->constData() + 4;
 	MTP_LOG(_shiftedDcId, ("Send: ")
-		+ DumpToText(from, from + messageSize)
+		+ (std::find(from, from + messageSize, mtpPrime(mtpc_auth_importBotAuthorization))
+			!= from + messageSize
+			? QStringLiteral("[bot authorization redacted]")
+			: DumpToText(from, from + messageSize))
 		+ QString(" (dc:%1,key:%2,session:%3)"
 		).arg(AbstractConnection::ProtocolDcDebugId(getProtocolDcId())
 		).arg(_encryptionKey->keyId()

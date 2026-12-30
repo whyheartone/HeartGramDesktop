@@ -1078,6 +1078,15 @@ void ApiWrap::requestDialogs(Data::Folder *folder) {
 
 void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	const auto state = dialogsLoadState(folder);
+	// Bots receive live updates but cannot fetch the user's dialog list.
+	if (state && _session->user()->isBot() && !state->pinnedRequestId) {
+		state->listReceived = state->pinnedReceived = true;
+		dialogsLoadFinish(folder);
+		if (!folder) {
+			_initialDialogs = InitialDialogs::FirstPage;
+		}
+		return;
+	}
 	if (!state) {
 		return;
 	} else if (state->requestId) {

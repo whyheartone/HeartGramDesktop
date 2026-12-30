@@ -459,16 +459,11 @@ HistoryInner::HistoryInner(
 		if (change.newId.peer == _peer->id) {
 			const auto old = FullMsgId(change.newId.peer, change.oldId);
 			_entrance.rekey(old, change.newId);
-			_extraSnapshots.remove(old);
 		}
 	}, lifetime());
 	_extraAnimation.init([=](crl::time now) {
 		update(_entrance.advance(now));
-		if (!_entrance.animating()) {
-			_extraSnapshots.clear();
-			return false;
-		}
-		return true;
+		return _entrance.animating();
 	});
 
 	refreshAboutView();
@@ -1634,47 +1629,16 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			QSize(width(), view->height()),
 			band, top, _visibleAreaTop, _visibleAreaBottom);
 		if (!frame) {
-			if (!_extraSnapshots.empty()) {
-				_extraSnapshots.remove(view->data()->fullId());
-			}
 			view->draw(p, context);
 			return;
 		}
-		if (frame->direct) {
-			p.save();
-			p.setOpacity(p.opacity() * frame->opacity);
-			p.setTransform(frame->transform, true);
-			auto local = context;
-			local.clip = QRect(0, 0, width(), view->height());
-			view->draw(p, local);
-			p.restore();
-			return;
-		}
-		// The message is drawn once into an image and only that image is
-		// moved and scaled while it animates, as Telegram's own reveal does.
-		auto &snapshot = _extraSnapshots[view->data()->fullId()];
-		if (snapshot.isNull() || snapshot.width() != width() * style::DevicePixelRatio() || snapshot.height() != view->height() * style::DevicePixelRatio()) {
-			const auto ratio = style::DevicePixelRatio();
-			snapshot = QImage(
-				QSize(width(), view->height()) * ratio,
-				QImage::Format_ARGB32_Premultiplied);
-			if (snapshot.isNull()) {
-				view->draw(p, context);
-				return;
-			}
-			snapshot.setDevicePixelRatio(ratio);
-			snapshot.fill(Qt::transparent);
-			auto q = QPainter(&snapshot);
-			auto copy = context;
-			copy.clip = QRect(0, 0, width(), view->height());
-			view->draw(q, copy);
-		}
-		p.save();
-		p.setOpacity(p.opacity() * frame->opacity);
-		p.setTransform(frame->transform, true);
-		p.setRenderHint(QPainter::SmoothPixmapTransform);
-		p.drawImage(0, 0, snapshot);
-		p.restore();
+		const auto size = QSize(width(), view->height());
+		_entrance.drawFrame(p, *frame, view->data()->fullId(), size,
+			style::DevicePixelRatio(), [&](QPainter &target) {
+				auto local = context;
+				local.clip = QRect(QPoint(), size);
+				view->draw(target, local);
+			});
 	};
 
 	const auto processPainted = [&](

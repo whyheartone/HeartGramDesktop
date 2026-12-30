@@ -9,6 +9,7 @@
 #include "history/history_item.h"
 
 #include <QtCore/QtMath>
+#include <QtGui/QImage>
 
 #include <array>
 #include <unordered_set>
@@ -18,6 +19,7 @@ namespace Extera::AnimatedMessages {
 namespace {
 
 struct Entry {
+	QImage snapshot;
 	QRect bounds;
 	crl::time start = 0;
 	bool gentle = false;
@@ -219,6 +221,20 @@ struct Controller::State {
 	crl::time now = 0;
 	bool painted = false;
 	crl::time nextStart = 0;
+	crl::time wall = 0;
+
+	void sample(crl::time tick) {
+		if (tick <= wall) {
+			return;
+		}
+		const auto delta = tick - wall;
+		wall = tick;
+		// Keep the display clock at normal refresh rates. A short decoding
+		// stall should not consume most of a reveal in a single paint.
+		now += (entries.empty() || delta >= 250)
+			? delta
+			: std::min<crl::time>(delta, 24);
+	}
 };
 
 Controller::Controller() : _state(std::make_unique<State>()) {
@@ -229,7 +245,8 @@ Controller::~Controller() = default;
 void Controller::rekey(FullMsgId oldId, FullMsgId newId) {
 	auto &entries = _state->entries;
 	if (const auto i = entries.find(oldId); i != end(entries)) {
-		auto entry = i->second;
+		auto entry = std::move(i->second);
+		entry.snapshot = QImage();
 		entries.erase(i);
 		entries[newId] = std::move(entry);
 	}
@@ -254,7 +271,58 @@ void Controller::mark(not_null<HistoryItem*> item) {
 void Controller::beginPaint(bool enabled) {
 	// Use a single clock sample even when painting a long list of media.
 	_state->enabled = enabled;
-	_state->now = crl::now();
+	_state->sample(crl::now());
+}
+
+void Controller::drawFrame(
+		QPainter &p,
+		const Frame &frame,
+		FullMsgId id,
+		QSize size,
+		int ratio,
+		Fn<void(QPainter&)> draw) {
+	auto &entries = _state->entries;
+	const auto i = entries.find(id);
+	auto image = QImage();
+	if (!frame.direct && i != entries.end()) {
+		auto &cached = i->second.snapshot;
+		const auto pixels = size * ratio;
+		if (cached.size() != pixels || cached.devicePixelRatio() != ratio) {
+			cached = QImage();
+			// Bound physical pixels across rows, including high-DPI displays.
+			auto budget = int64(24 * 1024 * 1024);
+			for (const auto &[key, other] : entries) {
+				budget -= other.snapshot.sizeInBytes();
+			}
+			if (int64(pixels.width()) * pixels.height() * 4 <= budget) {
+				image = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+				if (!image.isNull()) {
+					image.setDevicePixelRatio(ratio);
+					image.fill(Qt::transparent);
+					{
+						auto painter = QPainter(&image);
+						draw(painter);
+					}
+					// Rendering can cause a view to be rekeyed.
+					if (const auto current = entries.find(id); current != entries.end()) {
+						current->second.snapshot = image;
+					}
+				}
+			}
+		} else {
+			image = cached;
+		}
+	}
+	p.save();
+	p.setOpacity(p.opacity() * frame.opacity);
+	p.setTransform(frame.transform, true);
+	if (image.isNull()) {
+		draw(p);
+	} else {
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(0, 0, image);
+	}
+	p.restore();
 }
 
 void Controller::finishPaint() {
@@ -263,7 +331,9 @@ void Controller::finishPaint() {
 	}
 }
 
-QRegion Controller::advance(crl::time now) {
+QRegion Controller::advance(crl::time tick) {
+	_state->sample(tick);
+	const auto now = _state->now;
 	auto result = QRegion();
 	auto &entries = _state->entries;
 	for (auto i = entries.begin(); i != entries.end();) {
@@ -283,6 +353,9 @@ QRegion Controller::advance(crl::time now) {
 		} else {
 			// Only narrow the next repaint after clearing the whole row.
 			e.dateOnly = elapsed >= e.duration;
+			if (e.dateOnly) {
+				e.snapshot = QImage();
+			}
 			++i;
 		}
 	}
@@ -356,9 +429,9 @@ std::optional<Frame> Controller::messageFrame(
 			const auto distance = std::max(0, visibleBottom - top - size.height());
 			entry.start += 160 * distance / (visibleBottom - visibleTop);
 		}
-		entry.gentle = (!live && !opening) || entries.size() >= 6;
+		entry.gentle = !live && !opening;
 		if (entry.gentle) {
-			entry.duration = std::clamp(entry.duration / 2, 150, 320);
+			entry.duration = std::clamp(entry.duration / 2, 190, 320);
 			entry.dateDuration = 0;
 		}
 		if (!dateBand || !Bool(u"am_dates"_q)) {
@@ -385,7 +458,7 @@ std::optional<Frame> Controller::messageFrame(
 		return Frame{
 			.opacity = 0.05 + 0.95 * progress,
 			.transform = transform,
-			.direct = true,
+			.direct = (item->media() != nullptr),
 		};
 	}
 	// the plugin measures a phone-wide cell; here a bubble is much narrower
@@ -467,7 +540,7 @@ std::optional<Frame> Controller::messageFrame(
 		const auto keys = std::array<float64, 5>{ a1, a1, -a1, a1 * 0.5, 0. };
 		const auto position = t * 4.;
 		const auto index = std::min(int(position), 3);
-		const auto local = position - index;
+		const auto local = AccelerateDecelerate(position - index);
 		angle = keys[index] + (keys[index + 1] - keys[index]) * local;
 	}
 	const auto scale = scale0 + (1. - scale0) * t;

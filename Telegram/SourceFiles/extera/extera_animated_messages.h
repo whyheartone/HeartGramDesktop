@@ -3,6 +3,7 @@
 #include "base/basic_types.h"
 
 #include <crl/crl_time.h>
+#include <QtGui/QPainter>
 #include <QtGui/QRegion>
 #include <QtGui/QTransform>
 #include <optional>
@@ -40,6 +41,13 @@ public:
 		FullMsgId id,
 		int width,
 		int band) const;
+	void drawFrame(
+		QPainter &p,
+		const Frame &frame,
+		FullMsgId id,
+		QSize size,
+		int ratio,
+		Fn<void(QPainter&)> draw);
 	void finishPaint();
 	[[nodiscard]] QRegion advance(crl::time now);
 	[[nodiscard]] bool animating() const;

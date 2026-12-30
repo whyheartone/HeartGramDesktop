@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/fields/special_fields.h"
 #include "ui/widgets/buttons.h"
 #include "window/window_controller.h"
@@ -43,6 +44,124 @@ namespace {
 	static const auto RegExp = QRegularExpression("[^0-9]");
 	return value.replace(RegExp, QString());
 }
+
+class BotLoginStep final : public Step {
+public:
+	BotLoginStep(
+		QWidget *parent,
+		not_null<Main::Account*> account,
+		not_null<Data*> data)
+	: Step(parent, account, data)
+	, _token(this, st::introPassword, tr::lng_extera_bot_token()) {
+		setTitleText(tr::lng_extera_bot_login());
+		setDescriptionText(tr::lng_extera_bot_info());
+		setErrorCentered(true);
+		_token->setAccessibleName(tr::lng_extera_bot_token(tr::now));
+		_token->setInputMethodHints(Qt::ImhHiddenText
+			| Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
+		connect(_token, &Ui::PasswordInput::changed, [=] { hideError(); });
+		connect(_token, &Ui::PasswordInput::submitted, [=] { submit(); });
+	}
+
+	bool hasBack() const override {
+		return true;
+	}
+	void activate() override {
+		Step::activate();
+		_token->show();
+		setInnerFocus();
+	}
+	void setInnerFocus() override {
+		_token->setFocusFast();
+	}
+	void resizeEvent(QResizeEvent *e) override {
+		Step::resizeEvent(e);
+		_token->moveToLeft(contentLeft(), contentTop() + st::introStepFieldTop);
+	}
+	void cancelled() override {
+		_timeout.cancel();
+		if (_request) {
+			api().request(base::take(_request)).cancel();
+		}
+		_token->setText(QString());
+	}
+	void finished() override {
+		cancelled();
+		Step::finished();
+	}
+	void submit() override {
+		if (_request || isHidden() || account().maybeSession()) {
+			return;
+		}
+		const auto token = _token->getLastText().trimmed();
+		static const auto pattern = QRegularExpression(
+			uR"(^([1-9][0-9]{0,18}):[A-Za-z0-9_-]{20,128}$)"_q);
+		const auto id = pattern.match(token).captured(1).toLongLong();
+		if (id <= 0 || _token->getLastText().size() > 192) {
+			_token->showError();
+			showError(tr::lng_extera_bot_invalid());
+			return;
+		}
+		for (const auto &[index, other] : Core::App().domain().accounts()) {
+			if (const auto session = other->maybeSession()) {
+				if (other->mtp().environment() == account().mtp().environment()
+					&& session->userId().bare == uint64(id)) {
+					_token->setText(QString());
+					showError(tr::lng_extera_bot_active());
+					return;
+				}
+			}
+		}
+		cancelNearestDcRequest();
+		_token->setText(QString());
+		_token->setEnabled(false);
+		setDescriptionText(tr::lng_extera_bot_busy());
+		_timeout.callOnce(30000);
+		_request = api().request(MTPauth_ImportBotAuthorization(
+			MTP_int(0),
+			MTP_int(ApiId),
+			MTP_string(ApiHash),
+			MTP_string(token)
+		)).done([=](const MTPauth_Authorization &auth) {
+			_timeout.cancel();
+			_request = 0;
+			if (account().maybeSession()) {
+				return;
+			}
+			if (auth.type() == mtpc_auth_authorization) {
+				const auto &user = auth.c_auth_authorization().vuser();
+				if (user.type() == mtpc_user && user.c_user().is_self()
+					&& user.c_user().is_bot()
+					&& user.c_user().vid().v == id) {
+					finish(user);
+					return;
+				}
+			}
+			account().logOut();
+		}).fail([=](const MTP::Error &error) {
+			failed(error.type() == u"ACCESS_TOKEN_INVALID"_q
+				|| error.type() == u"ACCESS_TOKEN_EXPIRED"_q);
+		}).handleFloodErrors().send();
+	}
+
+private:
+	void failed(bool invalid) {
+		_timeout.cancel();
+		_request = 0;
+		setDescriptionText(tr::lng_extera_bot_info());
+		_token->setEnabled(true);
+		setInnerFocus();
+		showError(invalid ? tr::lng_extera_bot_invalid() : tr::lng_extera_bot_failed());
+	}
+	object_ptr<Ui::PasswordInput> _token;
+	mtpRequestId _request = 0;
+	base::Timer _timeout{ [this] {
+		if (_request) {
+			api().request(base::take(_request)).cancel();
+			failed(false);
+		}
+	} };
+};
 
 } // namespace
 
@@ -108,25 +227,37 @@ QString PhoneWidget::accessibilityName() {
 }
 
 void PhoneWidget::setupQrLogin() {
-	const auto qrLogin = Ui::CreateChild<Ui::LinkButton>(
-		this,
-		tr::lng_phone_to_qr(tr::now));
-	qrLogin->show();
-
-	DEBUG_LOG(("PhoneWidget.qrLogin link created and shown."));
-
-	rpl::combine(
-		sizeValue(),
-		qrLogin->widthValue()
-	) | rpl::on_next([=](QSize size, int qrLoginWidth) {
-		qrLogin->moveToLeft(
-			(size.width() - qrLoginWidth) / 2,
-			contentTop() + st::introQrLoginLinkTop);
-	}, qrLogin->lifetime());
-
-	qrLogin->setClickedCallback([=] {
-		goNextOrBack<QrWidget>();
+	const auto allowBot = account().mtp().environment() == MTP::Environment::Production
+		&& ranges::any_of(Core::App().domain().accounts(), [](const auto &entry) {
+			return entry.second->maybeSession() != nullptr;
+		});
+	const auto qr = Ui::CreateChild<Ui::LinkButton>(
+		this, allowBot ? u"QR"_q : tr::lng_phone_to_qr(tr::now));
+	qr->setAccessibleName(tr::lng_phone_to_qr(tr::now));
+	qr->setClickedCallback([=] {
+		if (!_sentRequest) {
+			goNextOrBack<QrWidget>();
+		}
 	});
+	const auto bot = allowBot ? Ui::CreateChild<Ui::LinkButton>(
+		this, tr::lng_extera_bot_login(tr::now)) : nullptr;
+	if (bot) {
+		bot->setClickedCallback([=] {
+			if (!_sentRequest) {
+				goNext<BotLoginStep>();
+			}
+		});
+	}
+	sizeValue() | rpl::on_next([=](QSize size) {
+		const auto gap = st::normalFont->height * 2;
+		const auto width = qr->width() + (bot ? gap + bot->width() : 0);
+		const auto left = (size.width() - width) / 2;
+		const auto top = contentTop() + st::introQrLoginLinkTop;
+		qr->moveToLeft(left, top);
+		if (bot) {
+			bot->moveToLeft(left + qr->width() + gap, top);
+		}
+	}, qr->lifetime());
 }
 
 void PhoneWidget::resizeEvent(QResizeEvent *e) {

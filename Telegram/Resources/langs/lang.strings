@@ -9752,6 +9752,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_extera_title" = "exDesktop Settings";
 "lng_extera_categories" = "Categories";
+"lng_extera_bot_login" = "Log in as a bot";
+"lng_extera_bot_info" = "Use the token from @BotFather. Only use your own bot. Previous chats are unavailable.";
+"lng_extera_bot_token" = "Bot token";
+"lng_extera_bot_invalid" = "Check the token from @BotFather.";
+"lng_extera_bot_failed" = "Could not log in. Try again later.";
+"lng_extera_bot_active" = "This bot is already signed in.";
+"lng_extera_bot_busy" = "Connecting…";
+"lng_extera_bot_tools" = "Bot links";
+"lng_extera_bot_copy_id" = "Copy ID";
+"lng_extera_bot_copied" = "Bot ID copied";
+"lng_extera_bot_payload" = "Start parameter (optional)";
 "lng_extera_sources" = "Projects and credits";
 "lng_extera_links" = "Links";
 "lng_extera_general" = "General";

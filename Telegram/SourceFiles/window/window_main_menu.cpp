@@ -96,6 +96,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/telegram_helpers.h"
 #include "ayu/features/project_badges/project_badges.h"
 #include "boxes/abstract_box.h"
+#include "ui/layers/generic_box.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
+#include "styles/style_layers.h"
+#include "styles/style_widgets.h"
+#include <QtCore/QRegularExpression>
 #include "styles/style_ayu_icons.h"
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_main.h"
@@ -804,6 +810,44 @@ void MainMenu::setupMenu() {
 				Info::Stories::MakeMyProfile(controller->session().user()));
 		});
 		tag("profile");
+		if (controller->session().user()->isBot()) {
+			addAction(tr::lng_extera_bot_tools(), { &st::menuIconChannel }
+			)->setClickedCallback([=] {
+				const auto id = QString::number(controller->session().userId().bare);
+				const auto name = controller->session().user()->username();
+				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					box->setTitle(tr::lng_extera_bot_tools());
+					box->addRow(object_ptr<Ui::FlatLabel>(
+						box,
+						rpl::single((name.isEmpty() ? QString() : u"@"_q + name + u"\n"_q)
+							+ u"ID "_q + id),
+						st::boxLabel))->setSelectable(true);
+					if (!name.isEmpty()) {
+						const auto field = box->addRow(object_ptr<Ui::InputField>(
+							box,
+							st::defaultInputField,
+							tr::lng_extera_bot_payload()));
+						box->addButton(tr::lng_context_copy_link(), [=] {
+							const auto value = field->getLastText().trimmed();
+							static const auto valid = QRegularExpression(
+								u"^[A-Za-z0-9_-]{0,64}$"_q);
+							if (!valid.match(value).hasMatch()) {
+								field->showError();
+								return;
+							}
+							QGuiApplication::clipboard()->setText(u"https://t.me/"_q
+								+ name + (value.isEmpty() ? QString() : u"?start="_q + value));
+							controller->showToast(tr::lng_username_copied(tr::now));
+						});
+					}
+					box->addButton(tr::lng_extera_bot_copy_id(), [=] {
+						QGuiApplication::clipboard()->setText(id);
+						controller->showToast(tr::lng_extera_bot_copied(tr::now));
+					});
+					box->addLeftButton(tr::lng_close(), [=] { box->closeBox(); });
+				}));
+			});
+		}
 
 		if (settings.showBotsInDrawer())
 		SetupMenuBots(_menu, controller);
