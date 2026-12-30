@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/fields/special_fields.h"
@@ -229,7 +230,7 @@ QString PhoneWidget::accessibilityName() {
 void PhoneWidget::setupQrLogin() {
 	const auto allowBot = account().mtp().environment() == MTP::Environment::Production
 		&& ranges::any_of(Core::App().domain().accounts(), [](const auto &entry) {
-			return entry.second->maybeSession() != nullptr;
+			return entry.account->maybeSession() != nullptr;
 		});
 	const auto qr = Ui::CreateChild<Ui::LinkButton>(
 		this, allowBot ? u"QR"_q : tr::lng_phone_to_qr(tr::now));
