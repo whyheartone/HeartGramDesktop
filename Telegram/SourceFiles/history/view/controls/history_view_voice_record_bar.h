@@ -163,6 +163,7 @@ private:
 
 	void stop(bool send);
 	void pauseFullRecord();
+	void confirmOrSend(VoiceToSend data);
 	void stopRecording(StopType type, bool ttlBeforeHide = false);
 	void visibilityAnimate(bool show, Fn<void()> &&callback);
 

@@ -3578,6 +3578,38 @@ Ui::RoundVideoResult VoiceRecordBar::mergeWithResumePrefix(
 	};
 }
 
+void VoiceRecordBar::confirmOrSend(VoiceToSend data) {
+	if (data.bytes.isEmpty()) {
+		return;
+	}
+	const auto &settings = AyuSettings::getInstance();
+	const auto video = data.video;
+	if (!(video ? settings.roundConfirmation() : settings.voiceConfirmation())) {
+		_sendVoiceRequests.fire(std::move(data));
+		return;
+	}
+
+	// Keep this recording, not the mutable buffer used by the next one.
+	// All copies of the dialog callback consume the same pending send.
+	const auto pending = std::make_shared<VoiceToSend>(std::move(data));
+	const auto preview = (pending->preview.get() != nullptr);
+	_show->showBox(Ui::MakeConfirmBox({
+		.text = (video
+			? tr::ayu_ConfirmationRound()
+			: tr::ayu_ConfirmationVoice()),
+		.confirmed = crl::guard(this, [=](Fn<void()> &&close) {
+			auto message = base::take(*pending);
+			if (!message.bytes.isEmpty()
+				&& (!preview || (message.preview.get()
+					&& message.preview.get() == _listen.get()))) {
+				_sendVoiceRequests.fire(std::move(message));
+			}
+			close();
+		}),
+		.confirmText = tr::lng_send_button(),
+	}));
+}
+
 void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 	using namespace ::Media::Capture;
 	if (type == StopType::Cancel) {
@@ -3700,36 +3732,8 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 								: 0),
 						};
 
-						auto sendRoundCallback = crl::guard(
-							this,
-							[=, this](Fn<void()> &&close)
-							{
-								_sendVoiceRequests.fire({
-									.bytes = data.content,
-									//.waveform = {},
-									.duration = data.duration,
-									.options = options,
-									.video = true,
-								});
-								close();
-							});
-
-						const auto &settings = AyuSettings::getInstance();
-						if (settings.roundConfirmation()) {
-							_show->showBox(Ui::MakeConfirmBox(
-								{
-									.text = tr::ayu_ConfirmationRound(),
-									.confirmed = std::move(sendRoundCallback),
-									.confirmText = tr::lng_send_button()
-								}));
-						} else {
-							sendRoundCallback([]
-							{
-							});
-						}
-						_sendVoiceRequests.fire({
+						confirmOrSend({
 							.bytes = data.content,
-							//.waveform = {},
 							.duration = data.duration,
 							.options = options,
 							.video = true,
@@ -3738,6 +3742,9 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 					}
 				});
 			});
+			// The round recorder already owns the audio stream.
+			instance()->stop();
+			return;
 		}
 		instance()->stop(crl::guard(&_resultGuard, [=](Result &&data) {
 			_pausedRawDuration = 0;
@@ -3759,33 +3766,7 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 					: 0),
 			};
 
-			auto sendVoiceCallback = crl::guard(
-				this,
-				[=, this](Fn<void()> &&close)
-				{
-					_sendVoiceRequests.fire({
-						.bytes = _data.content,
-						.waveform = _data.waveform,
-						.duration = _data.duration,
-						.options = options,
-					});
-					close();
-				});
-
-			const auto &settings = AyuSettings::getInstance();
-			if (settings.voiceConfirmation()) {
-				_show->showBox(Ui::MakeConfirmBox(
-					{
-						.text = tr::ayu_ConfirmationVoice(),
-						.confirmed = std::move(sendVoiceCallback),
-						.confirmText = tr::lng_send_button()
-					}));
-			} else {
-				sendVoiceCallback([]
-				{
-				});
-			}
-			_sendVoiceRequests.fire({
+			confirmOrSend({
 				.bytes = _data.content,
 				.waveform = _data.waveform,
 				.duration = _data.duration,
@@ -3903,37 +3884,7 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			});
 		}
 
-		const auto video = !_data.minithumbs.isNull();
-		const auto &settings = AyuSettings::getInstance();
-		auto sendVoiceCallback = crl::guard(
-			this,
-			[=, this](Fn<void()> &&close)
-			{
-				_sendVoiceRequests.fire({
-					.bytes = _data.content,
-					.waveform = _data.waveform,
-					.duration = _data.duration,
-					.options = options,
-					.video = video,
-				});
-				close();
-			});
-
-		if (video ? settings.roundConfirmation() : settings.voiceConfirmation()) {
-			_show->showBox(Ui::MakeConfirmBox(
-				{
-					.text = (video
-						? tr::ayu_ConfirmationRound()
-						: tr::ayu_ConfirmationVoice()),
-					.confirmed = std::move(sendVoiceCallback),
-					.confirmText = tr::lng_send_button()
-				}));
-		} else {
-			sendVoiceCallback([]
-			{
-			});
-		}
-		_sendVoiceRequests.fire({
+		confirmOrSend({
 			.bytes = _data.content,
 			.waveform = _data.waveform,
 			.duration = _data.duration,
