@@ -161,6 +161,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"forward_count"_q, false },
 		{ u"hide_share_button"_q, false },
 		{ u"menu_repeat"_q, false },
+		{ u"menu_hidden_actions"_q, QString() },
 		{ u"menu_quick_row"_q, false },
 		{ u"menu_plugins"_q, 1 },
 		{ u"menu_quick_items"_q, u"reply,delete,copy,edit"_q },

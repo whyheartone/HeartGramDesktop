@@ -1,4 +1,5 @@
 #include "ayu/ayu_ui_settings.h"
+#include "ayu/utils/qt_key_modifiers_extended.h"
 #include "extera/extera_plugins_ui.h"
 #include "base/event_filter.h"
 
@@ -1967,7 +1968,14 @@ void AddChatMenuItems(
 
 void AddMessageMenuItems(
 		not_null<Ui::PopupMenu*> menu,
-		not_null<HistoryItem*> item) {
+		not_null<HistoryItem*> item,
+		bool extended) {
+	const auto mode = Extera::Int(u"menu_plugins"_q);
+	const auto show = (mode == 1)
+		|| (mode == 2 && (extended || base::IsExtendedContextMenuModifierPressed()));
+	if (!show || !item->isRegular()) {
+		return;
+	}
 	static auto last = QPointer<QWidget>();
 	if (last == menu.get()) {
 		return;

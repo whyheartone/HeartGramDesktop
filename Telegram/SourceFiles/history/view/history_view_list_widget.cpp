@@ -4944,14 +4944,12 @@ void ListWidget::showContextMenu(
 	}
 
 	_menu = FillContextMenu(this, request);
+	Extera::ApplyMessageMenuSettings(
+		_menu.get(),
+		e->reason() != QContextMenuEvent::Keyboard);
 	if (_menu->empty()) {
 		_menu = nullptr;
 		return;
-	}
-
-	// Keep keyboard-accessible actions instead of the pointer-only strip.
-	if (e->reason() != QContextMenuEvent::Keyboard) {
-		Extera::ApplyQuickActions(_menu.get());
 	}
 	using namespace HistoryView::Reactions;
 	const auto desiredPosition = e->globalPos();

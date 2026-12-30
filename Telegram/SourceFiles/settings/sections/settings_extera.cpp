@@ -1047,6 +1047,44 @@ void PaintAppIcon(QPainter &p, const QImage &image, QRect rect) {
 	p.restore();
 }
 
+void ShowMessageActionsBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		const auto key = u"menu_hidden_actions"_q;
+		box->setWidth(st::boxWideWidth);
+		box->setTitle(tr::lng_extera_message_actions());
+		const auto list = box->addRow(
+			object_ptr<Ui::VerticalLayout>(box),
+			style::margins());
+		for (const auto &id : Extera::QuickActionIds()) {
+			const auto button = list->add(Settings::CreateButtonWithIcon(
+				list,
+				rpl::single(Extera::QuickActionTitle(id)),
+				st::settingsButton,
+				{ Extera::QuickActionIcon(id) }));
+			button->toggleOn(Config().stringChanges(key) | rpl::map([=](const QString &value) {
+				return !value.split(',', Qt::SkipEmptyParts).contains(id);
+			}));
+			button->toggledChanges() | rpl::on_next([=](bool visible) {
+				auto hidden = Extera::String(key).split(',', Qt::SkipEmptyParts);
+				if (hidden.contains(id) != visible) {
+					return;
+				}
+				if (visible) {
+					hidden.removeAll(id);
+				} else {
+					hidden.push_back(id);
+				}
+				Config().setString(key, hidden.join(','));
+			}, button->lifetime());
+		}
+		Ui::AddDividerText(list, tr::lng_extera_message_actions_about());
+		box->addLeftButton(tr::lng_signin_reset(), [=] {
+			Config().setString(key, QString());
+		});
+		box->addButton(tr::lng_box_done(), [=] { box->closeBox(); });
+	}));
+}
+
 void ShowQuickActionsBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		constexpr auto kLimit = 5;
@@ -2752,13 +2790,14 @@ void BuildChatMenu(SectionBuilder &builder) {
 	builder.addSkip();
 	builder.addSubsectionTitle(tr::lng_extera_message_menu());
 	builder.card([&] {
-		AddSwitchGroup(
-			builder,
-			u"message_menu"_q,
-			tr::lng_extera_message_menu,
-			{
-				{ u"menu_repeat"_q, &tr::lng_extera_menu_repeat },
-			});
+		const auto controller = builder.controller();
+		builder.addButton({
+			.id = u"extera/message_menu"_q,
+			.title = tr::lng_extera_message_actions(),
+			.st = &st::settingsButtonNoIcon,
+			.onClick = [=] { ShowMessageActionsBox(controller); },
+			.keywords = { u"menu"_q },
+		});
 		AddToggle(
 			builder,
 			u"menu_quick_row"_q,
@@ -2766,7 +2805,6 @@ void BuildChatMenu(SectionBuilder &builder) {
 			{ u"menu"_q },
 			tr::lng_extera_quick_actions_about_toggle(),
 			true);
-		const auto controller = builder.controller();
 		builder.addButton({
 			.id = u"extera/menu_quick_items"_q,
 			.title = tr::lng_extera_quick_actions_buttons(),

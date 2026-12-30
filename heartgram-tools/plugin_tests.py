@@ -595,6 +595,39 @@ class Consumer(BasePlugin):
             self.assertEqual(masks[-1], 0)
             self.assertFalse(call("typing_hook", peer=-7, topic=12))
 
+    def test_petpet_menu_switches_and_stale_click(self):
+        from base_plugin import MenuItemData, MenuItemType
+        from ui.settings import Switch
+        other, pet = self.hook_fixture("petpet")
+        seen = []
+        context = dict(account=8, peer=13, self_id=33)
+        menus = {"message": MenuItemType.MESSAGE_CONTEXT_MENU,
+                 "profile": MenuItemType.PROFILE_ACTION_MENU,
+                 "chat": MenuItemType.CHAT_ACTION_MENU}
+        def visible(where):
+            return [item["id"] for item in call("menu_list", type=str(menus[where]), context=context)]
+        for where, kind in menus.items():
+            pet.add_menu_item(MenuItemData(kind, "Petpet", item_id="petpet_" + where,
+                                           on_click=lambda ctx: seen.append(ctx["peer"])))
+        other.set_setting("enable_profile_menu", False)  # unrelated plugin owns this key
+        other.add_menu_item(MenuItemData(menus["profile"], "Other", item_id="other_profile"))
+        pet.create_settings = lambda: [Switch("enable_" + k + "_menu", k, True) for k in menus]
+        self.assertEqual([x["value"] for x in call("settings", id="petpet")], [True, False, False])
+        self.assertEqual(visible("profile"), ["other_profile"])
+        self.assertEqual(visible("chat"), [])
+        self.assertIn("petpet_message", visible("message"))
+        self.assertTrue(call("menu_click", id="petpet_message", context=context))
+        pet.set_setting("enable_message_menu", False)
+        self.assertNotIn("petpet_message", visible("message"))
+        self.assertFalse(call("menu_click", id="petpet_message", context=context))
+        self.assertEqual(seen, [13])
+        for where in ("profile", "chat"):
+            pet.set_setting("enable_" + where + "_menu", True)
+            self.assertIn("petpet_" + where, visible(where))
+        host._settings_cache.pop("petpet")
+        self.assertIn("petpet_chat", visible("chat"))
+        self.assertNotIn("petpet_message", visible("message"))
+
     def test_menu_conditions_aliases_stale_tokens_and_accounts(self):
         from base_plugin import MenuItemData
         first, second = self.hook_fixture("second_test")

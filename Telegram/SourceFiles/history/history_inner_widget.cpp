@@ -4154,12 +4154,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	if (leaderOrSelf
 		&& leaderOrSelf->isRegular()
 		&& _selected.empty()) {
-		const auto mode = Extera::Int(u"menu_plugins"_q);
-		const auto extended = base::IsExtendedContextMenuModifierPressed()
-			|| (e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier));
-		if (mode == 1 || (mode == 2 && extended)) {
-			Extera::Plugins::AddMessageMenuItems(_menu.get(), leaderOrSelf);
-		}
+		Extera::Plugins::AddMessageMenuItems(
+			_menu.get(),
+			leaderOrSelf,
+			e->modifiers().testFlag(Qt::ShiftModifier)
+				|| e->modifiers().testFlag(Qt::ControlModifier));
 	}
 	if (hasWhoReactedItem) {
 		HistoryView::AddWhoReactedAction(
@@ -4213,13 +4212,12 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		}
 	}
 
+	Extera::ApplyMessageMenuSettings(
+		_menu.get(),
+		e->reason() != QContextMenuEvent::Keyboard);
 	if (_menu->empty()) {
 		_menu = nullptr;
 		return;
-	}
-	// Keep keyboard-accessible actions instead of the pointer-only strip.
-	if (e->reason() != QContextMenuEvent::Keyboard) {
-		Extera::ApplyQuickActions(_menu.get());
 	}
 	using namespace HistoryView::Reactions;
 	const auto desiredPosition = e->globalPos();

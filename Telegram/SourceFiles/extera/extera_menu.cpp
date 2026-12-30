@@ -13,6 +13,7 @@
 #include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/menu/menu_item_base.h"
 #include "ui/painter.h"
+#include "ui/text/text_utilities.h"
 #include "ui/abstract_button.h"
 #include "styles/style_chat.h"
 #include "styles/style_settings.h"
@@ -139,7 +140,11 @@ struct QuickEntry {
 
 [[nodiscard]] const std::vector<QuickEntry> &QuickEntries() {
 	static const auto result = std::vector<QuickEntry>{
-		{ u"reply"_q, { tr::lng_context_reply_msg }, &st::menuIconReply },
+		{
+			u"reply"_q,
+			{ tr::lng_context_reply_msg, tr::lng_context_quote_and_reply, tr::lng_context_reply_to_task },
+			&st::menuIconReply,
+		},
 		{ u"delete"_q, { tr::lng_context_delete_msg }, &st::menuIconDelete },
 		{
 			u"copy"_q,
@@ -314,8 +319,55 @@ const style::icon *QuickActionIcon(const QString &id) {
 	return nullptr;
 }
 
-void ApplyQuickActions(not_null<Ui::PopupMenu*> menu) {
-	if (!Bool(u"menu_quick_row"_q)) {
+namespace {
+
+void RemoveExtraSeparators(not_null<Ui::PopupMenu*> menu) {
+	auto previousSeparator = true;
+	for (auto i = 0; i < int(menu->items().size());) {
+		const auto separator = menu->items()[i]->isSeparator();
+		if (separator && previousSeparator) {
+			menu->removeAction(i);
+			continue;
+		}
+		previousSeparator = separator;
+		++i;
+	}
+	if (!menu->empty() && menu->items().back()->isSeparator()) {
+		menu->removeAction(int(menu->items().size()) - 1);
+	}
+}
+
+[[nodiscard]] bool MatchesEntry(const QuickEntry &entry, const QString &text) {
+	return ranges::any_of(entry.labels, [&](const tr::phrase<> &label) {
+		const auto title = label(tr::now);
+		return text == title
+			|| (title.contains('&') && text == Ui::Text::FixAmpersandInAction(title));
+	});
+}
+
+} // namespace
+
+void ApplyMessageMenuSettings(
+		not_null<Ui::PopupMenu*> menu,
+		bool allowQuickRow) {
+	const auto hidden = String(u"menu_hidden_actions"_q).split(',', Qt::SkipEmptyParts);
+	if (!hidden.isEmpty()) {
+		for (auto i = int(menu->items().size()); i > 0; --i) {
+			const auto &action = menu->items()[i - 1];
+			if (action->isSeparator() || action->hasSubmenu()) {
+				continue;
+			}
+			const auto text = action->text();
+			if (ranges::any_of(QuickEntries(), [&](const QuickEntry &entry) {
+				return hidden.contains(entry.id) && MatchesEntry(entry, text);
+			})) {
+				menu->removeAction(i - 1);
+			}
+		}
+		RemoveExtraSeparators(menu);
+	}
+	// The shortcut strip is pointer-only. Keep visible keyboard actions as rows.
+	if (!allowQuickRow || !Bool(u"menu_quick_row"_q)) {
 		return;
 	}
 	const auto ids = String(u"menu_quick_items"_q).split(
@@ -340,11 +392,7 @@ void ApplyQuickActions(not_null<Ui::PopupMenu*> menu) {
 				continue;
 			}
 			const auto text = action->text();
-			const auto matches = ranges::any_of(entry->labels, [&](
-					const tr::phrase<> &label) {
-				return text == label(tr::now);
-			});
-			if (matches) {
+			if (MatchesEntry(*entry, text)) {
 				found.push_back({ action.get(), entry->icon, text });
 				break;
 			}
@@ -374,16 +422,7 @@ void ApplyQuickActions(not_null<Ui::PopupMenu*> menu) {
 				entry.label);
 		}
 	}
-	auto previousSeparator = true;
-	for (auto i = 0; i < int(menu->items().size());) {
-		const auto separator = menu->items()[i]->isSeparator();
-		if (separator && previousSeparator) {
-			menu->removeAction(i);
-			continue;
-		}
-		previousSeparator = separator;
-		++i;
-	}
+	RemoveExtraSeparators(menu);
 	if (!menu->empty() && !menu->items().back()->isSeparator()) {
 		menu->addSeparator(&st::expandedMenuSeparator);
 	}

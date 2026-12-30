@@ -10008,6 +10008,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_extera_forward_count" = "Show Forward Count";
 "lng_extera_hide_share" = "Hide Side \"Share\" Button";
 "lng_extera_message_menu" = "Message Menu";
+"lng_extera_message_actions" = "Message Menu Items";
+"lng_extera_message_actions_about" = "Hidden actions are also hidden from the quick actions bar. Your button order is preserved.";
 "lng_extera_menu_copy_photo" = "Copy Photo";
 "lng_extera_menu_save" = "Save";
 "lng_extera_menu_repeat" = "Repeat";

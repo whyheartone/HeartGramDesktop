@@ -24,7 +24,7 @@ void AddMessageMenuActions(
 	not_null<HistoryItem*> item,
 	not_null<Window::SessionController*> controller);
 
-void ApplyQuickActions(not_null<Ui::PopupMenu*> menu);
+void ApplyMessageMenuSettings(not_null<Ui::PopupMenu*> menu, bool allowQuickRow);
 [[nodiscard]] QStringList QuickActionIds();
 [[nodiscard]] QString QuickActionTitle(const QString &id);
 [[nodiscard]] const style::icon *QuickActionIcon(const QString &id);

@@ -36,6 +36,7 @@ void AddChatMenuItems(
 
 void AddMessageMenuItems(
 	not_null<Ui::PopupMenu*> menu,
-	not_null<HistoryItem*> item);
+	not_null<HistoryItem*> item,
+	bool extended = false);
 
 } // namespace Extera::Plugins

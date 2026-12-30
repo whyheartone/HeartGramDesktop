@@ -74,6 +74,10 @@ def _save_settings(plugin_id, values):
 
 
 def get_setting(plugin_id, key, default=None):
+    # Petpet registers all three actions at load time. Keep desktop's
+    # defaults consistent in its settings, callbacks and menu previews.
+    if plugin_id == "petpet" and key in ("enable_chat_menu", "enable_profile_menu"):
+        default = False
     with _lock:
         return _load_settings(plugin_id).get(key, default)
 
@@ -412,6 +416,20 @@ def _menu_type(value):
     return {"main_menu": "drawer_menu", "chat_context": "message_context_menu"}.get(name, name)
 
 
+_PETPET_MENU_SWITCHES = {
+    "message_context_menu": "enable_message_menu",
+    "chat_action_menu": "enable_chat_menu",
+    "profile_action_menu": "enable_profile_menu",
+}
+
+
+def _menu_visible(plugin_id, menu_type):
+    if plugin_id != "petpet":
+        return True
+    key = _PETPET_MENU_SWITCHES.get(menu_type)
+    return not key or bool(get_setting(plugin_id, key, True))
+
+
 def _menu_list(args):
     if _safe_mode:
         return []
@@ -420,7 +438,8 @@ def _menu_list(args):
     result = []
     for item_id, (plugin_id, data, token) in list(_menu_items.items()):
         record = _records.get(plugin_id)
-        if not record or not record.instance or _menu_type(data.menu_type) != wanted:
+        if (not record or not record.instance or _menu_type(data.menu_type) != wanted
+                or not _menu_visible(plugin_id, wanted)):
             continue
         try:
             if not _hooks.matches(data.condition, context):
@@ -443,7 +462,10 @@ def _menu_click(args):
     record = _records.get(entry[0])
     if not record or not record.instance:
         return False
-    context = _events.menu_context(args.get("context") or {}, _menu_type(entry[1].menu_type))
+    menu_type = _menu_type(entry[1].menu_type)
+    if not _menu_visible(entry[0], menu_type):
+        return False
+    context = _events.menu_context(args.get("context") or {}, menu_type)
     if not _hooks.matches(entry[1].condition, context):
         return False
     try:
