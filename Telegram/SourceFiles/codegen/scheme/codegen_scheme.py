@@ -96,6 +96,10 @@ generate({
 
   'dumpToText': {
     'include': 'mtproto/details/mtproto_dump_to_text.h',
+    'hiddenValues': [
+      'agent.connect.key',
+      'auth.importBotAuthorization.bot_auth_token',
+    ],
   },
 
 })

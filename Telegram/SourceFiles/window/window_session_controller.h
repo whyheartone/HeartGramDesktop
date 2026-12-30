@@ -69,6 +69,7 @@ class FormController;
 namespace Ui {
 class LayerWidget;
 class ChatStyle;
+enum class ChatSurface : uchar;
 class ChatTheme;
 struct ChatThemeKey;
 struct ChatPaintContext;
@@ -106,6 +107,7 @@ class CachedIconFactory;
 } // namespace HistoryView::Reactions
 
 namespace Settings {
+class BuyStarsHandler;
 struct HighlightArgs;
 } // namespace Settings
 
@@ -535,8 +537,8 @@ public:
 
 	void showEditPeerBox(PeerData *peer);
 
-	void enableGifPauseReason(GifPauseReason reason);
-	void disableGifPauseReason(GifPauseReason reason);
+	[[nodiscard]] rpl::lifetime pauseGifs(GifPauseReason reason);
+	void setRoundPlayingGifsPaused(bool paused);
 	rpl::producer<> gifPauseLevelChanged() const {
 		return _gifPauseLevelChanged.events();
 	}
@@ -717,7 +719,12 @@ public:
 		const Data::CloudTheme &data,
 		const Data::WallPaper &paper,
 		Data::CloudThemeType type);
-	void setChatStyleTheme(const std::shared_ptr<Ui::ChatTheme> &theme);
+	void setChatStyleTheme(
+		const std::shared_ptr<Ui::ChatTheme> &theme,
+		Ui::ChatSurface surface = {});
+	[[nodiscard]] std::shared_ptr<Ui::ChatTheme> chatStyleTheme() const {
+		return _chatStyleTheme.lock();
+	}
 	void clearCachedChatThemes();
 	void pushLastUsedChatTheme(const std::shared_ptr<Ui::ChatTheme> &theme);
 	[[nodiscard]] not_null<Ui::ChatTheme*> currentChatTheme() const;
@@ -744,7 +751,8 @@ public:
 		bool afterReload = false);
 
 	[[nodiscard]] Ui::ChatPaintContext preparePaintContext(
-		Ui::ChatPaintContextArgs &&args);
+		Ui::ChatPaintContextArgs &&args,
+		const Ui::ChatStyle *style = nullptr);
 	[[nodiscard]] not_null<const Ui::ChatStyle*> chatStyle() const {
 		return _chatStyle.get();
 	}
@@ -780,6 +788,7 @@ public:
 		-> std::unique_ptr<HistoryView::SubsectionTabs>;
 	void dropSubsectionTabs();
 
+	void showStarsTopUp();
 	void showStarGiftAuction(const QString &slug);
 	void showStarGiftAuction(uint64 giftId);
 
@@ -816,6 +825,8 @@ private:
 	void setupShortcuts();
 	void setupScreenshotProtection();
 	void checkOpenedFilter();
+	void enableGifPauseReason(GifPauseReason reason);
+	void disableGifPauseReason(GifPauseReason reason);
 	void suggestArchiveAndMute();
 	void activateFirstChatsFilter();
 	void applyActiveChatsFilter(FilterId id);
@@ -840,6 +851,7 @@ private:
 	void setupPremiumToast();
 
 	void pushDefaultChatBackground();
+	void refreshDefaultChatBubbles();
 	void cacheChatTheme(
 		CachedThemeKey key,
 		const Data::CloudTheme &data,
@@ -897,8 +909,10 @@ private:
 	rpl::variable<bool> _mainWidgetShown = false;
 	std::unique_ptr<FiltersMenu> _filters;
 
+	base::flat_map<GifPauseReason, int> _gifPauseCounts;
 	GifPauseReasons _gifPauseReasons = 0;
 	rpl::event_stream<> _gifPauseLevelChanged;
+	rpl::lifetime _roundPlayingPause;
 
 	// Depends on _gifPause*.
 	const std::unique_ptr<ChatHelpers::TabbedSelector> _tabbedSelector;
@@ -962,6 +976,7 @@ private:
 	std::unique_ptr<HistoryView::SubsectionTabs> _savedSubsectionTabs;
 	rpl::lifetime _savedSubsectionTabsLifetime;
 
+	std::unique_ptr<Settings::BuyStarsHandler> _buyStars;
 	rpl::lifetime _starGiftAuctionLifetime;
 	rpl::lifetime _showCloudPasswordLifetime;
 

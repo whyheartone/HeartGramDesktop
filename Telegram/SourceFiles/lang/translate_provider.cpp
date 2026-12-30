@@ -47,7 +47,8 @@ base::options::option<QString> OptionTranslateUrlTemplate({
 namespace Ui {
 
 std::unique_ptr<TranslateProvider> CreateTranslateProvider(
-		not_null<Main::Session*> session) {
+		not_null<Main::Session*> session,
+		Fn<QString()> ref) {
 	if (Extera::Int(u"translate_provider"_q) == 1) {
 		return CreateUrlTranslateProvider(u"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%t&dt=t&q=%q"_q);
 	}
@@ -69,7 +70,7 @@ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 	case TranslationProvider::Telegram:
 		break;
 	}
-	return CreateMTProtoTranslateProvider(session);
+	return CreateMTProtoTranslateProvider(session, std::move(ref));
 }
 
 TranslateProviderRequest PrepareTranslateProviderRequest(

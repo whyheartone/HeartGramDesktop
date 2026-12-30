@@ -914,7 +914,7 @@ public:
 	, _number(number) {
 		auto title = Extera::Text(u"Мой значок"_q, u"My badge"_q);
 		if (number > 0) {
-			title += u"   #"_q + QString::number(number);
+			title += u"  #"_q + QString::number(number);
 		}
 		_box->setTitle(rpl::single(std::move(title)));
 		_box->setWidth(st::boxWideWidth);
@@ -1110,6 +1110,8 @@ private:
 		const auto label = Ui::CreateChild<Ui::FlatLabel>(heading,
 			Extera::Text(u"Подпись"_q, u"Caption"_q));
 		_counter = Ui::CreateChild<Ui::FlatLabel>(heading, st::defaultSubTextLabel);
+		label->show();
+		_counter->show();
 		rpl::combine(heading->widthValue(), _counter->widthValue()
 		) | rpl::on_next([=](int w, int) {
 			label->moveToLeft(0, 0, w);
@@ -1117,8 +1119,8 @@ private:
 		}, heading->lifetime());
 		_field = _box->addRow(object_ptr<Ui::InputField>(
 			_box, st::badgeCaptionField, Ui::InputField::Mode::MultiLine,
-			rpl::single(Extera::Text(u"Оставьте пустым для стандартной подписи"_q,
-				u"Leave blank for the default caption"_q)), _original));
+			rpl::single(Extera::Text(u"Стандартная подпись"_q,
+				u"Default caption"_q)), _original));
 		_field->setSubmitSettings(Ui::InputField::SubmitSettings::None);
 		_field->setMinHeight(style::ConvertScale(76));
 		_field->setMaxHeight(style::ConvertScale(160));
@@ -1129,6 +1131,7 @@ private:
 			const auto button = Ui::CreateChild<Ui::RoundButton>(
 				tools, rpl::single(std::move(title)), st::defaultBoxButton);
 			button->moveToLeft(left, (tools->height() - button->height()) / 2);
+			button->show();
 			left += button->width();
 			button->setClickedCallback(std::move(callback));
 		};
@@ -1369,11 +1372,11 @@ void ShowAbout(
 	const auto emoji = EmojiIdFor(RefFor(key, i->second));
 	const auto editText = Extera::Text(u"Изменить"_q, u"Edit"_q);
 	if (i->second.kind == Kind::Supporter && !i->second.owner) {
+		if (!editable && buttons.empty()) {
+			ShowSupport(controller, nullptr);
+			return;
+		}
 		ShowSupport(controller, [=](not_null<Ui::GenericBox*> box) {
-			auto text = Ui::Text::SingleCustomEmoji(Data::SerializeCustomEmojiId(emoji));
-			text.append(u"  "_q).append(caption);
-			const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box, st::starrefCenteredText));
-			label->setMarkedText(text, Core::TextContext({ .session = &controller->session() }));
 			if (editable) {
 				BadgeAction(box, Extera::Text(u"Изменить значок"_q, u"Edit badge"_q))
 					->setClickedCallback(edit);

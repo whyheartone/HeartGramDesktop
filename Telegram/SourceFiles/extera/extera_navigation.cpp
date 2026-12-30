@@ -13,6 +13,7 @@
 #include "styles/style_info.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "styles/style_wallet.h"
 #include "styles/style_window.h"
 #include "styles/style_window_main_menu.h"
 
@@ -40,6 +41,7 @@ struct Item {
 		{ u"feed"_q, tr::lng_extera_feed, &st::menuIconChannel },
 		{ u"plugins"_q, tr::lng_extera_plugins, &st::exteraIconPlugins },
 		{ u"lread"_q, tr::ayu_LReadMessages, &st::ayuLReadMenuIcon },
+		{ u"wallet"_q, tr::lng_wallet_menu, &st::walletMenuIcon },
 		{ u"news"_q, tr::lng_menu_news, &st::menuIconNews },
 		{ u"sread"_q, tr::ayu_SReadMessages, &st::ayuSReadMenuIcon },
 		{ u"settings"_q, tr::lng_menu_settings, &st::menuIconSettings },
@@ -192,7 +194,10 @@ void ApplyMenuLayout(not_null<Ui::VerticalLayout*> menu) {
 		}
 		const auto index = indexOf(i->second);
 		if (index >= 0) {
-			menu->reorderRows(index, position++);
+			if (index != position) {
+				menu->reorderRows(index, position);
+			}
+			++position;
 		}
 		tagged.erase(i);
 	}

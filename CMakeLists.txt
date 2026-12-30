@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.25...3.31)
 
 find_package(Git REQUIRED)
-foreach(hg_module IN ITEMS codegen lib_ui)
+foreach(hg_module IN ITEMS codegen lib_ui lib_tl)
     set(hg_patch "${CMAKE_CURRENT_SOURCE_DIR}/heartgram-tools/${hg_module}.patch")
     set(hg_path "${CMAKE_CURRENT_SOURCE_DIR}/Telegram/${hg_module}")
     if(NOT EXISTS "${hg_path}/CMakeLists.txt")

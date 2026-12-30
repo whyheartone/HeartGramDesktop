@@ -774,29 +774,37 @@ void MainMenu::setupMenu() {
 				QString::fromLatin1(id));
 		}
 	};
-	const auto addBadgedAction = [&](
+	const auto addToggledAction = [&](
 			rpl::producer<QString> text,
 			IconDescriptor &&descriptor,
-			rpl::producer<bool> shown,
-			QDate firstPublicReleaseDateWithBadge,
-			int badgeExtraDays = 0) {
+			rpl::producer<bool> shown) {
 		const auto result = _menu->add(
 			object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 				_menu,
 				CreateButtonWithIcon(
 					_menu,
-					rpl::duplicate(text),
+					std::move(text),
 					st::mainMenuButton,
 					std::move(descriptor))));
-		Ui::NewBadge::AddAfterButtonText(
-			result->entity(),
-			std::move(text),
-			st::mainMenuButton,
-			firstPublicReleaseDateWithBadge,
-			badgeExtraDays);
 		result->toggleOn(std::move(shown), anim::type::instant);
 		result->finishAnimating();
 		return result->entity();
+	};
+	const auto addBadgedAction = [&](
+			rpl::producer<QString> text,
+			IconDescriptor &&descriptor,
+			rpl::producer<bool> shown,
+			QDate firstPublicReleaseDateWithBadge) {
+		const auto result = addToggledAction(
+			rpl::duplicate(text),
+			std::move(descriptor),
+			std::move(shown));
+		Ui::NewBadge::AddAfterButtonText(
+			result,
+			std::move(text),
+			st::mainMenuButton,
+			firstPublicReleaseDateWithBadge);
+		return result;
 	};
 	if (!_controller->session().supportMode()) {
 		_menu->add(
@@ -816,18 +824,27 @@ void MainMenu::setupMenu() {
 				const auto id = QString::number(controller->session().userId().bare);
 				const auto name = controller->session().user()->username();
 				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					box->setWidth(st::boxWideWidth);
 					box->setTitle(tr::lng_extera_bot_tools());
+					const auto addActionRow = [=](rpl::producer<QString> text) {
+						return box->addRow(object_ptr<Ui::SettingsButton>(
+							box, std::move(text), st::settingsButtonNoIcon), QMargins());
+					};
 					box->addRow(object_ptr<Ui::FlatLabel>(
 						box,
 						rpl::single((name.isEmpty() ? QString() : u"@"_q + name + u"\n"_q)
 							+ u"ID "_q + id),
 						st::boxLabel))->setSelectable(true);
+					addActionRow(tr::lng_extera_bot_copy_id())->setClickedCallback([=] {
+						QGuiApplication::clipboard()->setText(id);
+						controller->showToast(tr::lng_extera_bot_copied(tr::now));
+					});
 					if (!name.isEmpty()) {
 						const auto field = box->addRow(object_ptr<Ui::InputField>(
 							box,
 							st::defaultInputField,
 							tr::lng_extera_bot_payload()));
-						box->addButton(tr::lng_context_copy_link(), [=] {
+						addActionRow(tr::lng_context_copy_link())->setClickedCallback([=] {
 							const auto value = field->getLastText().trimmed();
 							static const auto valid = QRegularExpression(
 								u"^[A-Za-z0-9_-]{0,64}$"_q);
@@ -840,11 +857,7 @@ void MainMenu::setupMenu() {
 							controller->showToast(tr::lng_username_copied(tr::now));
 						});
 					}
-					box->addButton(tr::lng_extera_bot_copy_id(), [=] {
-						QGuiApplication::clipboard()->setText(id);
-						controller->showToast(tr::lng_extera_bot_copied(tr::now));
-					});
-					box->addLeftButton(tr::lng_close(), [=] { box->closeBox(); });
+					box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 				}));
 			});
 		}
@@ -1012,19 +1025,18 @@ void MainMenu::setupMenu() {
 			tag("sread");
 		}
 		const auto session = &controller->session();
-		addBadgedAction(
+		addToggledAction(
 			tr::lng_wallet_menu(),
 			{ &st::walletMenuIcon },
 			session->appConfig().value(
 			) | rpl::map([=] {
 				return session->appConfig().walletAvailable();
-			}) | rpl::distinct_until_changed(),
-			QDate(2026, 10, 9),
-			14
+			}) | rpl::distinct_until_changed()
 		)->setClickedCallback([=] {
 			controller->window().hideSettingsAndLayer();
 			Wallet::ShowWallet(session);
 		});
+		tag("wallet");
 		const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
 			controller->window().hideSettingsAndLayer();
 			if (!(modifiers & Qt::ControlModifier)) {
