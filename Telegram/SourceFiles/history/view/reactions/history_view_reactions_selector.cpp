@@ -45,8 +45,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ui/context_menu/context_menu.h"
 #include "ayu/ayu_settings.h"
-#include "ayu/utils/qt_key_modifiers_extended.h"
-
 
 namespace HistoryView::Reactions {
 namespace {
@@ -1404,63 +1402,6 @@ bool AdjustMenuGeometryForSelector(
 	));
 	selector->setSpecialExpandTopSkip(additionalPaddingBottom);
 	return menu->prepareGeometryFor(desiredPosition);
-}
-
-AttachSelectorResult AttachSelectorToMenu(
-		not_null<Ui::PopupMenu*> menu,
-		not_null<Window::SessionController*> controller,
-		QPoint desiredPosition,
-		not_null<HistoryItem*> item,
-		Fn<void(ChosenReaction)> chosen,
-		TextWithEntities about,
-		IconFactory iconFactory) {
-	const auto &settings = AyuSettings::getInstance();
-	if (!AyuUi::needToShowItem(settings.showReactionsPanelInContextMenu())) {
-		return AttachSelectorResult::Skipped;
-	}
-
-	const auto peer = item->history()->peer;
-	if (!settings.showReactionsFor(*peer)) {
-		return AttachSelectorResult::Skipped;
-	}
-
-	const auto result = AttachSelectorToMenu(
-		menu,
-		desiredPosition,
-		st::reactPanelEmojiPan,
-		controller->uiShow(),
-		Data::LookupPossibleReactions(item, true),
-		std::move(about),
-		std::move(iconFactory));
-	if (!result) {
-		return result.error();
-	}
-	const auto selector = *result;
-	const auto itemId = item->fullId();
-
-	selector->chosen() | rpl::on_next([=](ChosenReaction reaction) {
-		if (!base::IsExtendedContextMenuModifierPressed()) {
-			menu->hideMenu();
-		}
-		reaction.context = itemId;
-		chosen(std::move(reaction));
-	}, selector->lifetime());
-
-	selector->escapes() | rpl::on_next([=] {
-		menu->hideMenu();
-	}, selector->lifetime());
-
-	const auto weak = base::make_weak(controller);
-	controller->enableGifPauseReason(
-		Window::GifPauseReason::MediaPreview);
-	QObject::connect(menu.get(), &QObject::destroyed, [weak] {
-		if (const auto strong = weak.get()) {
-			strong->disableGifPauseReason(
-				Window::GifPauseReason::MediaPreview);
-		}
-	});
-
-	return AttachSelectorResult::Attached;
 }
 
 auto AttachSelectorToMenu(

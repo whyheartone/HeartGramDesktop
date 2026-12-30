@@ -68,8 +68,7 @@ void forwardMessagesSync(not_null<Main::Session*> session,
 						 Data::ForwardOptions options);
 void sendVoiceSync(not_null<Main::Session*> session,
 				   const QByteArray &data,
-				   int64_t duration,
-				   bool video,
+				   not_null<DocumentData*> document,
 				   Api::MessageToSend &&message);
 
 UploadedFile uploadFileSync(not_null<Main::Session*> session,

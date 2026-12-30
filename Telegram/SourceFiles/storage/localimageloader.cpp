@@ -549,7 +549,9 @@ FileLoadTask::FileLoadTask(VoiceArgs &&args)
 , _type(args.video ? SendMediaType::Round : SendMediaType::Audio)
 , _videoSource(std::move(args.videoSource.trim))
 , _shapes(std::move(args.videoSource.shapes))
-, _transcription(std::move(args.transcription)) {
+, _caption(std::move(args.caption))
+, _transcription(std::move(args.transcription))
+, _displayMetadata(std::move(args.displayMetadata)) {
 }
 
 FileLoadTask::~FileLoadTask() = default;
@@ -1017,10 +1019,12 @@ void FileLoadTask::process(ProcessArgs &&args) {
 					_videoSource->from,
 					_videoSource->till)
 				: _shapes;
-			const auto metadata = Data::SerializeVideoMessageShapes(
-				Data::VideoMessageShapeEvents(
-					shapes,
-					Media::Encode::kRoundVideoTimescale / 1000));
+			const auto metadata = (_displayMetadata && !_videoSource)
+				? _displayMetadata
+				: Data::SerializeVideoMessageShapes(
+					Data::VideoMessageShapeEvents(
+						shapes,
+						Media::Encode::kRoundVideoTimescale / 1000));
 			if (metadata) {
 				flags |= MTPDdocumentAttributeVideo::Flag::f_display_metadata;
 			}

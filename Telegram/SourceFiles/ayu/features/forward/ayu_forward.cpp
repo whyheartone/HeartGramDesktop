@@ -191,23 +191,21 @@ void sendMedia(
 		const auto path = bundle->groups.front().list.files.front().path;
 
 		QFile file(path);
-		auto failed = false;
 		if (!file.open(QIODevice::ReadOnly)) {
-			LOG(("failed to open file for forward with reason: %1").arg(file.errorString()));
-			failed = true;
-		}
-		auto data = file.readAll();
-
-		if (!failed && data.size()) {
-			file.close();
-			AyuSync::sendVoiceSync(session,
-								   data,
-								   primaryMedia->document()->duration(),
-								   mediaType == SendMediaType::Round,
-								   std::move(message));
+			LOG(("Failed to open file for forward: %1").arg(file.errorString()));
 			return;
 		}
-		// at least try to send it as squared-video
+		const auto data = file.readAll();
+		const auto document = primaryMedia->document();
+		if (file.error() != QFileDevice::NoError
+			|| data.isEmpty()
+			|| data.size() != document->size) {
+			LOG(("Incomplete voice or video message while forwarding."));
+			return;
+		}
+		file.close();
+		AyuSync::sendVoiceSync(session, data, document, std::move(message));
+		return;
 	}
 
 	// workaround for media albums consisting of video and photos

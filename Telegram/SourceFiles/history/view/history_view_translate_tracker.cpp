@@ -364,7 +364,9 @@ void TranslateTracker::stopAndRevert() {
 void TranslateTracker::resetProvider() {
 	cancelToRequest();
 	cancelSentRequest();
-	_provider = Ui::CreateTranslateProvider(&_history->session());
+	_provider = Ui::CreateTranslateProvider(
+		&_history->session(),
+		[=] { return ref(); });
 	invalidateTranslations();
 }
 

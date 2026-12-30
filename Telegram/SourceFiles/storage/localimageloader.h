@@ -290,6 +290,9 @@ public:
 		Api::RoundVideoSource videoSource;
 		FileLoadTo to;
 		HistoryTranscription transcription;
+		// Re-uploaded media may already have a caption and track timestamps.
+		TextWithTags caption;
+		std::optional<MTPVideoMessageDisplayMetadata> displayMetadata;
 	};
 
 	explicit FileLoadTask(Args &&args);
@@ -352,6 +355,7 @@ private:
 	std::vector<Data::VideoMessageShapeChange> _shapes;
 	TextWithTags _caption;
 	HistoryTranscription _transcription;
+	std::optional<MTPVideoMessageDisplayMetadata> _displayMetadata;
 	bool _spoiler = false;
 	bool _forceFile = false;
 	bool _invalidVoiceFile = false;

@@ -574,27 +574,35 @@ void sendStickerSync(not_null<Main::Session*> session,
 
 void sendVoiceSync(not_null<Main::Session*> session,
 				   const QByteArray &data,
-				   int64_t duration,
-				   bool video,
+				   not_null<DocumentData*> document,
 				   Api::MessageToSend &&message) {
 	const auto action = message.action;
 
-	crl::on_main([=]
-	{
+	crl::on_main([=, caption = std::move(message.textWithTags)]() mutable {
+		const auto round = document->round();
+		const auto *voice = document->voice();
 		const auto to = FileLoadTo(
 			action.history->peer->id,
 			action.options,
 			action.replyTo,
 			action.replaceMediaOf);
-		session->api().fileLoader()->addTask(std::make_unique<FileLoadTask>(FileLoadTask::VoiceArgs{
-			.session = session,
-			.voice = data,
-			.duration = duration,
-			.waveform = QVector<signed char>(),
-			.video = video,
-			.to = to,
-			.caption = message.textWithTags
-		}));
+		session->api().fileLoader()->addTask(
+			std::make_unique<FileLoadTask>(FileLoadTask::VoiceArgs{
+				.session = session,
+				.voice = data,
+				.duration = document->duration(),
+				.waveform = (voice
+					&& !voice->waveform.isEmpty()
+					&& voice->waveform.front() >= 0)
+					? voice->waveform
+					: VoiceWaveform(),
+				.video = document->isVideoMessage(),
+				.to = to,
+				.caption = std::move(caption),
+				.displayMetadata = round
+					? Data::SerializeVideoMessageShapes(round->events)
+					: std::nullopt,
+			}));
 	});
 	waitForMsgSync(session, action);
 }
@@ -856,7 +864,7 @@ bool sendRichMessageSync(not_null<Main::Session*> session,
 		sending.options.scheduleRepeatPeriod = 0;
 		sending.options.suggest = {};
 		sending.options.effectId = 0;
-		StripEphemeralReply(session, sending.replyTo);
+		StripEphemeralReply(sending);
 		applyGhostScheduling(session, sending.options);
 
 		const auto peer = sending.history->peer;
