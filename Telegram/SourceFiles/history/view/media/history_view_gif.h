@@ -289,6 +289,9 @@ private:
 	QPoint _seekPressPoint;
 	mutable QPoint _seekStatePoint;
 	mutable QImage _seekLastFrame;
+	// A wallpaper repaint must not advance only a few pixels of the video.
+	mutable QImage _roundPresented;
+	mutable bool _roundRepaintPending = false;
 	mutable TimeId _videoTimestamp = 0;
 	mutable std::optional<Ui::BubbleRounding> _thumbCacheRounding;
 	mutable bool _thumbCacheBlurred : 1 = false;

@@ -67,6 +67,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_chat_style.h"
 
 #include <QSvgRenderer>
+#include <QtGui/QPaintEngine>
 #include <QtWidgets/QApplication>
 
 // AyuGram includes
@@ -82,6 +83,35 @@ constexpr auto kMaxInlineArea = 1920 * 1920;
 constexpr auto kSeekPreviewInterval = crl::time(100);
 
 using ::Media::ValidFrameSize;
+
+// The system clip is the actual backing-store damage. A paint event's
+// bounding rect can span the whole chat for just a handful of snowflakes.
+enum class VideoDamage { Outside, Partial, Normal };
+
+[[nodiscard]] VideoDamage ClassifyVideoPaint(QPainter &p, QRect rect) {
+	const auto engine = p.paintEngine();
+	if (!engine) {
+		return VideoDamage::Normal;
+	}
+	const auto clip = engine->systemClip();
+	if (clip.isEmpty()) {
+		return VideoDamage::Normal;
+	}
+	const auto target = p.deviceTransform().mapRect(rect);
+	const auto damage = clip.intersected(target);
+	if (damage.isEmpty()) {
+		return VideoDamage::Outside;
+	}
+	// A scrolled-off video can legitimately have only a strip visible.
+	// Keep advancing if we paint across the width or height of the video.
+	for (const auto &part : damage) {
+		if (part.width() * 2 >= target.width()
+			|| part.height() * 2 >= target.height()) {
+			return VideoDamage::Normal;
+		}
+	}
+	return VideoDamage::Partial;
+}
 
 [[nodiscard]] QSize InlineFrameSize(not_null<DocumentData*> document) {
 	const auto video = document->video();
@@ -769,12 +799,32 @@ void Gif::draw(QPainter &p, const PaintContext &context) const {
 			}
 
 			const auto frame = streamed->frameWithInfo(request);
-			p.drawImage(rthumb, frame.image);
-			if (_seeking) {
-				_seekLastFrame = frame.image;
-			}
-			if (!paused) {
-				streamed->markFrameShown();
+			const auto damage = (isRound && !_seeking)
+				? ClassifyVideoPaint(p, rthumb)
+				: VideoDamage::Normal;
+			if (damage == VideoDamage::Partial) {
+				// Reuse the last complete frame until the normal video repaint.
+				// Never acknowledge a new frame on a particle-only paint.
+				const auto reuse = !_roundPresented.isNull()
+					&& _roundPresented.size() == frame.image.size();
+				p.drawImage(rthumb, reuse ? _roundPresented : frame.image);
+				if (!_roundRepaintPending
+					&& (!reuse || _roundPresented.cacheKey() != frame.image.cacheKey())) {
+					_roundRepaintPending = true;
+					repaint();
+				}
+			} else if (damage == VideoDamage::Normal) {
+				p.drawImage(rthumb, frame.image);
+				if (isRound) {
+					_roundPresented = frame.image;
+					_roundRepaintPending = false;
+				}
+				if (_seeking) {
+					_seekLastFrame = frame.image;
+				}
+				if (!paused) {
+					streamed->markFrameShown();
+				}
 			}
 		}
 	} else if (!_seekLastFrame.isNull()
@@ -2407,6 +2457,8 @@ void Gif::unloadHeavyPart() {
 		_spoiler->animation = nullptr;
 	}
 	_thumbCache = QImage();
+	_roundPresented = QImage();
+	_roundRepaintPending = false;
 	_seekLastFrame = QImage();
 	if (_roundSeek) {
 		_roundSeek->unloadHeavyPart();
@@ -2650,6 +2702,8 @@ void Gif::checkStreamedIsStarted() const {
 }
 
 void Gif::setStreamed(std::unique_ptr<Streamed> value) {
+	_roundPresented = QImage();
+	_roundRepaintPending = false;
 	const auto removed = (_streamed && !value);
 	const auto set = (!_streamed && value);
 	_streamed = std::move(value);
