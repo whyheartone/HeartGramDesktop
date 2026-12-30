@@ -548,7 +548,7 @@ void GifsListWidget::selectInlineResult(
 			if (settings.gifConfirmation() && _requireConfirmation && !needsCaption) {
 				_show->showBox(Ui::MakeConfirmBox({
 					.text = tr::ayu_ConfirmationGIF(),
-					.confirmed = sendGIFCallback,
+					.confirmed = Ui::ConfirmOnce(sendGIFCallback),
 					.confirmText = tr::lng_send_button()
 				}));
 			} else {

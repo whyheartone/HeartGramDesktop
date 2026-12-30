@@ -15,6 +15,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Ui {
 
+ConfirmBoxArgs::Callback ConfirmOnce(Fn<void()> action) {
+	// ConfirmBox copies the callback on each activation, including Enter.
+	const auto pending = std::make_shared<Fn<void()>>(std::move(action));
+	return Fn<void(Fn<void()>)>([=](Fn<void()> close) {
+		if (auto callback = std::exchange(*pending, Fn<void()>())) {
+			callback();
+			close();
+		}
+	});
+}
+
 void ConfirmBox(not_null<Ui::GenericBox*> box, ConfirmBoxArgs &&args) {
 	const auto weak = base::make_weak(box);
 	const auto lifetime = box->lifetime().make_state<rpl::lifetime>();

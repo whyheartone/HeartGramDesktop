@@ -18,7 +18,7 @@ class AlertDialogBuilder:
     BUTTON_NEUTRAL = -3
 
     def __init__(self, context: Any = None, progress_style: int = 0, *args):
-        self._id = next(_counter)
+        self._id = None
         self._title = ""
         self._message = ""
         self._buttons = {}
@@ -54,6 +54,9 @@ class AlertDialogBuilder:
         return self
 
     def show(self):
+        if self._shown:
+            return self
+        self._id = next(_counter)
         self._origin = _compat._invocation.get()
         self._dispatch = _compat.bind_callback(_compat.call_listener)
         _builders[self._id] = self
@@ -67,14 +70,19 @@ class AlertDialogBuilder:
                 for which, (text, _) in sorted(self._buttons.items())
             ],
         }
-        _extera.show_alert(json.dumps(payload, ensure_ascii=False))
         self._shown = True
+        try:
+            _extera.show_alert(json.dumps(payload, ensure_ascii=False))
+        except BaseException:
+            self.dismiss()
+            raise
         return self
 
     def create(self):
         return self
 
     def dismiss(self):
+        self._shown = False
         _builders.pop(self._id, None)
 
     def get_dialog(self):
@@ -90,6 +98,9 @@ def dispatch(builder_id, which):
     builder = _builders.pop(builder_id, None)
     if builder is None:
         return
+    builder._shown = False
+    if which == -4:  # Closed without a selection.
+        return
     if which >= 0:
         listener = builder._items_listener
     else:
@@ -101,7 +112,7 @@ def dispatch(builder_id, which):
 def unregister(plugin_id):
     for key, builder in list(_builders.items()):
         if builder._origin and builder._origin[0].id == plugin_id:
-            _builders.pop(key, None)
+            builder.dismiss()
 
 
 def __getattr__(name):

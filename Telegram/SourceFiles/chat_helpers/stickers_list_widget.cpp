@@ -3402,7 +3402,7 @@ void StickersListWidget::mouseReleaseEvent(QMouseEvent *e) {
 				if (settings.stickerConfirmation() && _requireConfirmation) {
 					_show->showBox(Ui::MakeConfirmBox({
 						.text = tr::ayu_ConfirmationSticker(),
-						.confirmed = sendStickerCallback,
+						.confirmed = Ui::ConfirmOnce(sendStickerCallback),
 						.confirmText = tr::lng_send_button()
 					}));
 				} else {

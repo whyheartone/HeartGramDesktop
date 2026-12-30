@@ -1332,7 +1332,7 @@ void FileLoadTask::process(ProcessArgs &&args) {
 
 void FileLoadTask::finish() {
 	const auto session = _session.get();
-	if (!session) {
+	if (!session || (_album && _album->failed)) {
 		return;
 	}
 	const auto premium = session->user()->isPremium();

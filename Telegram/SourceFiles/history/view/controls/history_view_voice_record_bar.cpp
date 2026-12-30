@@ -3593,6 +3593,7 @@ void VoiceRecordBar::confirmOrSend(VoiceToSend data) {
 	// All copies of the dialog callback consume the same pending send.
 	const auto pending = std::make_shared<VoiceToSend>(std::move(data));
 	const auto preview = (pending->preview.get() != nullptr);
+	const auto recording = _deleted;
 	_show->showBox(Ui::MakeConfirmBox({
 		.text = (video
 			? tr::ayu_ConfirmationRound()
@@ -3603,6 +3604,15 @@ void VoiceRecordBar::confirmOrSend(VoiceToSend data) {
 				&& (!preview || (message.preview.get()
 					&& message.preview.get() == _listen.get()))) {
 				_sendVoiceRequests.fire(std::move(message));
+			}
+			close();
+		}),
+		.cancelled = crl::guard(this, [=](Fn<void()> &&close) {
+			const auto message = base::take(*pending);
+			if (!preview && !message.bytes.isEmpty()
+				&& recording == _deleted && !isActive()
+				&& (!message.outdated || !message.outdated())) {
+				_cancelRequests.fire({});
 			}
 			close();
 		}),

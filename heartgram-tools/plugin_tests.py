@@ -773,6 +773,34 @@ class Consumer(BasePlugin):
         self.assertTrue(stopped.wait(1))
         self.assertEqual(received, [1])
 
+    def test_alert_dismiss_reopen_and_failed_show(self):
+        from ui import alert
+        plugin, = self.hook_fixture()
+        record = host._records[plugin.id]
+        dialog = _compat.DialogId(-74, 3, 10)
+        clicks, ids = [], []
+        builder = alert.AlertDialogBuilder().set_positive_button("ok", lambda: clicks.append(1))
+        def show():
+            _compat.call_plugin(record, dialog, builder.show)
+        with patch.object(native, "show_alert", lambda data: ids.append(json.loads(data)["id"]), create=True):
+            for _ in range(50):
+                show()
+                show()
+                call("alert_click", id=ids[-1], which=-4)
+                self.assertNotIn(ids[-1], alert._builders)
+            self.assertEqual(len(ids), 50)
+            show()
+            call("alert_click", id=ids[-2], which=-1)
+            self.assertEqual(clicks, [])
+            call("alert_click", id=ids[-1], which=-1)
+            call("alert_click", id=ids[-1], which=-1)
+            self.assertEqual(clicks, [1])
+        with patch.object(native, "show_alert", side_effect=RuntimeError("closed"), create=True):
+            with self.assertRaises(RuntimeError):
+                show()
+            self.assertFalse(builder._shown)
+            self.assertNotIn(builder._id, alert._builders)
+
     def test_alert_bound_to_account_and_unloaded_plugin(self):
         from ui.alert import AlertDialogBuilder
         plugin, = self.hook_fixture()

@@ -41,6 +41,8 @@ struct ConfirmBoxArgs {
 	bool strictCancel = false;
 };
 
+[[nodiscard]] ConfirmBoxArgs::Callback ConfirmOnce(Fn<void()> action);
+
 void ConfirmBox(not_null<GenericBox*> box, ConfirmBoxArgs &&args);
 
 inline void InformBox(not_null<GenericBox*> box, ConfirmBoxArgs &&args) {

@@ -5762,8 +5762,43 @@ void ApiWrap::uploadAlbumMedia(
 		const MessageGroupId &groupId,
 		const MTPInputMedia &media) {
 	const auto localId = item->fullId();
+	const auto pendingAlbum = [=]() -> std::shared_ptr<SendingAlbum> {
+		const auto it = _sendingAlbums.find(groupId.raw());
+		if (it == _sendingAlbums.end() || it->second->sent) {
+			return nullptr;
+		}
+		const auto album = it->second;
+		return ranges::any_of(album->items, [&](const auto &part) {
+			return (part.msgId == localId) && !part.media;
+		}) ? album : nullptr;
+	};
+	if (!pendingAlbum()) {
+		return;
+	}
 	const auto failed = [=] {
-
+		const auto album = pendingAlbum();
+		if (!album) {
+			return;
+		}
+		// Detach before cancellation, which can synchronously notify observers.
+		album->failed = true;
+		_sendingAlbums.remove(groupId.raw());
+		for (const auto &part : album->items) {
+			if (!part.msgId) {
+				continue;
+			}
+			if (part.randomId) {
+				_session->data().unregisterMessageRandomId(part.randomId);
+			}
+			if (!part.media) {
+				_session->uploader().cancel(part.msgId);
+			}
+			const auto pending = _session->data().message(part.msgId);
+			if (pending && pending->isSending() && !pending->hasFailed()) {
+				pending->sendFailed();
+				_session->data().histories().checkReplyTargetSent(part.msgId, MsgId());
+			}
+		}
 	};
 	request(MTPmessages_UploadMedia(
 		MTP_flags(0),
@@ -5771,6 +5806,9 @@ void ApiWrap::uploadAlbumMedia(
 		item->history()->peer->input(),
 		media
 	)).done([=](const MTPMessageMedia &result) {
+		if (!pendingAlbum()) {
+			return;
+		}
 		const auto item = _session->data().message(localId);
 		if (!item) {
 			failed();
@@ -5845,6 +5883,9 @@ void ApiWrap::uploadAlbumMedia(
 				MTPstring()); // query
 			sendAlbumWithUploaded(item, groupId, media);
 		} break;
+		default:
+			failed();
+			break;
 		}
 	}).fail([=] {
 		failed();
@@ -6136,13 +6177,19 @@ void ApiWrap::sendAlbumWithCancelled(
 		return;
 	}
 	const auto album = albumIt->second;
-	if (album->sent || !ranges::any_of(album->items, [&](const auto &part) {
-		return part.msgId == item->fullId();
-	})) {
+	if (album->sent) {
 		return;
 	}
-	album->removeItem(item);
-	sendAlbumIfReady(album.get());
+	for (const auto &part : album->items) {
+		if (part.msgId == item->fullId()) {
+			if (part.randomId) {
+				_session->data().unregisterMessageRandomId(part.randomId);
+			}
+			album->removeItem(item);
+			sendAlbumIfReady(album.get());
+			return;
+		}
+	}
 }
 
 void ApiWrap::sendAlbumIfReady(not_null<SendingAlbum*> album) {

@@ -691,18 +691,32 @@ bool TryWriteMedia(const MediaExport &data) {
 }
 
 void ShowAlert(const QString &payload) {
-	const auto controller = ActiveController();
-	if (!controller) {
-		return;
-	}
 	const auto data = QJsonDocument::fromJson(payload.toUtf8()).object();
 	const auto id = data.value(u"id"_q).toInt();
+	// -4 releases the Python builder without invoking a button listener.
+	const auto dismiss = [=] {
+		Call(u"alert_click"_q, QJsonObject{
+			{ u"id"_q, id },
+			{ u"which"_q, -4 },
+		});
+	};
+	const auto controller = ActiveController();
+	if (!controller) {
+		dismiss();
+		return;
+	}
 	const auto title = data.value(u"title"_q).toString();
 	const auto message = data.value(u"message"_q).toString();
 	const auto items = data.value(u"items"_q).toArray();
 	const auto buttons = data.value(u"buttons"_q).toArray();
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		const auto answered = std::make_shared<bool>(false);
+		const auto weak = base::make_weak(box);
+		box->boxClosing() | rpl::on_next([=] {
+			if (!std::exchange(*answered, true)) {
+				dismiss();
+			}
+		}, box->lifetime());
 		const auto answer = [=](int which) {
 			if (*answered) {
 				return;
@@ -712,6 +726,9 @@ void ShowAlert(const QString &payload) {
 				{ u"id"_q, id },
 				{ u"which"_q, which },
 			});
+			if (weak) {
+				weak->closeBox();
+			}
 		};
 		if (!title.isEmpty()) {
 			box->setTitle(rpl::single(title));
@@ -730,7 +747,6 @@ void ShowAlert(const QString &payload) {
 					st::settingsButtonNoIcon));
 			button->setClickedCallback([=] {
 				answer(i);
-				box->closeBox();
 			});
 		}
 		for (const auto &value : buttons) {
@@ -740,7 +756,6 @@ void ShowAlert(const QString &payload) {
 				rpl::single(entry.value(u"text"_q).toString()),
 				[=] {
 					answer(which);
-					box->closeBox();
 				});
 		}
 		if (buttons.isEmpty()) {
