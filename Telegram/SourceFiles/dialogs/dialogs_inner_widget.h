@@ -331,6 +331,7 @@ private:
 	enum class EmptyState : uchar {
 		None,
 		Loading,
+		BotInbox,
 		NoContacts,
 		EmptyFolder,
 		EmptyForum,

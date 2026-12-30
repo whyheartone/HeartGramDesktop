@@ -321,6 +321,15 @@ void Histories::readInboxTill(
 		return;
 	}
 	const auto stillUnread = history->countStillUnreadLocal(tillId);
+	if (session().user()->isBot()) {
+		// messages.readHistory is unavailable to bots.
+		if (stillUnread) {
+			history->inboxRead(tillId, stillUnread);
+		} else {
+			history->setInboxReadTill(tillId);
+		}
+		return;
+	}
 	if (!force
 		&& stillUnread
 		&& history->unreadCountKnown()
@@ -494,6 +503,11 @@ void Histories::sendDialogRequests() {
 			}
 		}
 	};
+	if (session().user()->isBot()) {
+		// Complete queued callbacks locally, as getPeerDialogs is user-only.
+		finalize();
+		return;
+	}
 	session().api().request(MTPmessages_GetPeerDialogs(
 		MTP_vector(std::move(peers))
 	)).done([=](const MTPmessages_PeerDialogs &result) {

@@ -9889,6 +9889,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_extera_title" = "exDesktop Settings";
 "lng_extera_categories" = "Categories";
+"lng_extera_bot_inbox" = "New messages to this bot will appear here. Telegram does not provide earlier chats.";
 "lng_extera_bot_login" = "Log in as a bot";
 "lng_extera_bot_info" = "Use the token from @BotFather. Only use your own bot. Previous chats are unavailable.";
 "lng_extera_bot_token" = "Bot token";

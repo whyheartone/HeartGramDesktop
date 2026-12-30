@@ -1010,6 +1010,17 @@ not_null<HistoryItem*> History::addNewItem(
 		return item;
 	}
 
+	// Bots receive updates but cannot fetch dialogs or scroll back via
+	// messages.getHistory. Establish the local inbox before newItemAdded
+	// tries to place the row and increment its unread count.
+	const auto botInbox = unread && session().user()->isBot();
+	if (botInbox && !folderKnown()) {
+		clearFolder();
+	}
+	if (botInbox && !unreadCountKnown()) {
+		setUnreadCount(0);
+	}
+
 	// In case we've loaded a new 'last' message
 	// and it is not in blocks and we think that
 	// we have all the messages till the bottom
@@ -1032,7 +1043,11 @@ not_null<HistoryItem*> History::addNewItem(
 		}
 	} else {
 		addNewToBack(item, unread);
-		checkForLoadedAtTop(item);
+		if (botInbox) {
+			markLoadedAtTop();
+		} else {
+			checkForLoadedAtTop(item);
+		}
 	}
 
 	if (const auto sublist = item->savedSublist()) {

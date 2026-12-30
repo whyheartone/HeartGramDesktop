@@ -5888,6 +5888,8 @@ void InnerWidget::refreshEmpty() {
 			: EmptyState::None)
 		: (!_filterId && _openedFolder && _openedFolder->storiesCount() > 0)
 		? EmptyState::None
+		: (!_filterId && !_openedFolder && session().user()->isBot())
+		? EmptyState::BotInbox
 		: (!_filterId && data->contactsLoaded().current())
 		? EmptyState::NoContacts
 		: (_filterId > 0) && data->chatsList()->loaded()
@@ -5913,7 +5915,9 @@ void InnerWidget::refreshEmpty() {
 		return;
 	}
 	_emptyState = state;
-	auto phrase = (state == EmptyState::NoContacts)
+	auto phrase = (state == EmptyState::BotInbox)
+		? tr::lng_extera_bot_inbox()
+		: (state == EmptyState::NoContacts)
 		? tr::lng_no_chats()
 		: (state == EmptyState::EmptyFolder)
 		? tr::lng_no_chats_filter()

@@ -1056,6 +1056,10 @@ void ApiWrap::requestContacts() {
 	if (_session->data().contactsLoaded().current() || _contactsRequestId) {
 		return;
 	}
+	if (_session->user()->isBot()) {
+		_session->data().contactsLoaded() = true;
+		return;
+	}
 	_contactsRequestId = request(MTPcontacts_GetContacts(
 		MTP_long(0) // hash
 	)).done([=](const MTPcontacts_Contacts &result) {
@@ -1090,7 +1094,7 @@ void ApiWrap::requestDialogs(Data::Folder *folder) {
 void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	const auto state = dialogsLoadState(folder);
 	// Bots receive live updates but cannot fetch the user's dialog list.
-	if (state && _session->user()->isBot() && !state->pinnedRequestId) {
+	if (state && _session->user()->isBot()) {
 		state->listReceived = state->pinnedReceived = true;
 		dialogsLoadFinish(folder);
 		if (!folder) {
