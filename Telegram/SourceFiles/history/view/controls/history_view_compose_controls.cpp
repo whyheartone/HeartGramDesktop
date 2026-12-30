@@ -5651,6 +5651,14 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 	const auto giftToUser = _giftToUser
 		&& !_giftToUser->isHidden();
 	const auto agentFieldSkip = st::historyAgentComposeFieldSkip;
+	const auto attachmentWidth = _replaceMedia
+		? _replaceMedia->width()
+		: ((_attachToggle && settings.showAttachButtonInMessageField())
+			? _attachToggle->width()
+			: 0);
+	const auto leftPadding = (attachmentWidth || _sendAs)
+		? _st.padding.left()
+		: _st.fieldLeft;
 	const auto fieldWidth = _agentPill
 		? (size.width()
 			- _st.padding.left()
@@ -5660,8 +5668,8 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 			- (commentsShown
 				? (_commentsShown->width() + _st.commentsSkip)
 				: 0)
-			- (((_attachToggle && settings.showAttachButtonInMessageField()) || _sendAs) ? _st.padding.left() : _st.fieldLeft)
-			- (_attachToggle && settings.showAttachButtonInMessageField() ? _attachToggle->width() : 0)
+			- leftPadding
+			- attachmentWidth
 			- (_botMenu
 				? (st::historyBotMenuSkip + _botMenu->width())
 				: 0)
@@ -5716,7 +5724,7 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 		_commentsShown->moveToLeft(left, buttonsTop);
 		left += _commentsShown->width() + _st.commentsSkip;
 	}
-	left += (_attachToggle || _sendAs) ? _st.padding.left() : _st.fieldLeft;
+	left += leftPadding;
 	if (_botMenu) {
 		const auto skip = st::historyBotMenuSkip;
 		_botMenu->moveToLeft(left + skip, buttonsTop + skip);
@@ -5724,11 +5732,10 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 	}
 	if (_replaceMedia) {
 		_replaceMedia->moveToLeft(left, buttonsTop);
-	}
-	if (_attachToggle && settings.showAttachButtonInMessageField()) {
+	} else if (_attachToggle && settings.showAttachButtonInMessageField()) {
 		_attachToggle->moveToLeft(left, buttonsTop);
-		left += _attachToggle->width();
 	}
+	left += attachmentWidth;
 	if (_sendAs) {
 		_sendAs->moveToLeft(left, buttonsTop);
 		left += _sendAs->width();

@@ -8373,10 +8373,10 @@ void HistoryWidget::moveFieldControls() {
 	}
 	if (_replaceMedia) {
 		_replaceMedia->moveToLeft(left, buttonsBottom);
-	}
-	if (settings.showAttachButtonInMessageField()) {
+		left += _replaceMedia->width();
+	} else if (settings.showAttachButtonInMessageField()) {
 		_attachToggle->moveToLeft(left, buttonsBottom);
-	left += _attachToggle->width();
+		left += _attachToggle->width();
 	}
 	if (_sendAs) {
 		_sendAs->moveToLeft(left, buttonsBottom);
@@ -8395,7 +8395,9 @@ void HistoryWidget::moveFieldControls() {
 	_voiceRecordBar->moveToLeft(0, bottom - _voiceRecordBar->height());
 	_tabbedSelectorToggle->moveToRight(right, buttonsBottom);
 	_botKeyboardHide->moveToRight(right, buttonsBottom);
-	right += settings.showEmojiButtonInMessageField() || !_botKeyboardHide->isHidden() ? _botKeyboardHide->width() : 0;
+	right += !_botKeyboardHide->isHidden()
+		? _botKeyboardHide->width()
+		: (_tabbedSelectorToggle->isHidden() ? 0 : _tabbedSelectorToggle->width());
 	_botKeyboardShow->moveToRight(right, buttonsBottom);
 	_botCommandStart->moveToRight(right, buttonsBottom);
 	if (_silent) {
@@ -8461,10 +8463,14 @@ void HistoryWidget::updateFieldSize() {
 
 	const auto kbShowShown = _history && !_kbShown && _keyboard->hasMarkup();
 	auto fieldWidth = width()
-		- (settings.showAttachButtonInMessageField() ? _attachToggle->width() : 0)
+		- (_replaceMedia
+			? _replaceMedia->width()
+			: (settings.showAttachButtonInMessageField() ? _attachToggle->width() : 0))
 		- st::historySendRight
 		- _send->width()
-		- (settings.showEmojiButtonInMessageField() ? _tabbedSelectorToggle->width() : 0);
+		- (!_botKeyboardHide->isHidden()
+			? _botKeyboardHide->width()
+			: (_tabbedSelectorToggle->isHidden() ? 0 : _tabbedSelectorToggle->width()));
 	if (_botMenu) {
 		fieldWidth -= st::historyBotMenuSkip + _botMenu->width();
 	}
