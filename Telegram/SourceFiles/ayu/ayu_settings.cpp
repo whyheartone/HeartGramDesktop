@@ -571,6 +571,31 @@ void AyuSettings::validate() {
 	}
 }
 
+const AyuSettings::DeletedExceptions &AyuSettings::deletedExceptions(uint64 account) const {
+	static const auto empty = DeletedExceptions();
+	const auto i = _deletedExceptions.find(account);
+	return (i == _deletedExceptions.end()) ? empty : i->second;
+}
+
+bool AyuSettings::saveDeletedFor(not_null<PeerData*> peer) const {
+	// Use the actual session even when ghost mode settings are global.
+	return saveDeletedMessages()
+		&& (saveForBots() || !peer->isBot())
+		&& !deletedExceptions(peer->session().userId().bare).contains(peer->id.value);
+}
+
+void AyuSettings::setDeletedExceptions(uint64 account, DeletedExceptions peers) {
+	if (!account || deletedExceptions(account) == peers) {
+		return;
+	}
+	if (peers.empty()) {
+		_deletedExceptions.erase(account);
+	} else {
+		_deletedExceptions[account] = std::move(peers);
+	}
+	save();
+}
+
 void AyuSettings::setSaveDeletedMessages(bool val) {
 	if (_saveDeletedMessages.current() == val) return;
 	_saveDeletedMessages = val;
@@ -1127,6 +1152,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 	j = nlohmann::json{
 		{"ghostModeSettings", ghostAccounts},
 		{"useGlobalGhostMode", s._useGlobalGhostMode.current()},
+		{"deletedExceptions", s._deletedExceptions},
 		{"saveDeletedMessages", s._saveDeletedMessages.current()},
 		{"saveMessagesHistory", s._saveMessagesHistory.current()},
 		{"saveForBots", s._saveForBots.current()},
@@ -1231,6 +1257,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	}
 
 	s._useGlobalGhostMode = j.value("useGlobalGhostMode", defaults._useGlobalGhostMode.current());
+	s._deletedExceptions = j.value("deletedExceptions", defaults._deletedExceptions);
 	s._saveDeletedMessages = j.value("saveDeletedMessages", defaults._saveDeletedMessages.current());
 	s._saveMessagesHistory = j.value("saveMessagesHistory", defaults._saveMessagesHistory.current());
 	s._saveForBots = j.value("saveForBots", defaults._saveForBots.current());

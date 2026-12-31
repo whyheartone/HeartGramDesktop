@@ -425,6 +425,10 @@ public:
 	[[nodiscard]] bool singleCornerRadius() const { return _singleCornerRadius.current(); }
 	[[nodiscard]] bool streamerMode() const { return _streamerMode.current(); }
 
+	using DeletedExceptions = std::unordered_set<uint64>;
+	[[nodiscard]] const DeletedExceptions &deletedExceptions(uint64 account) const;
+	[[nodiscard]] bool saveDeletedFor(not_null<PeerData*> peer) const;
+	void setDeletedExceptions(uint64 account, DeletedExceptions peers);
 	void setSaveDeletedMessages(bool val);
 	void setSaveMessagesHistory(bool val);
 	void setSaveForBots(bool val);
@@ -695,6 +699,7 @@ private:
 
 	[[nodiscard]] uint64 getOverriddenGhostUserId(uint64 userId) const { return _useGlobalGhostMode.current() ? 0 : userId; }
 
+	std::map<uint64, DeletedExceptions> _deletedExceptions;
 	rpl::variable<bool> _saveDeletedMessages = true;
 	rpl::variable<bool> _saveMessagesHistory = true;
 	rpl::variable<bool> _saveForBots = false;

@@ -721,16 +721,7 @@ int getScheduleTime(int64 sumSize) {
 }
 
 bool isMessageSavable(const not_null<HistoryItem*> item) {
-	const auto &settings = AyuSettings::getInstance();
-
-	if (!settings.saveDeletedMessages()) {
-		return false;
-	}
-
-	if (const auto possiblyBot = item->history()->peer->asUser()) {
-		return !possiblyBot->isBot() || (settings.saveForBots() && possiblyBot->isBot());
-	}
-	return true;
+	return AyuSettings::getInstance().saveDeletedFor(item->history()->peer);
 }
 
 void processMessageDelete(not_null<HistoryItem*> item) {

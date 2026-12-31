@@ -1373,7 +1373,7 @@ void OverlayWidget::refreshTtlBadge(TimeId destroyAt) {
 						_message->history()->peer->shortName()
 					) | rpl::map(tr::rich),
 					tr::rich)
-			: AyuSettings::getInstance().saveDeletedMessages()
+			: AyuSettings::getInstance().saveDeletedFor(_message->history()->peer)
 			? (isVideo
 				? tr::ayu_OnceVideoMessageNote
 				: tr::ayu_OncePhotoMessageNote)(tr::rich)

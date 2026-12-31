@@ -14,6 +14,9 @@
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "boxes/peer_list_box.h"
+#include "boxes/peer_list_controllers.h"
+#include "data/data_session.h"
+#include "history/history.h"
 #include "core/application.h"
 #include "data/data_user.h"
 #include "main/main_account.h"
@@ -630,6 +633,40 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 	});
 }
 
+class DeletedExceptionsController final : public ChatsListBoxController {
+public:
+	explicit DeletedExceptionsController(not_null<Main::Session*> session)
+	: ChatsListBoxController(session)
+	, _session(session) {
+	}
+
+	Main::Session &session() const override {
+		return *_session;
+	}
+
+	void rowClicked(not_null<PeerListRow*> row) override {
+		delegate()->peerListSetRowChecked(row, !row->checked());
+	}
+
+private:
+	void prepareViewHook() override {
+		auto peers = std::vector<not_null<PeerData*>>();
+		for (const auto id : AyuSettings::getInstance().deletedExceptions(_session->userId().bare)) {
+			const auto peer = PeerId(id);
+			if (peer && (peerIsUser(peer) || peerIsChat(peer) || peerIsChannel(peer))) {
+				peers.push_back(_session->data().peer(peer));
+			}
+		}
+		delegate()->peerListAddSelectedPeers(peers);
+	}
+
+	std::unique_ptr<Row> createRow(not_null<History*> history) override {
+		return std::make_unique<Row>(history);
+	}
+
+	const not_null<Main::Session*> _session;
+};
+
 void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	builder.addSubsectionTitle(tr::ayu_SpyEssentialsHeader());
 
@@ -639,6 +676,59 @@ void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.getter = &AyuSettings::saveDeletedMessages,
 		.setter = &AyuSettings::setSaveDeletedMessages,
 	});
+#ifndef HEARTGRAM_LITE
+	builder.add([](const BuildContext &ctx) {
+		const auto title = Extera::Text(
+			u"Исключения для удалённых"_q,
+			u"Deleted message exceptions"_q);
+		const auto key = u"ayu/deletedExceptions"_q;
+		v::match(ctx, [&](const WidgetContext &wctx) {
+			const auto controller = wctx.controller;
+			const auto button = AddButtonWithIcon(
+				wctx.container, rpl::single(title), st::settingsButtonNoIcon);
+			if (wctx.highlights) {
+				wctx.highlights->push_back(std::make_pair(
+					key, HighlightEntry{ button.get(), {} }));
+			}
+			button->setClickedCallback([=] {
+				const auto session = &controller->session();
+				const auto account = session->userId().bare;
+				const auto initial = AyuSettings::getInstance().deletedExceptions(account);
+				auto init = [=](not_null<PeerListBox*> box) {
+					box->setTitle(rpl::single(Extera::Text(
+						u"Не сохранять удалённые"_q, u"Do not save deleted messages"_q)));
+					box->addButton(tr::lng_settings_save(), [=] {
+						// Merge only edits made here. Another window may have
+						// changed a different chat while the picker was open.
+						auto &store = AyuSettings::getInstance();
+						auto peers = store.deletedExceptions(account);
+						auto removed = initial;
+						for (const auto &peer : box->collectSelectedRows()) {
+							if (!removed.erase(peer->id.value)) {
+								peers.insert(peer->id.value);
+							}
+						}
+						for (const auto id : removed) {
+							peers.erase(id);
+						}
+						store.setDeletedExceptions(account, std::move(peers));
+						box->closeBox();
+					});
+					box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+				};
+				controller->show(Box<PeerListBox>(
+					std::make_unique<DeletedExceptionsController>(session),
+					std::move(init)));
+			});
+			AddDividerText(wctx.container, rpl::single(Extera::Text(
+				u"Аккаунт %1. В выбранных чатах удалённые сообщения больше не сохраняются. Старые копии останутся в архиве."_q,
+				u"Account %1. Deleted messages in selected chats will no longer be saved. Existing copies stay in the archive."_q
+			).arg(controller->session().user()->name())));
+		}, [&](const SearchContext &sctx) {
+			sctx.entries->push_back({ .id = key, .title = title, .section = sctx.sectionId });
+		});
+	});
+#endif
 	ayu.addSettingToggle({
 		.id = u"ayu/saveMessagesHistory"_q,
 		.title = tr::ayu_SaveMessagesHistory(),

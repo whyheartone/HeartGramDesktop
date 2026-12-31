@@ -303,6 +303,27 @@ void AddAyuGramActions(PeerData *peerData,
 						: &st::menuIconCaptionShow);
 			}
 			if (saveDeletedMessages) {
+				const auto account = peerData->session().userId().bare;
+				const auto id = peerData->id.value;
+				const auto &config = AyuSettings::getInstance();
+				const auto excluded = config.deletedExceptions(account).contains(id);
+				if (config.saveForBots() || !peerData->isBot()) {
+					addAction(
+						excluded
+							? Extera::Text(u"Снова сохранять удалённые"_q, u"Resume saving deleted messages"_q)
+							: Extera::Text(u"Не сохранять удалённые"_q, u"Stop saving deleted messages"_q),
+						[=] {
+							auto &store = AyuSettings::getInstance();
+							auto peers = store.deletedExceptions(account);
+							if (excluded) {
+								peers.erase(id);
+							} else {
+								peers.insert(id);
+							}
+							store.setDeletedExceptions(account, std::move(peers));
+						},
+						excluded ? &st::menuIconCaptionShow : &st::menuIconCaptionHide);
+				}
 				addAction(
 					tr::ayu_ViewDeletedMenuText(tr::now),
 					[=]

@@ -689,10 +689,7 @@ std::vector<not_null<HistoryItem*>> History::createItems(
 			localFlags,
 			detachExistingItem));
 	}
-	const auto &settings = AyuSettings::getInstance();
-	const auto user = peer->asUser();
-	if (!settings.saveDeletedMessages()
-			|| (user && user->isBot() && !settings.saveForBots())
+	if (!AyuSettings::getInstance().saveDeletedFor(peer)
 			|| (result.empty() && (!data.isEmpty() || (!older && !boundary)))) {
 		return result;
 	}
