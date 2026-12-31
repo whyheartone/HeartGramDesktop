@@ -164,21 +164,15 @@ QString FilterUtils::extractAllText(
 
 namespace AyuForward {
 
-bool isForwarding(const PeerId &id) {
+bool isForwarding(const PeerId &id, const Main::Session &session) {
 	return false;
 }
 
 void cancelForward(const PeerId &id, const Main::Session &session) {
 }
 
-std::pair<QString, QString> stateName(const PeerId &id) {
+std::pair<QString, QString> stateName(const PeerId &id, const Main::Session &session) {
 	return {};
-}
-
-void ForwardState::updateBottomBar(
-		const Main::Session &session,
-		const PeerId *peer,
-		const State &st) {
 }
 
 bool isAyuForwardNeeded(const std::vector<not_null<HistoryItem*>> &items) {
@@ -193,16 +187,10 @@ bool isFullAyuForwardNeeded(not_null<HistoryItem*> item) {
 	return false;
 }
 
-void intelligentForward(
-		not_null<Main::Session*> session,
-		const Api::SendAction &action,
-		const Data::ResolvedForwardDraft &draft) {
-}
-
 void forwardMessages(
 		not_null<Main::Session*> session,
-		const Api::SendAction &action,
-		bool forwardState,
+		const std::vector<Api::SendAction> &actions,
+		bool allCustom,
 		const Data::ResolvedForwardDraft &draft) {
 }
 

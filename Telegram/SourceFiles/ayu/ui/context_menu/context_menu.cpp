@@ -17,7 +17,6 @@
 #include "ayu/ayu_state.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
-#include "ayu/features/forward/ayu_forward.h"
 #include "ayu/features/forward/ayu_forward_rich.h"
 #include "ayu/ui/context_menu/menu_item_subtext.h"
 #include "ayu/ui/message_history/history_section.h"
@@ -884,22 +883,22 @@ void AddRepeatMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item, Hi
 		tr::ayu_RepeatMessage(tr::now),
 		[=]
 		{
+			const auto currentItem = history->owner().message(itemId);
+			if (!currentItem || !currentItem->allowsForward()) {
+				return;
+			}
+
 			const auto sendAs = (peer->isUser() || peer->isChat() || history->peer->isMonoforum())
 				? nullptr
 				: session->sendAsPeers().resolveChosen(peer).get();
 
 			const auto inRepliesView = (context == HistoryView::Context::Replies);
-			const auto replyTo = item->replyTo();
+			const auto replyTo = currentItem->replyTo();
 			const auto hasReply = replyTo.messageId.msg != 0;
 			const auto shiftPressed = base::IsShiftPressed();
 
 			const auto useNoQuote = shiftPressed || (inRepliesView && !history->peer->isForum());
 			const auto preserveReply = inRepliesView ? hasReply : (hasReply && shiftPressed);
-
-			const auto currentItem = history->owner().message(itemId);
-			if (!currentItem) {
-				return;
-			}
 
 			auto action = Api::SendAction(
 				history,
@@ -931,10 +930,12 @@ void AddRepeatMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item, Hi
 							.options = Data::ForwardOptions::NoSenderNames,
 						};
 						auto resolvedDraft = history->resolveForwardDraft(forwardDraft);
-						session->api().forwardMessages(
-							std::move(resolvedDraft),
-							action,
-							[] {});
+						if (!resolvedDraft.items.empty()) {
+							session->api().forwardMessages(
+								std::move(resolvedDraft),
+								action,
+								[] {});
+						}
 					}
 				} else {
 					auto message = ApiWrap::MessageToSend(action);
@@ -963,17 +964,7 @@ void AddRepeatMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item, Hi
 				};
 				auto resolvedDraft = history->resolveForwardDraft(forwardDraft);
 
-				if (AyuForward::isFullAyuForwardNeeded(currentItem)) {
-					crl::async([=]
-					{
-						AyuForward::forwardMessages(session, action, false, resolvedDraft);
-					});
-				} else if (AyuForward::isAyuForwardNeeded(currentItem)) {
-					crl::async([=]
-					{
-						AyuForward::intelligentForward(session, action, resolvedDraft);
-					});
-				} else {
+				if (!resolvedDraft.items.empty()) {
 					session->api().forwardMessages(std::move(resolvedDraft), action, [] {});
 				}
 			}

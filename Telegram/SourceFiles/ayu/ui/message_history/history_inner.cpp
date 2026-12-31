@@ -655,13 +655,12 @@ HistoryView::GramReadLine *InnerWidget::elementGramReadLine() {
 }
 
 void InnerWidget::saveState(not_null<SectionMemento*> memento) {
-	invalidateLoads();
+	resetViewState();
 	if (!_source.messageId) {
 		memento->setItems({}, {}, false, true);
 		memento->setSearchQuery(base::take(_searchQuery));
 		_items.clear();
 		_messageIds.clear();
-		_itemsByData.clear();
 		_upLoaded = false;
 		_downLoaded = true;
 		return;
@@ -676,17 +675,14 @@ void InnerWidget::saveState(not_null<SectionMemento*> memento) {
 		_upLoaded,
 		_downLoaded);
 	memento->setSearchQuery(base::take(_searchQuery));
-	base::take(_itemsByData);
 	_upLoaded = _downLoaded = true; // Don't load or handle anything anymore.
 }
 
 void InnerWidget::restoreState(not_null<SectionMemento*> memento) {
-	invalidateLoads();
+	resetViewState();
 	if (!_source.messageId) {
 		_items.clear();
 		_messageIds.clear();
-		_itemsByData.clear();
-		_itemDates.clear();
 		_upLoaded = false;
 		_downLoaded = true;
 		_searchQuery = memento->takeSearchQuery();
@@ -715,15 +711,13 @@ void InnerWidget::applySearch(const QString &query) {
 		return;
 	}
 	if (_searchQuery != query) {
-		invalidateLoads();
+		resetViewState();
 
 		_searchQuery = query;
 		_upLoaded = false;
 		_downLoaded = true;
 		_items.clear();
 		_messageIds.clear();
-		_itemsByData.clear();
-		_itemDates.clear();
 		updateMinMaxIds();
 		updateEmptyText();
 		updateSize();
@@ -731,9 +725,53 @@ void InnerWidget::applySearch(const QString &query) {
 	}
 }
 
-void InnerWidget::invalidateLoads() {
+void InnerWidget::resetViewState() {
 	++_loadGeneration;
 	_loadingUp = _loadingDown = false;
+
+	// Search and navigation replace the views. Invalidate the anchor before
+	// updateSize() can restore a position from the previous result set.
+	_visibleTopItem = _scrollDateLastItem = nullptr;
+	_visibleTopFromItem = _scrollDateLastItemTop = 0;
+	_scrollDateHideTimer.cancel();
+	_scrollDateOpacity.stop();
+	_scrollDateShown = false;
+	_trippleClickTimer.cancel();
+	mouseActionCancel();
+	_selectedItem = nullptr;
+	_selectedText = TextSelection();
+	_mouseSelectType = TextSelectType::Letters;
+	_mouseCursorState = CursorState();
+	_pressWasInactive = false;
+	_menu = nullptr;
+
+	// Like the admin log, only release mouse state owned by this view.
+	const auto ours = [=](Element *view) {
+		return view && view->delegate() == this;
+	};
+	if (ours(Element::Hovered())) {
+		Element::Hovered(nullptr);
+		Ui::Tooltip::Hide();
+		ClickHandler::clearActive();
+	}
+	if (ours(Element::HoveredLink())) {
+		Element::HoveredLink(nullptr);
+		ClickHandler::clearActive();
+	}
+	if (ours(Element::Pressed())) {
+		Element::Pressed(nullptr);
+		ClickHandler::unpressed();
+	}
+	if (ours(Element::PressedLink())) {
+		Element::PressedLink(nullptr);
+		ClickHandler::unpressed();
+	}
+	if (ours(Element::Moused())) {
+		Element::Moused(nullptr);
+	}
+	_itemsByData.clear();
+	_itemDates.clear();
+	_animatedStickersPlayed.clear();
 }
 
 void InnerWidget::preloadMore(Direction direction) {
@@ -1630,8 +1668,8 @@ void InnerWidget::updateSelected() {
 					: end;
 	const auto view = (from != end) ? from->get() : nullptr;
 	const auto item = view ? view->data().get() : nullptr;
+	Element::Moused(view);
 	if (item) {
-		Element::Moused(view);
 		itemPoint = mapPointToItem(point, view);
 		if (view->pointState(itemPoint) != PointState::Outside) {
 			if (Element::Hovered() != view) {
@@ -1639,10 +1677,13 @@ void InnerWidget::updateSelected() {
 				Element::Hovered(view);
 				repaintItem(view);
 			}
-		} else if (const auto view = Element::Hovered()) {
-			repaintItem(view);
+		} else if (const auto hovered = Element::Hovered()) {
+			repaintItem(hovered);
 			Element::Hovered(nullptr);
 		}
+	} else if (const auto hovered = Element::Hovered(); hovered && hovered->delegate() == this) {
+		repaintItem(hovered);
+		Element::Hovered(nullptr);
 	}
 
 	TextState dragState;
@@ -1747,7 +1788,8 @@ void InnerWidget::updateSelected() {
 	}
 
 	// Voice message seek support.
-	if (const auto pressedView = Element::PressedLink()) {
+	if (const auto pressedView = Element::PressedLink();
+			pressedView && pressedView->delegate() == this) {
 		const auto adjustedPoint = mapPointToItem(point, pressedView);
 		pressedView->updatePressed(adjustedPoint);
 	}
@@ -1796,6 +1838,9 @@ QPoint InnerWidget::mapPointToItem(QPoint point, const Element *view) const {
 	return point - QPoint(0, itemTop(view));
 }
 
-InnerWidget::~InnerWidget() = default;
+InnerWidget::~InnerWidget() {
+	resetViewState();
+	base::take(_items);
+}
 
 } // namespace MessageHistory

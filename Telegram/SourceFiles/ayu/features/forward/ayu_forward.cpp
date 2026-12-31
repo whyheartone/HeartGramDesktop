@@ -27,101 +27,140 @@
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/text/text_utilities.h"
 
+#include <atomic>
+#include <unordered_map>
+
 namespace AyuForward {
 
-std::unordered_map<PeerId, std::shared_ptr<ForwardState>> forwardStates;
+namespace {
 
-bool isForwarding(const PeerId &id) {
-	const auto fwState = forwardStates.find(id);
-	if (id.value && fwState != forwardStates.end()) {
-		const auto &state = *fwState->second;
+struct Progress {
+	enum class Phase { Preparing, Downloading, Sending, Finished };
 
-		return state.state != ForwardState::State::Finished
-			&& state.currentChunk < state.totalChunks
-			&& !state.stopRequested
-			&& ((state.totalChunks && state.totalMessages) || state.state == ForwardState::State::Downloading);
+	Phase phase = Phase::Preparing;
+	int totalChunks = 0;
+	int currentChunk = 0;
+	int totalMessages = 0;
+	int sentMessages = 0;
+};
+
+using Phase = Progress::Phase;
+
+struct ForwardJob {
+	PeerId peer;
+	Progress progress;
+	std::atomic<bool> cancelled = false;
+};
+
+using Job = std::shared_ptr<ForwardJob>;
+
+// The registry and published progress belong to the UI thread. A worker
+// only reads the cancellation bit and posts immutable progress snapshots.
+std::unordered_map<const Main::Session*, std::vector<Job>> Jobs;
+
+[[nodiscard]] Job Find(const Main::Session &session, PeerId id) {
+	const auto i = Jobs.find(&session);
+	if (i != Jobs.end()) {
+		for (const auto &job : i->second) {
+			if (job->peer == id && !job->cancelled && job->progress.totalChunks) {
+				return job;
+			}
+		}
 	}
-	return false;
+	return nullptr;
 }
 
-void cancelForward(const PeerId &id, const Main::Session &session) {
-	const auto fwState = forwardStates.find(id);
-	if (fwState != forwardStates.end()) {
-		fwState->second->stopRequested = true;
-		fwState->second->updateBottomBar(session, &id, ForwardState::State::Finished);
+[[nodiscard]] Job Register(not_null<Main::Session*> session, PeerId id) {
+	auto [i, inserted] = Jobs.try_emplace(session.get());
+	if (inserted) {
+		session->lifetime().add([session] {
+			for (const auto &job : Jobs.at(session.get())) {
+				job->cancelled = true;
+			}
+			Jobs.erase(session.get());
+		});
 	}
+	auto job = std::make_shared<ForwardJob>();
+	job->peer = id;
+	i->second.push_back(job);
+	return job;
 }
 
-std::pair<QString, QString> stateName(const PeerId &id) {
-	const auto fwState = forwardStates.find(id);
-
-
-	if (fwState == forwardStates.end()) {
-		return std::make_pair(QString(), QString());
-	}
-
-	const auto state = fwState->second;
-
-	QString messagesString = tr::ayu_AyuForwardStatusSentCount(tr::now,
-															   lt_count1,
-															   QString::number(state->sentMessages),
-															   lt_count2,
-															   QString::number(state->totalMessages)
-
-	);
-
-	QString chunkString = tr::ayu_AyuForwardStatusChunkCount(tr::now,
-															 lt_count1,
-															 QString::number(state->currentChunk + 1),
-															 lt_count2,
-															 QString::number(state->totalChunks)
-
-	);
-
-	const auto partString = state->totalChunks <= 1 ? messagesString : (messagesString + " • " + chunkString);
-
-	QString status;
-
-	if (state->state == ForwardState::State::Preparing) {
-		status = tr::ayu_AyuForwardStatusPreparing(tr::now);
-	} else if (state->state == ForwardState::State::Downloading) {
-		return std::make_pair(tr::ayu_AyuForwardStatusLoadingMedia(tr::now), "");
-	} else if (state->state == ForwardState::State::Sending) {
-		status = tr::ayu_AyuForwardStatusForwarding(tr::now);
-	} else {
-		// ForwardState::State::Finished
-		status = tr::ayu_AyuForwardStatusFinished(tr::now);
-	}
-
-
-	return std::make_pair(status, partString);
-}
-
-void ForwardState::updateBottomBar(const Main::Session &session, const PeerId *peer, const State &st) {
-	state = st;
-	auto peerCopy = *peer;
-	crl::on_main([&, peerCopy]
-	{
-		session.changes().peerUpdated(session.data().peer(peerCopy), Data::PeerUpdate::Flag::Rights);
+void Publish(not_null<Main::Session*> session, const Job &job, Progress snapshot) {
+	crl::on_main([=] {
+		if (job->cancelled) {
+			return;
+		}
+		if (snapshot.phase == Phase::Finished) {
+			job->cancelled = true;
+			std::erase(Jobs.at(session.get()), job);
+		} else {
+			job->progress = snapshot;
+		}
+		session->changes().peerUpdated(
+			session->data().peer(job->peer),
+			Data::PeerUpdate::Flag::Rights);
 	});
 }
 
-static Ui::PreparedList prepareMedia(not_null<Main::Session*> session,
-									 const std::vector<not_null<HistoryItem*>> &items,
-									 int &i,
-									 std::vector<not_null<Data::Media*>> &groupMedia,
-									 const AyuSync::DocumentPaths &documentPaths) {
+} // namespace
+
+bool isForwarding(const PeerId &id, const Main::Session &session) {
+	return Find(session, id) != nullptr;
+}
+
+void cancelForward(const PeerId &id, const Main::Session &session) {
+	if (const auto job = Find(session, id)) {
+		job->cancelled = true;
+		std::erase(Jobs.at(&session), job);
+		session.changes().peerUpdated(session.data().peer(id), Data::PeerUpdate::Flag::Rights);
+	}
+}
+
+std::pair<QString, QString> stateName(const PeerId &id, const Main::Session &session) {
+	const auto job = Find(session, id);
+	if (!job) {
+		return {};
+	}
+	const auto &state = job->progress;
+	if (state.phase == Phase::Downloading) {
+		return { tr::ayu_AyuForwardStatusLoadingMedia(tr::now), QString() };
+	}
+	auto part = tr::ayu_AyuForwardStatusSentCount(
+		tr::now,
+		lt_count1, QString::number(state.sentMessages),
+		lt_count2, QString::number(state.totalMessages));
+	if (state.totalChunks > 1) {
+		part += u" • "_q + tr::ayu_AyuForwardStatusChunkCount(
+			tr::now,
+			lt_count1, QString::number(state.currentChunk + 1),
+			lt_count2, QString::number(state.totalChunks));
+	}
+	return {
+		(state.phase == Phase::Preparing)
+			? tr::ayu_AyuForwardStatusPreparing(tr::now)
+			: tr::ayu_AyuForwardStatusForwarding(tr::now),
+		std::move(part),
+	};
+}
+
+static Ui::PreparedList prepareMedia(
+		not_null<Main::Session*> session,
+		const std::vector<AyuSync::ForwardItem> &items,
+		int &i,
+		std::vector<const AyuSync::ForwardItem*> &groupMedia,
+		const AyuSync::DocumentPaths &documentPaths,
+		const Fn<bool()> &cancelled) {
 	auto list = Ui::PreparedList();
-	const auto append = [&](not_null<Data::Media*> media)
-	{
+	const auto append = [&](const AyuSync::ForwardItem &media) {
 		auto path = QString();
-		const auto document = media->document();
+		const auto document = media.document;
 		if (document) {
 			const auto j = documentPaths.find(document);
 			if (j != documentPaths.end()) {
 				path = j->second;
 			}
-		} else if (const auto photo = media->photo()) {
+		} else if (const auto photo = media.photo) {
 			path = AyuSync::filePath(session, photo);
 		}
 		auto prepared = Ui::PreparedFile(path);
@@ -132,29 +171,15 @@ static Ui::PreparedList prepareMedia(not_null<Main::Session*> session,
 			prepared.displayName = AyuSync::documentFileName(document);
 		}
 		Storage::PrepareDetails(prepared, st::sendMediaPreviewSize, PhotoSideLimit());
-		groupMedia.emplace_back(media);
+		groupMedia.push_back(&media);
 		list.files.emplace_back(std::move(prepared));
 	};
 
-	const auto startItem = items[i];
-	const auto media = startItem->media();
-	const auto groupId = startItem->groupId();
-
-	append(media);
-
-	if (!groupId.value) {
-		return list;
-	}
-
-	for (int k = i + 1; k < items.size(); ++k) {
-		const auto nextItem = items[k];
-		if (nextItem->groupId() != groupId) {
-			break;
-		}
-		if (const auto nextMedia = nextItem->media()) {
-			append(nextMedia);
-			i = k;
-		}
+	const auto groupId = items[i].groupId;
+	append(items[i]);
+	while (groupId && !cancelled() && i + 1 < int(items.size())
+			&& items[i + 1].groupId == groupId && items[i + 1].hasMedia()) {
+		append(items[++i]);
 	}
 	return list;
 }
@@ -162,17 +187,21 @@ static Ui::PreparedList prepareMedia(not_null<Main::Session*> session,
 void sendMedia(
 	not_null<Main::Session*> session,
 	const std::shared_ptr<Ui::PreparedBundle> &bundle,
-	not_null<Data::Media*> primaryMedia,
+	DocumentData *document,
 	Api::MessageToSend &&message,
-	bool sendImagesAsPhotos) {
-	if (const auto document = primaryMedia->document(); document && document->sticker()) {
-		AyuSync::sendStickerSync(session, std::move(message), document);
+	bool sendImagesAsPhotos,
+	const Fn<bool()> &cancelled) {
+	if (cancelled() || !bundle || bundle->groups.empty()) {
+		return;
+	}
+	if (document && document->sticker()) {
+		AyuSync::sendStickerSync(session, std::move(message), document, cancelled);
 		return;
 	}
 
 	auto mediaType = [&]
 	{
-		if (const auto document = primaryMedia->document()) {
+		if (document) {
 			if (document->isVoiceMessage()) {
 				return SendMediaType::Audio;
 			} else if (document->isVideoMessage()) {
@@ -188,23 +217,30 @@ void sendMedia(
 	}();
 
 	if (mediaType == SendMediaType::Round || mediaType == SendMediaType::Audio) {
-		const auto path = bundle->groups.front().list.files.front().path;
+		const auto &files = bundle->groups.front().list.files;
+		if (files.empty()) {
+			return;
+		}
+		const auto path = files.front().path;
 
 		QFile file(path);
 		if (!file.open(QIODevice::ReadOnly)) {
 			LOG(("Failed to open file for forward: %1").arg(file.errorString()));
 			return;
 		}
+		const auto expected = document->size;
 		const auto data = file.readAll();
-		const auto document = primaryMedia->document();
+		if (cancelled()) {
+			return;
+		}
 		if (file.error() != QFileDevice::NoError
 			|| data.isEmpty()
-			|| data.size() != document->size) {
+			|| data.size() != expected) {
 			LOG(("Incomplete voice or video message while forwarding."));
 			return;
 		}
 		file.close();
-		AyuSync::sendVoiceSync(session, data, document, std::move(message));
+		AyuSync::sendVoiceSync(session, data, document, std::move(message), cancelled);
 		return;
 	}
 
@@ -214,12 +250,16 @@ void sendMedia(
 	}
 
 	for (auto &group : bundle->groups) {
+		if (cancelled()) {
+			return;
+		}
 		AyuSync::sendDocumentSync(
 			session,
 			group,
 			mediaType,
 			std::move(message.textWithTags),
-			message.action);
+			message.action,
+			cancelled);
 	}
 }
 
@@ -242,210 +282,101 @@ bool isFullAyuForwardNeeded(not_null<HistoryItem*> item) {
 	return item->from()->isAyuNoForwards() || item->history()->peer->isAyuNoForwards();
 }
 
-struct ForwardChunk
-{
-	bool isAyuForwardNeeded;
-	std::vector<not_null<HistoryItem*>> items;
+namespace {
+
+struct ForwardChunk {
+	bool custom = false;
+	MessageIdsList ids;
+	std::vector<AyuSync::ForwardItem> items;
 };
 
-void intelligentForward(
-	not_null<Main::Session*> session,
-	const Api::SendAction &action,
-	const Data::ResolvedForwardDraft &draft) {
-	const auto history = action.history;
-	const auto topicRootId = action.replyTo.topicRootId;
-	const auto monoforumPeerId = action.replyTo.monoforumPeerId;
-	crl::on_main([=]
-	{
-		history->setForwardDraft(topicRootId, monoforumPeerId, {});
-	});
+void SendChunk(
+		not_null<Main::Session*> session,
+		const Api::SendAction &action,
+		const std::vector<AyuSync::ForwardItem> &items,
+		Data::ForwardOptions options,
+		const Job &job,
+		Progress &progress) {
+	const auto slowmode = action.history->peer->slowmodeApplied();
+	const auto cancelled = [job] { return job->cancelled.load(); };
+	const auto publish = [&](Phase phase) {
+		progress.phase = phase;
+		Publish(session, job, progress);
+	};
 
-	const auto items = draft.items;
-	if (items.empty()) {
-		return;
-	}
-	const auto peer = history->peer;
-
-	auto chunks = std::vector<ForwardChunk>();
-	auto currentArray = std::vector<not_null<HistoryItem*>>();
-
-	auto currentChunk = ForwardChunk({
-		.isAyuForwardNeeded = isAyuForwardNeeded(items[0]),
-		.items = currentArray
-	});
-
-	for (const auto &item : items) {
-		if (isAyuForwardNeeded(item) != currentChunk.isAyuForwardNeeded) {
-			currentChunk.items = currentArray;
-			chunks.push_back(currentChunk);
-
-			currentArray = std::vector<not_null<HistoryItem*>>();
-
-			currentChunk = ForwardChunk({
-				.isAyuForwardNeeded = isAyuForwardNeeded(item),
-				.items = currentArray
-			});
-		}
-		currentArray.push_back(item);
-	}
-
-	currentChunk.items = currentArray;
-	chunks.push_back(currentChunk);
-
-	auto state = std::make_shared<ForwardState>(chunks.size());
-	forwardStates[peer->id] = state;
-
-
-	for (const auto &chunk : chunks) {
-		if (chunk.isAyuForwardNeeded) {
-			forwardMessages(session, action, true, Data::ResolvedForwardDraft(chunk.items));
-		} else {
-			state->totalMessages = chunk.items.size();
-			state->sentMessages = 0;
-			state->updateBottomBar(*session, &peer->id, ForwardState::State::Sending);
-
-			AyuSync::forwardMessagesSync(session, chunk.items, action, draft.options);
-
-			state->sentMessages = state->totalMessages;
-
-			state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
-		}
-		state->currentChunk++;
-	}
-
-	state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
-}
-
-void forwardMessages(
-	not_null<Main::Session*> session,
-	const Api::SendAction &action,
-	bool forwardState,
-	const Data::ResolvedForwardDraft &draft) {
-	const auto items = draft.items;
-	const auto history = action.history;
-	const auto peer = history->peer;
-
-	const auto topicRootId = action.replyTo.topicRootId;
-	const auto monoforumPeerId = action.replyTo.monoforumPeerId;
-	crl::on_main([=]
-	{
-		history->setForwardDraft(topicRootId, monoforumPeerId, {});
-	});
-
-	std::shared_ptr<ForwardState> state;
-
-	if (forwardState) {
-		state = std::make_shared<ForwardState>(*forwardStates[peer->id]);
-	} else {
-		state = std::make_shared<ForwardState>(1);
-	}
-
-	forwardStates[peer->id] = state;
-
-	std::unordered_map<uint64, uint64> groupIds;
-
-	std::vector<not_null<HistoryItem*>> toBeDownloaded;
-
-	for (const auto item : items) {
-		if (mediaDownloadable(item->media())) {
-			toBeDownloaded.push_back(item);
-		}
-
-		if (item->groupId()) {
-			const auto currentId = groupIds.find(item->groupId().value);
-
-			if (currentId == groupIds.end()) {
-				groupIds[item->groupId().value] = base::RandomValue<uint64>();
-			}
-		}
-	}
-	state->totalMessages = items.size();
 	auto documentPaths = AyuSync::DocumentPaths();
-	if (!toBeDownloaded.empty()) {
-		state->state = ForwardState::State::Downloading;
-		state->updateBottomBar(*session, &peer->id, ForwardState::State::Downloading);
-		documentPaths = AyuSync::loadDocuments(
-			session,
-			toBeDownloaded,
-			[state] { return state->stopRequested.load(); });
+	if (std::any_of(items.begin(), items.end(), [](const auto &item) {
+			return item.hasMedia();
+		})) {
+		publish(Phase::Downloading);
+		documentPaths = AyuSync::loadDocuments(session, items, cancelled);
 	}
-	if (state->stopRequested) {
-		state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
+	if (cancelled()) {
 		return;
 	}
 
-	state->sentMessages = 0;
-	state->updateBottomBar(*session, &peer->id, ForwardState::State::Sending);
+	publish(Phase::Sending);
 
 	for (int i = 0; i < items.size(); i++) {
-		const auto item = items[i];
+		const auto &item = items[i];
 
-		if (state->stopRequested) {
-			state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
+		if (cancelled()) {
 			return;
 		}
 		const auto updateProgress = gsl::finally([&] {
-			if (state->stopRequested) {
+			if (cancelled()) {
 				return;
 			}
-			state->sentMessages = i + 1;
-			state->updateBottomBar(
-				*session,
-				&peer->id,
-				ForwardState::State::Sending);
+			progress.sentMessages = i + 1;
+			publish(Phase::Sending);
 		});
 
-		if (item->richPage()) {
-			state->updateBottomBar(*session, &peer->id, ForwardState::State::Downloading);
+		if (item.rich) {
+			publish(Phase::Downloading);
 
-			const auto sent = forwardRichMessage(session, item->fullId(), action, [state]
-			{
-				return state->stopRequested.load();
-			});
+			const auto sent = forwardRichMessage(session, item.id, action, cancelled);
 
-			if (state->stopRequested) {
-				state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
+			if (cancelled()) {
 				return;
 			}
 
-			state->updateBottomBar(*session, &peer->id, ForwardState::State::Sending);
+			publish(Phase::Sending);
 
 			if (sent) {
 				continue;
 			}
 		}
 
-		auto extractedText = extractText(item);
-		if (extractedText.empty() && !mediaDownloadable(item->media())) {
+		if (item.text.empty() && !item.hasMedia()) {
 			continue;
 		}
 
 		auto message = Api::MessageToSend(action);
-		message.action.options.invertCaption = item->invertMedia();
+		message.action.options.invertCaption = item.invert;
 		message.action.options.scheduled = 0;
 		message.action.options.suggest = {};
 		message.action.options.effectId = 0;
 		message.action.replaceMediaOf = 0;
 
-		if (draft.options != Data::ForwardOptions::NoNamesAndCaptions) {
-			message.textWithTags = extractedText;
+		// Dropping captions must not also drop standalone text in a mixed selection.
+		if (!item.hasMedia() || options != Data::ForwardOptions::NoNamesAndCaptions) {
+			message.textWithTags = item.text;
 		}
-
-		if (!mediaDownloadable(item->media())) {
-			AyuSync::sendMessageSync(session, std::move(message));
-		} else if (const auto media = item->media()) {
-			if (media->poll()) {
-				AyuSync::sendMessageSync(session, std::move(message));
-				continue;
-			}
-
-			std::vector<not_null<Data::Media*>> groupMedia;
+		if (!item.hasMedia()) {
+			AyuSync::sendMessageSync(session, std::move(message), cancelled);
+		} else {
+			std::vector<const AyuSync::ForwardItem*> groupMedia;
 			auto preparedMedia = prepareMedia(
 				session,
 				items,
 				i,
 				groupMedia,
-				documentPaths);
+				documentPaths,
+				cancelled);
+
+			if (cancelled()) {
+				return;
+			}
 
 			// remove not finished files
 			for (auto j = int(preparedMedia.files.size()); j != 0;) {
@@ -453,8 +384,8 @@ void forwardMessages(
 				const auto &file = preparedMedia.files[j];
 
 				const auto fileInfo = QFileInfo(file.path);
-				const auto photo = groupMedia[j]->photo();
-				const auto document = groupMedia[j]->document();
+				const auto photo = groupMedia[j]->photo;
+				const auto document = groupMedia[j]->document;
 				const auto incompletePhoto = photo
 					&& (!fileInfo.isFile()
 						|| fileInfo.size()
@@ -470,7 +401,7 @@ void forwardMessages(
 
 			if (preparedMedia.files.empty()) {
 				if (!message.textWithTags.empty()) {
-					AyuSync::sendMessageSync(session, std::move(message));
+					AyuSync::sendMessageSync(session, std::move(message), cancelled);
 				}
 				continue;
 			}
@@ -479,7 +410,7 @@ void forwardMessages(
 			way.setGroupFiles(true);
 			way.setSendImagesAsPhotos(false);
 			for (const auto &groupItem : groupMedia) {
-				if (groupItem->photo()) {
+				if (groupItem->photo) {
 					way.setSendImagesAsPhotos(true);
 					break;
 				}
@@ -488,7 +419,7 @@ void forwardMessages(
 			auto groups = Ui::DivideByGroups(
 				std::move(preparedMedia),
 				way,
-				peer->slowmodeApplied());
+				slowmode);
 
 			auto bundle = Ui::PrepareFilesBundle(
 				std::move(groups),
@@ -497,14 +428,84 @@ void forwardMessages(
 			sendMedia(
 				session,
 				bundle,
-				groupMedia.front(),
+				groupMedia.front()->document,
 				std::move(message),
-				way.sendImagesAsPhotos());
+				way.sendImagesAsPhotos(),
+				cancelled);
 		}
 		// if there are grouped messages
 		// "i" is incremented in prepareMedia
 	}
-	state->updateBottomBar(*session, &peer->id, ForwardState::State::Finished);
+}
+
+} // namespace
+
+void forwardMessages(
+		not_null<Main::Session*> session,
+		const std::vector<Api::SendAction> &actions,
+		bool allCustom,
+		const Data::ResolvedForwardDraft &draft) {
+	if (draft.items.empty() || actions.empty()) {
+		return;
+	}
+	auto chunks = std::vector<ForwardChunk>();
+	for (const auto &item : draft.items) {
+		const auto custom = allCustom || isAyuForwardNeeded(item);
+		if (chunks.empty() || chunks.back().custom != custom) {
+			chunks.push_back({ .custom = custom });
+		}
+		if (!custom) {
+			chunks.back().ids.push_back(item->fullId());
+			continue;
+		}
+		const auto media = item->media();
+		const auto downloadable = mediaDownloadable(media);
+		chunks.back().items.push_back({
+			.id = item->fullId(),
+			.groupId = item->groupId(),
+			.text = extractText(item),
+			.document = downloadable ? media->document() : nullptr,
+			.photo = downloadable ? media->photo() : nullptr,
+			.rich = (item->richPage() != nullptr),
+			.invert = item->invertMedia(),
+		});
+	}
+
+	auto jobs = std::vector<Job>();
+	jobs.reserve(actions.size());
+	for (const auto &action : actions) {
+		action.history->setForwardDraft(
+			action.replyTo.topicRootId,
+			action.replyTo.monoforumPeerId,
+			{});
+		jobs.push_back(Register(session, action.history->peer->id));
+	}
+	crl::async([=, chunks = std::move(chunks), jobs = std::move(jobs), options = draft.options] {
+		for (auto i = size_t(0); i < actions.size(); ++i) {
+			const auto &job = jobs[i];
+			const auto &action = actions[i];
+			auto progress = Progress{ .totalChunks = int(chunks.size()) };
+			const auto cancelled = [job] { return job->cancelled.load(); };
+			for (const auto &chunk : chunks) {
+				if (cancelled()) {
+					break;
+				}
+				progress.totalMessages = int(chunk.custom ? chunk.items.size() : chunk.ids.size());
+				progress.sentMessages = 0;
+				if (chunk.custom) {
+					SendChunk(session, action, chunk.items, options, job, progress);
+				} else {
+					progress.phase = Phase::Sending;
+					Publish(session, job, progress);
+					AyuSync::forwardMessagesSync(
+						session, chunk.ids, action, options, cancelled);
+				}
+				++progress.currentChunk;
+			}
+			progress.phase = Phase::Finished;
+			Publish(session, job, progress);
+		}
+	});
 }
 
 } // namespace AyuForward

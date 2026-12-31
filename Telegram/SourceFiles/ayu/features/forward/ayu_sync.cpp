@@ -294,23 +294,26 @@ qint64 fileSize(const QString &path) {
 
 DocumentPaths loadDocuments(
 		not_null<Main::Session*> session,
-		const std::vector<not_null<HistoryItem*>> &items,
+		const std::vector<ForwardItem> &items,
 		const Fn<bool()> &cancelled) {
 	auto result = DocumentPaths();
 	for (const auto &item : items) {
 		if (cancelled && cancelled()) {
 			break;
 		}
-		if (const auto data = item->media()->document()) {
+		if (const auto data = item.document) {
+			if (result.find(data) != result.end()) {
+				continue;
+			}
 			const auto path = loadDocumentSync(
 				session,
 				data,
-				item->fullId(),
+				item.id,
 				cancelled);
 			if (!path.isEmpty()) {
 				result.emplace(data, path);
 			}
-		} else if (auto photo = item->media()->photo()) {
+		} else if (auto photo = item.photo) {
 			if (fileSize(filePath(session, photo))
 					== photo->imageByteSize(Data::PhotoSize::Large)) {
 				continue;
@@ -319,7 +322,7 @@ DocumentPaths loadDocuments(
 			loadPhotoSync(
 				session,
 				photo,
-				item->fullId(),
+				item.id,
 				cancelled);
 		}
 	}
@@ -426,24 +429,28 @@ QString loadDocumentSync(
 	return FileHasExactSize(path, expectedSize) ? path : QString();
 }
 
-void forwardMessagesSync(not_null<Main::Session*> session,
-						 const std::vector<not_null<HistoryItem*>> &items,
-						 const ApiWrap::SendAction &action,
-						 Data::ForwardOptions options) {
-	auto latch = std::make_shared<TimedCountDownLatch>(1);
-
-	crl::on_main([=]
-	{
-		session->api().forwardMessages(Data::ResolvedForwardDraft(items, options),
-									   action,
-									   [=]
-									   {
-										   latch->countDown();
-									   });
+void forwardMessagesSync(
+		not_null<Main::Session*> session,
+		const MessageIdsList &ids,
+		const ApiWrap::SendAction &action,
+		Data::ForwardOptions options,
+		const Fn<bool()> &cancelled) {
+	const auto latch = std::make_shared<TimedCountDownLatch>(1);
+	crl::on_main([=] {
+		if (cancelled()) {
+			return;
+		}
+		auto items = session->data().idsToItems(ids);
+		if (items.empty()) {
+			latch->countDown();
+		} else {
+			session->api().forwardMessages(
+				Data::ResolvedForwardDraft(std::move(items), options),
+				action,
+				[=] { latch->countDown(); });
+		}
 	});
-
-
-	latch->await(std::chrono::minutes(1));
+	(void)WaitForDownload(*latch, std::chrono::minutes(1), cancelled);
 }
 
 void loadPhotoSync(
@@ -461,6 +468,10 @@ void loadPhotoSync(
 
 	crl::on_main([=]
 	{
+		if (cancelled && cancelled()) {
+			latch->countDown();
+			return;
+		}
 		const auto view = photo->createMediaView();
 		if (!view) {
 			latch->countDown();
@@ -497,56 +508,60 @@ void loadPhotoSync(
 	});
 }
 
-void sendMessageSync(not_null<Main::Session*> session, Api::MessageToSend &&message) {
-	const auto action = message.action;
-	crl::on_main([=, message = std::move(message)]() mutable
-	{
-		// we cannot send events to objects
-		// owned by a different thread
-		// because sendMessage updates UI too
+namespace {
 
+// Subscribe before dispatch so a synchronous acknowledgement cannot be lost.
+template <typename Send>
+void SendAndWait(
+		not_null<Main::Session*> session,
+		const Api::SendAction &action,
+		const Fn<bool()> &cancelled,
+		Send send) {
+	const auto latch = std::make_shared<TimedCountDownLatch>(1);
+	const auto lifetime = std::make_shared<rpl::lifetime>();
+	crl::on_main([=, send = std::move(send)]() mutable {
+		if (cancelled()) {
+			return;
+		}
+		const auto peerId = action.history->peer->id;
+		session->data().itemIdChanged(
+		) | rpl::filter([=](const Data::Session::IdChange &update) {
+			return peerId == update.newId.peer;
+		}) | rpl::on_next([=] {
+			latch->countDown();
+		}, *lifetime);
+		send();
+	});
+	(void)WaitForDownload(*latch, std::chrono::minutes(5), cancelled);
+	crl::on_main([lifetime] { lifetime->destroy(); });
+}
+
+} // namespace
+
+void sendMessageSync(
+		not_null<Main::Session*> session,
+		Api::MessageToSend &&message,
+		const Fn<bool()> &cancelled) {
+	const auto action = message.action;
+	SendAndWait(session, action, cancelled, [=, message = std::move(message)]() mutable {
 		session->api().sendMessage(std::move(message));
 	});
-
-
-	waitForMsgSync(session, action);
 }
 
-void waitForMsgSync(not_null<Main::Session*> session, const Api::SendAction &action) {
-	auto latch = std::make_shared<TimedCountDownLatch>(1);
-	auto lifetime = std::make_shared<rpl::lifetime>();
-
-	crl::on_main([=]
-	{
-		session->data().itemIdChanged()
-			| rpl::filter([=](const Data::Session::IdChange &update)
-			{
-				return action.history->peer->id == update.newId.peer;
-			}) | rpl::on_next([=]
-									  {
-										  latch->countDown();
-									  },
-									  *lifetime);
-	});
-
-	latch->await(std::chrono::minutes(5));
-	crl::on_main([lifetime = base::take(lifetime)]
-	{
-		lifetime->destroy();
-	});
-}
-
-void sendDocumentSync(not_null<Main::Session*> session,
-					  Ui::PreparedGroup &group,
-					  SendMediaType type,
-					  TextWithTags &&caption,
-					  const Api::SendAction &action) {
+void sendDocumentSync(
+		not_null<Main::Session*> session,
+		Ui::PreparedGroup &group,
+		SendMediaType type,
+		TextWithTags &&caption,
+		const Api::SendAction &action,
+		const Fn<bool()> &cancelled) {
 	auto groupId = std::make_shared<SendingAlbum>();
 	groupId->groupId = base::RandomValue<uint64>();
 
-	crl::on_main([=, lst = std::move(group.list), caption = std::move(caption)]() mutable
-	{
-		auto size = lst.files.size();
+	SendAndWait(session, action, cancelled, [=,
+			lst = std::move(group.list),
+			caption = std::move(caption)]() mutable {
+		const auto size = lst.files.size();
 		if (!lst.files.empty()) {
 			lst.files.front().caption = std::move(caption);
 		}
@@ -556,29 +571,28 @@ void sendDocumentSync(not_null<Main::Session*> session,
 			size > 1 ? groupId : nullptr,
 			action);
 	});
-
-	waitForMsgSync(session, action);
 }
 
-void sendStickerSync(not_null<Main::Session*> session,
-					 Api::MessageToSend &&message,
-					 not_null<DocumentData*> document) {
+void sendStickerSync(
+		not_null<Main::Session*> session,
+		Api::MessageToSend &&message,
+		not_null<DocumentData*> document,
+		const Fn<bool()> &cancelled) {
 	const auto action = message.action;
-	crl::on_main([=, message = std::move(message)]() mutable
-	{
+	SendAndWait(session, action, cancelled, [=, message = std::move(message)]() mutable {
 		Api::SendExistingDocument(std::move(message), document, std::nullopt);
 	});
-
-	waitForMsgSync(session, action);
 }
 
-void sendVoiceSync(not_null<Main::Session*> session,
-				   const QByteArray &data,
-				   not_null<DocumentData*> document,
-				   Api::MessageToSend &&message) {
+void sendVoiceSync(
+		not_null<Main::Session*> session,
+		const QByteArray &data,
+		not_null<DocumentData*> document,
+		Api::MessageToSend &&message,
+		const Fn<bool()> &cancelled) {
 	const auto action = message.action;
 
-	crl::on_main([=, caption = std::move(message.textWithTags)]() mutable {
+	SendAndWait(session, action, cancelled, [=, caption = std::move(message.textWithTags)]() mutable {
 		const auto round = document->round();
 		const auto *voice = document->voice();
 		const auto to = FileLoadTo(
@@ -604,7 +618,6 @@ void sendVoiceSync(not_null<Main::Session*> session,
 					: std::nullopt,
 			}));
 	});
-	waitForMsgSync(session, action);
 }
 
 namespace {

@@ -4264,18 +4264,8 @@ FullMsgId ApiWrap::forwardMessages(
 	Expects(!draft.items.empty());
 
 	const auto fullAyuForward = AyuForward::isFullAyuForwardNeeded(draft.items.front());
-	if (fullAyuForward) {
-		crl::async([=] {
-			AyuForward::forwardMessages(_session, action, false, draft);
-		});
-		return {};
-	}
-
-	const auto ayuIntelligentForwardNeeded = AyuForward::isAyuForwardNeeded(draft.items);
-	if (ayuIntelligentForwardNeeded) {
-		crl::async([=] {
-			AyuForward::intelligentForward(_session, action, draft);
-		});
+	if (fullAyuForward || AyuForward::isAyuForwardNeeded(draft.items)) {
+		AyuForward::forwardMessages(_session, { action }, fullAyuForward, draft);
 		return {};
 	}
 
@@ -5314,7 +5304,7 @@ void ApiWrap::sendMessage(
 	const auto ephemeral = _session->ephemeralMessages().wouldSend(message);
 	if (!ephemeral
 		&& !canSendTexts
-		&& !AyuForward::isForwarding(peer->id)) {
+		&& !AyuForward::isForwarding(peer->id, *_session)) {
 		report(false);
 		return;
 	} else if (_session->ephemeralMessages().trySend(message, report)) {

@@ -9378,7 +9378,7 @@ void HistoryWidget::updateSendRestriction() {
 		return;
 	}
 	_sendRestrictionKey = key;
-	if (AyuForward::isForwarding(_peer->id)) {
+	if (AyuForward::isForwarding(_peer->id, session())) {
 		_sendRestriction = AyuForwardWriteRestriction(this, _peer->id, session());
 	} else if (!restriction) {
 		_sendRestriction = nullptr;

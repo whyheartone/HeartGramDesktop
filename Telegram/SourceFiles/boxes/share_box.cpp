@@ -2194,42 +2194,25 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 			&& result.front()->peer()->isSelf()
 			&& history->session().premium();
 
-		// AyuGram-changed
-		const auto dismiss = [=]
-		{
+		const auto full = AyuForward::isFullAyuForwardNeeded(items.front());
+		if (full || AyuForward::isAyuForwardNeeded(items)) {
+			// Closing the layer is animated. Do not enqueue another batch on a double click.
+			state->pending = 1;
+			auto actions = std::vector<Api::SendAction>();
+			actions.reserve(result.size());
+			for (const auto thread : result) {
+				actions.emplace_back(thread, options);
+			}
+			AyuForward::forwardMessages(
+				&history->session(),
+				actions,
+				full,
+				Data::ResolvedForwardDraft(items, forwardOptions));
 			if (show->valid()) {
 				show->hideLayer();
 			}
-		};
-
-		if (AyuForward::isFullAyuForwardNeeded(items.front())) {
-			crl::async([=]{
-				for (const auto thread : result) {
-					AyuForward::forwardMessages(
-					&history->owner().session(),
-					Api::SendAction(thread, options),
-					false,
-					Data::ResolvedForwardDraft(items, forwardOptions));
-				}
-			});
-
-			dismiss();
-			return;
-		} else if (AyuForward::isAyuForwardNeeded(items)) {
-			crl::async([=]
-			{
-				for (const auto thread : result) {
-					AyuForward::intelligentForward(
-						&history->owner().session(),
-						Api::SendAction(thread, options),
-						Data::ResolvedForwardDraft(items, forwardOptions));
-				}
-			});
-
-			dismiss();
 			return;
 		}
-		// AyuGram-changed
 
 		state->pending = ranges.size() * result.size();
 		const auto finish = [=](bool success) {

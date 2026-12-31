@@ -14,6 +14,8 @@
 #include "mtproto/connection_abstract.h"
 #include "mtproto/details/mtproto_dump_to_text.h"
 
+#include <cstring>
+
 namespace AyuMapper {
 
 constexpr auto kMessageFlagUnread = 0x00000001;
@@ -56,15 +58,19 @@ std::vector<char> serializeObject(MTPObject object) {
 }
 
 template<typename MTPObject>
-MTPObject deserializeObject(std::vector<char> serialized) {
-	gsl::span<char> span(serialized.data(), serialized.size());
-
-	auto from = reinterpret_cast<const mtpPrime*>(span.data());
-	const auto end = from + span.size() / sizeof(mtpPrime);
-
+MTPObject deserializeObject(const std::vector<char> &serialized) {
+	if (serialized.empty() || (serialized.size() % sizeof(mtpPrime))) {
+		return MTPObject();
+	}
+	// The bytes in SQLite need not be aligned for the TL reader.
+	mtpBuffer words(serialized.size() / sizeof(mtpPrime));
+	std::memcpy(words.data(), serialized.data(), serialized.size());
+	auto from = words.constData();
+	const auto end = from + words.size();
 	MTPObject data;
-	if (!data.read(from, end)) {
+	if (!data.read(from, end) || from != end) {
 		LOG(("AyuMapper: Failed to deserialize object"));
+		return MTPObject();
 	}
 	return data;
 }
@@ -86,10 +92,10 @@ std::pair<std::string, std::vector<char>> serializeTextWithEntities(not_null<His
 		entities = serializeObject(mtpEntities);
 	}
 
-	return std::make_pair(textWithEntities.text.toStdString(), entities);
+	return std::make_pair(textWithEntities.text.toStdString(), std::move(entities));
 }
 
-MTPVector<MTPMessageEntity> deserializeTextWithEntities(std::vector<char> serialized) {
+MTPVector<MTPMessageEntity> deserializeTextWithEntities(const std::vector<char> &serialized) {
 	return deserializeObject<MTPVector<MTPMessageEntity>>(serialized);
 }
 

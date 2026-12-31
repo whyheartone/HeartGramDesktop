@@ -6,11 +6,11 @@
 // Copyright @Radolyn, 2026
 #include "ayu/data/ayu_database.h"
 
-#include "ayu/data/entities.h"
-#include "ayu/libs/sqlite/sqlite_orm.h"
+#include "ayu/data/deleted_message_queries.h"
 #include "base/unixtime.h"
 
 #include <mutex>
+#include <system_error>
 
 using namespace sqlite_orm;
 
@@ -28,6 +28,7 @@ auto storage = make_storage(
 			   column<DeletedMessage>(&DeletedMessage::dialogId),
 			   column<DeletedMessage>(&DeletedMessage::topicId),
 			   column<DeletedMessage>(&DeletedMessage::messageId)),
+	AyuDatabase::Queries::DialogPageIndex(),
 	make_index("idx_edited_message_userId_dialogId_messageId",
 			   column<EditedMessage>(&EditedMessage::userId),
 			   column<EditedMessage>(&EditedMessage::dialogId),
@@ -152,13 +153,8 @@ auto storage = make_storage(
 namespace AyuMigrations {
 
 void migrateToV1(decltype(storage) &storage) {
-	// drop RegexFilter table as we've added primary_key()
-	try {
-		storage.drop_table_if_exists("RegexFilter");
-		LOG(("Migration to V1 successful."));
-	} catch (const std::exception &ex) {
-		LOG(("Migration to V1 failed: %1").arg(ex.what()));
-	}
+	// This step must succeed before the new schema version can be saved.
+	storage.drop_table_if_exists("RegexFilter");
 }
 
 }
@@ -170,15 +166,9 @@ void runMigrations(decltype(storage) &storage) {
 		{1, AyuMigrations::migrateToV1},
 	};
 
-	int currentVersion = 0;
-	try {
-		if (auto versionRow = storage.get_pointer<SchemaVersion>(1)) {
-			currentVersion = versionRow->version;
-		} else {
-			storage.insert(SchemaVersion{1, 0});
-		}
-	} catch (...) {
-		LOG(("No SchemaVersion, assuming 0"));
+	const auto versionRow = storage.get_pointer<SchemaVersion>(1);
+	const auto currentVersion = versionRow ? versionRow->version : 0;
+	if (!versionRow) {
 		storage.insert(SchemaVersion{1, 0});
 	}
 
@@ -191,21 +181,19 @@ void runMigrations(decltype(storage) &storage) {
 
 	for (int v = currentVersion + 1; v <= kLatestVersion; ++v) {
 		if (migrations.contains(v)) {
+			storage.begin_transaction();
 			try {
-				LOG(("Migration for version: %1").arg(v));
-				storage.begin_transaction();
-
 				migrations.at(v)(storage);
-
 				storage.update_all(set(c(&SchemaVersion::version) = v), where(c(&SchemaVersion::id) == 1));
 				storage.commit();
 				LOG(("Applied migration for version: %1.").arg(v));
 			} catch (...) {
-				storage.rollback();
-				LOG(("Failed to apply migration for version: %1.").arg(v));
-				AyuDatabase::moveCurrentDatabase();
-
-				return;
+				try {
+					storage.rollback();
+				} catch (...) {
+					// SQLite can already have rolled back on a full disk.
+				}
+				throw;
 			}
 		}
 	}
@@ -216,8 +204,11 @@ namespace AyuDatabase {
 void moveCurrentDatabase() {
 	const auto time = base::unixtime::now();
 
-	if (QFile::exists("./tdata/ayudata.db")) {
-		QFile::rename("./tdata/ayudata.db", QString("./tdata/ayudata_%1.db").arg(time));
+	if (!QFile::rename(
+			"./tdata/ayudata.db",
+			QString("./tdata/ayudata_%1.db").arg(time))) {
+		LOG(("Could not move the invalid Ayu database."));
+		return;
 	}
 
 	if (QFile::exists("./tdata/ayudata.db-shm")) {
@@ -231,26 +222,29 @@ void moveCurrentDatabase() {
 
 void initialize() {
 	std::lock_guard lock(databaseMutex);
-	try {
+	const auto prepare = [] {
 		storage.sync_schema(true);
-
 		runMigrations(storage);
-
 		storage.sync_schema(true);
-	} catch (const std::exception &ex) {
-		LOG(("Database initialization failed: %1").arg(ex.what()));
-		moveCurrentDatabase();
-
-		storage.sync_schema(true);
-		if (!storage.get_pointer<SchemaVersion>(1)) {
-			storage.insert(SchemaVersion{1, 0});
-		}
-	}
-
+	};
 	try {
+		try {
+			prepare();
+		} catch (const std::system_error &ex) {
+			// A lock, read-only media or a failed index build on a full disk
+			// must never move a healthy database and start an empty one.
+			const auto code = ex.code().value() & 0xFF;
+			if (ex.code().category() != get_sqlite_error_category()
+				|| (code != SQLITE_CORRUPT && code != SQLITE_NOTADB)) {
+				throw;
+			}
+			LOG(("Invalid Ayu database, keeping a backup: %1").arg(ex.what()));
+			moveCurrentDatabase();
+			prepare();
+		}
 		storage.open_forever();
 	} catch (const std::exception &ex) {
-		LOG(("Failed to keep database open: %1").arg(ex.what()));
+		LOG(("Database initialization failed: %1").arg(ex.what()));
 	}
 }
 
@@ -318,57 +312,15 @@ void addDeletedMessage(const DeletedMessage &message) {
 			storage.rollback();
 		} catch (...) {
 		}
-		LOG(("Failed to save edited message for some reason: %1").arg(ex.what()));
+		LOG(("Failed to save deleted message: %1").arg(ex.what()));
 	}
 }
 
 std::vector<DeletedMessage> getDeletedMessages(ID userId, ID dialogId, ID topicId, ID minId, ID maxId, int totalLimit, const std::string &searchQuery) {
 	std::lock_guard lock(databaseMutex);
 	try {
-		if (searchQuery.empty()) {
-			// Sorting the index alone first, so only the selected rows are read.
-			const auto ids = storage.select(
-				column<DeletedMessage>(&DeletedMessage::fakeId),
-				where(
-					column<DeletedMessage>(&DeletedMessage::userId) == userId and
-					column<DeletedMessage>(&DeletedMessage::dialogId) == dialogId and
-					(column<DeletedMessage>(&DeletedMessage::topicId) == topicId or topicId == 0) and
-					(column<DeletedMessage>(&DeletedMessage::messageId) > minId or minId == 0) and
-					(column<DeletedMessage>(&DeletedMessage::messageId) < maxId or maxId == 0)
-				),
-				order_by(column<DeletedMessage>(&DeletedMessage::messageId)).desc(),
-				limit(totalLimit)
-			);
-			if (ids.empty()) {
-				return {};
-			}
-			return storage.get_all<DeletedMessage>(
-				where(in(column<DeletedMessage>(&DeletedMessage::fakeId), ids)),
-				order_by(column<DeletedMessage>(&DeletedMessage::messageId)).desc()
-			);
-		}
-
-		std::string escaped;
-		escaped.reserve(searchQuery.size());
-		for (const auto c : searchQuery) {
-			if (c == '%' || c == '_' || c == '\\') {
-				escaped += '\\';
-			}
-			escaped += c;
-		}
-		const auto pattern = "%" + escaped + "%";
-		return storage.get_all<DeletedMessage>(
-			where(
-				column<DeletedMessage>(&DeletedMessage::userId) == userId and
-				column<DeletedMessage>(&DeletedMessage::dialogId) == dialogId and
-				(column<DeletedMessage>(&DeletedMessage::topicId) == topicId or topicId == 0) and
-				(column<DeletedMessage>(&DeletedMessage::messageId) > minId or minId == 0) and
-				(column<DeletedMessage>(&DeletedMessage::messageId) < maxId or maxId == 0) and
-				like(column<DeletedMessage>(&DeletedMessage::text), pattern, "\\")
-			),
-			order_by(column<DeletedMessage>(&DeletedMessage::messageId)).desc(),
-			limit(totalLimit)
-		);
+		return Queries::DeletedMessages(
+			storage, userId, dialogId, topicId, minId, maxId, totalLimit, searchQuery);
 	} catch (std::exception &ex) {
 		LOG(("Failed to get deleted messages: %1").arg(ex.what()));
 		return {};
@@ -378,15 +330,7 @@ std::vector<DeletedMessage> getDeletedMessages(ID userId, ID dialogId, ID topicI
 bool hasDeletedMessages(ID userId, ID dialogId, ID topicId) {
 	std::lock_guard lock(databaseMutex);
 	try {
-		return !storage.select(
-			columns(column<DeletedMessage>(&DeletedMessage::dialogId)),
-			where(
-				column<DeletedMessage>(&DeletedMessage::userId) == userId and
-				column<DeletedMessage>(&DeletedMessage::dialogId) == dialogId and
-				(column<DeletedMessage>(&DeletedMessage::topicId) == topicId or topicId == 0)
-			),
-			limit(1)
-		).empty();
+		return Queries::HasDeletedMessages(storage, userId, dialogId, topicId);
 	} catch (std::exception &ex) {
 		LOG(("Failed to check if dialog has deleted message: %1").arg(ex.what()));
 		return false;

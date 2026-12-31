@@ -126,7 +126,7 @@ Widget::Widget(
 			_wavePhase + dt * 7. / 11. * 2. * M_PI,
 			2. * M_PI * 1000.);
 		update(ringRect());
-		return ringProgress() && (_ringPlaying || _waveFactor.animating());
+		return _ringMode && (_ringPlaying || _waveFactor.animating());
 	});
 
 	Extera::Config::Instance().boolChanges(
@@ -176,9 +176,10 @@ Widget::Widget(
 		_playbackSlider->setDisabled(loading);
 	});
 	_playbackProgress->setValueChangedCallback([=](float64 value, float64) {
-		_playbackSlider->setValue(value);
 		_ringValue = value;
-		if (ringProgress()) {
+		if (!_ringMode) {
+			_playbackSlider->setValue(value);
+		} else if (!_ringAnimation.animating()) {
 			update(ringRect());
 		}
 	});
@@ -453,7 +454,7 @@ void Widget::setShadowGeometryToLeft(int x, int y, int w, int h) {
 
 void Widget::showShadowAndDropdowns() {
 	_shadow->show();
-	_playbackSlider->setVisible(_type == AudioMsgId::Type::Song || _type == AudioMsgId::Type::Voice);
+	syncProgressMode();
 	if (_volumeHidden) {
 		_volumeHidden = false;
 		_volume->show();
@@ -582,7 +583,7 @@ void Widget::paintEvent(QPaintEvent *e) {
 		QRect(0, 0, width(), st::mediaPlayerHeight + st::lineWidth));
 	if (!fill.isEmpty()) {
 		p.fillRect(fill, miniStyle() ? miniBackground() : st::mediaPlayerBg->c);
-		if (ringProgress() && e->region().intersects(ringRect())) {
+		if (_ringMode && e->region().intersects(ringRect())) {
 			paintRing(p);
 		}
 		if (const auto cover = miniCoverSize()) {
@@ -820,11 +821,27 @@ bool Widget::ringProgress() const {
 
 void Widget::syncProgressMode() {
 	const auto ring = ringProgress();
-	if (_playbackSlider->testAttribute(Qt::WA_TransparentForMouseEvents) != ring) {
-		_playbackSlider->setFadeOpacity(ring ? 0. : 1.);
-		_playbackSlider->setAttribute(Qt::WA_TransparentForMouseEvents, ring);
+	const auto changed = std::exchange(_ringMode, ring) != ring;
+	if (changed) {
+		if (ring) {
+			_playbackSlider->cancelChange();
+			if (std::exchange(_seekPositionMs, -1) >= 0) {
+				updateTimeLabel();
+				if (instance()->isSeeking(_type)) {
+					instance()->cancelSeeking(_type);
+				}
+			}
+		} else {
+			_ringAnimation.stop();
+			_waveFactor.stop();
+			_ringPlaying = false;
+			_playbackSlider->setValue(_ringValue);
+		}
 		update(ringRect());
 	}
+	// Zero opacity still repaints the slider and its entire parent strip.
+	_playbackSlider->setVisible(!_ringMode && !_shadow->isHidden()
+		&& (_type == AudioMsgId::Type::Song || _type == AudioMsgId::Type::Voice));
 }
 
 int Widget::miniCoverSize() const {
@@ -1003,7 +1020,8 @@ void Widget::checkForTypeChange() {
 	if (hasActiveType(AudioMsgId::Type::Voice)) {
 		_voiceIsActive = true;
 		setType(AudioMsgId::Type::Voice);
-	} else if (!_voiceIsActive && hasActiveType(AudioMsgId::Type::Song)) {
+	} else if (_type != AudioMsgId::Type::Song
+			&& !_voiceIsActive && hasActiveType(AudioMsgId::Type::Song)) {
 		setType(AudioMsgId::Type::Song);
 	}
 }
@@ -1017,9 +1035,7 @@ void Widget::updateControlsVisibility() {
 	_repeatToggle->setVisible(_type == AudioMsgId::Type::Song);
 	_orderToggle->setVisible(_type == AudioMsgId::Type::Song);
 	_speedToggle->setVisible(hasPlaybackSpeedControl());
-	if (!_shadow->isHidden()) {
-		_playbackSlider->setVisible(_type == AudioMsgId::Type::Song || _type == AudioMsgId::Type::Voice);
-	}
+	syncProgressMode();
 	updateControlsGeometry();
 }
 
@@ -1083,8 +1099,7 @@ void Widget::handleSongUpdate(const TrackState &state) {
 		: tr::lng_shortcuts_media_play(tr::now));
 
 	{
-		syncProgressMode();
-		const auto ring = ringProgress();
+		const auto ring = _ringMode;
 		const auto playing = ring && showPause && !state.id.audio()->loading();
 		if (_ringPlaying != playing) {
 			_ringPlaying = playing;

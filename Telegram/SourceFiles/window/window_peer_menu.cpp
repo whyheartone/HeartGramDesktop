@@ -155,7 +155,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/telegram_helpers.h"
 #include "styles/style_ayu_icons.h"
 #include "ayu/ui/context_menu/context_menu.h"
-#include "ayu/features/forward/ayu_forward.h"
 
 
 namespace Window {
@@ -3725,14 +3724,9 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 			std::move(comment),
 			options,
 			forwardOptions);
-		const auto items = history->owner().idsToItems(msgIds);
-		const auto ayuForwarding = AyuForward::isAyuForwardNeeded(items)
-			|| AyuForward::isFullAyuForwardNeeded(items.front());
-
-		if ((!state->submit || ayuForwarding) && successCallback) {
+		if (!state->submit && successCallback) {
 			successCallback();
 		}
-		// AyuGram-changed
 	};
 
 	const auto sendMenuType = [=] {

@@ -222,7 +222,7 @@ private:
 	TextForMimeData getSelectedText() const;
 
 	void updateVisibleTopItem();
-	void invalidateLoads();
+	void resetViewState();
 	void preloadMore(Direction direction);
 	void itemsAdded(Direction direction, int addedCount);
 	void updateSize();

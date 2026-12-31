@@ -200,6 +200,7 @@ private:
 	float64 _ringValue = 0.;
 	float64 _wavePhase = 0.;
 	crl::time _waveLast = 0;
+	bool _ringMode = false;
 	bool _ringPlaying = false;
 	bool _lastMiniStyle = false;
 	Ui::Animations::Simple _waveFactor;

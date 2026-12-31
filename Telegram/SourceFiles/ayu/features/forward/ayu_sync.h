@@ -26,6 +26,22 @@ namespace AyuSync {
 
 using DocumentPaths = base::flat_map<not_null<DocumentData*>, QString>;
 
+// A message and its Media can disappear while a previous attachment is
+// loading. Keep value data and session-owned files, never either view object.
+struct ForwardItem {
+	FullMsgId id;
+	MessageGroupId groupId;
+	TextWithTags text;
+	DocumentData *document = nullptr;
+	PhotoData *photo = nullptr;
+	bool rich = false;
+	bool invert = false;
+
+	[[nodiscard]] bool hasMedia() const {
+		return document || photo;
+	}
+};
+
 struct UploadedFile
 {
 	PhotoData *photo = nullptr;
@@ -38,20 +54,26 @@ QString filePath(not_null<Main::Session*> session, not_null<PhotoData*> photo);
 qint64 fileSize(const QString &path);
 [[nodiscard]] DocumentPaths loadDocuments(
 	not_null<Main::Session*> session,
-	const std::vector<not_null<HistoryItem*>> &items,
+	const std::vector<ForwardItem> &items,
 	const Fn<bool()> &cancelled);
-void sendMessageSync(not_null<Main::Session*> session, Api::MessageToSend &&message);
+void sendMessageSync(
+		not_null<Main::Session*> session,
+		Api::MessageToSend &&message,
+		const Fn<bool()> &cancelled);
 
-void sendDocumentSync(not_null<Main::Session*> session,
-					  Ui::PreparedGroup &group,
-					  SendMediaType type,
-					  TextWithTags &&caption,
-					  const Api::SendAction &action);
+void sendDocumentSync(
+		not_null<Main::Session*> session,
+		Ui::PreparedGroup &group,
+		SendMediaType type,
+		TextWithTags &&caption,
+		const Api::SendAction &action,
+		const Fn<bool()> &cancelled);
 
-void sendStickerSync(not_null<Main::Session*> session,
-					 Api::MessageToSend &&message,
-					 not_null<DocumentData*> document);
-void waitForMsgSync(not_null<Main::Session*> session, const Api::SendAction &action);
+void sendStickerSync(
+		not_null<Main::Session*> session,
+		Api::MessageToSend &&message,
+		not_null<DocumentData*> document,
+		const Fn<bool()> &cancelled);
 void loadPhotoSync(
 	not_null<Main::Session*> session,
 	not_null<PhotoData*> photo,
@@ -62,14 +84,18 @@ void loadPhotoSync(
 	not_null<DocumentData*> document,
 	Data::FileOrigin origin,
 	const Fn<bool()> &cancelled);
-void forwardMessagesSync(not_null<Main::Session*> session,
-						 const std::vector<not_null<HistoryItem*>> &items,
-						 const ApiWrap::SendAction &action,
-						 Data::ForwardOptions options);
-void sendVoiceSync(not_null<Main::Session*> session,
-				   const QByteArray &data,
-				   not_null<DocumentData*> document,
-				   Api::MessageToSend &&message);
+void forwardMessagesSync(
+		not_null<Main::Session*> session,
+		const MessageIdsList &ids,
+		const ApiWrap::SendAction &action,
+		Data::ForwardOptions options,
+		const Fn<bool()> &cancelled);
+void sendVoiceSync(
+		not_null<Main::Session*> session,
+		const QByteArray &data,
+		not_null<DocumentData*> document,
+		Api::MessageToSend &&message,
+		const Fn<bool()> &cancelled);
 
 UploadedFile uploadFileSync(not_null<Main::Session*> session,
 							not_null<PeerData*> peer,

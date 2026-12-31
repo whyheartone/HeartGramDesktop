@@ -71,8 +71,8 @@ void map(not_null<HistoryItem*> item, AyuMessageBase &message) {
 	message.entityCreateDate = base::unixtime::now();
 
 	auto serializedText = AyuMapper::serializeTextWithEntities(item);
-	message.text = serializedText.first;
-	message.textEntities = serializedText.second;
+	message.text = std::move(serializedText.first);
+	message.textEntities = std::move(serializedText.second);
 
 	// todo: implement mapping
 	message.mediaPath = "/";
@@ -85,7 +85,7 @@ void map(not_null<HistoryItem*> item, AyuMessageBase &message) {
 }
 
 void addEditedMessage(not_null<HistoryItem *> item) {
-	EditedMessage message;
+	EditedMessage message{};
 	map(item, message);
 
 	if (message.text.empty()) {
@@ -128,7 +128,7 @@ bool hasRevisions(not_null<HistoryItem*> item) {
 }
 
 void addDeletedMessage(not_null<HistoryItem*> item) {
-	DeletedMessage message;
+	DeletedMessage message{};
 	map(item, message);
 
 	if (message.text.empty()) {

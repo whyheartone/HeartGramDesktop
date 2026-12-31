@@ -15,6 +15,7 @@
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "data/data_channel.h"
+#include "data/data_chat.h"
 #include "data/data_file_origin.h"
 #include "data/data_forum_topic.h"
 #include "data/data_session.h"
@@ -40,8 +41,15 @@ OwnedItem::OwnedItem(OwnedItem &&other)
 }
 
 OwnedItem &OwnedItem::operator=(OwnedItem &&other) {
-	_data = base::take(other._data);
-	_view = base::take(other._view);
+	if (this != &other) {
+		// destroy() notifies observers synchronously, after the old view is gone.
+		const auto previous = base::take(_data);
+		_data = base::take(other._data);
+		_view = base::take(other._view);
+		if (previous) {
+			previous->destroy();
+		}
+	}
 	return *this;
 }
 
@@ -64,14 +72,14 @@ void OwnedItem::clearView() {
 void GenerateItems(
 	not_null<HistoryView::ElementDelegate*> delegate,
 	not_null<History*> history,
-	AyuMessageBase message,
+	const AyuMessageBase &message,
 	Fn<void(OwnedItem item, TimeId sentDate, MsgId)> callback) {
 	PeerData *from = history->owner().userLoaded(message.fromId);
 	if (!from) {
 		from = history->owner().channelLoaded(message.fromId);
 	}
 	if (!from) {
-		from = reinterpret_cast<PeerData*>(history->owner().chatLoaded(message.fromId));
+		from = history->owner().chatLoaded(message.fromId);
 	}
 	const auto date = message.entityCreateDate;
 	const auto addPart = [&](
@@ -116,8 +124,10 @@ void GenerateItems(
 
 	const auto text = QString::fromStdString(message.text);
 	auto textAndEntities = Ui::Text::WithEntities(text);
-	const auto entities = AyuMapper::deserializeTextWithEntities(message.textEntities);
-	textAndEntities.entities = Api::EntitiesFromMTP(&history->session(), entities.v);
+	if (!message.textEntities.empty()) {
+		const auto entities = AyuMapper::deserializeTextWithEntities(message.textEntities);
+		textAndEntities.entities = Api::EntitiesFromMTP(&history->session(), entities.v);
+	}
 	addSimpleTextMessage(std::move(textAndEntities));
 }
 

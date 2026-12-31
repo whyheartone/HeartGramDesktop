@@ -236,7 +236,7 @@ bool CanSendAnyOf(
 		not_null<const PeerData*> peer,
 		ChatRestrictions rights,
 		bool forbidInForums) {
-	if (AyuForward::isForwarding(peer->id)) {
+	if (AyuForward::isForwarding(peer->id, peer->session())) {
 		return false;
 	}
 	if (peer->session().frozen()
@@ -300,10 +300,9 @@ bool CanSendAnyOf(
 SendError RestrictionError(
 		not_null<PeerData*> peer,
 		ChatRestriction restriction) {
-	if (AyuForward::isForwarding(peer->id)) {
-		return SendError({
-			.text = AyuForward::stateName(peer->id).first + "\n" + AyuForward::stateName(peer->id).second,
-		});
+	if (AyuForward::isForwarding(peer->id, peer->session())) {
+		const auto [title, detail] = AyuForward::stateName(peer->id, peer->session());
+		return SendError({ .text = detail.isEmpty() ? title : title + u"\n"_q + detail });
 	}
 	using Flag = ChatRestriction;
 	if (peer->session().frozen()
