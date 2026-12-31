@@ -6,58 +6,45 @@
 // Copyright @Radolyn, 2026
 #pragma once
 
+#include "data/data_msg_id.h"
 #include "ui/widgets/buttons.h"
 
 namespace Ui {
 class FlatLabel;
 } // namespace Ui
 
-namespace Data {
-class DocumentMedia;
-}
-
 namespace Info::Profile {
 
 struct MusicButtonData;
 
-struct ResultCover
-{
-	QPixmap pix;
-	QColor bg;
-	bool noCover;
-};
-
 class AyuMusicButton final : public Ui::RippleButton
 {
 public:
-	AyuMusicButton(QWidget *parent, MusicButtonData data, std::optional<QColor> overrideBg, Fn<void()> handler);
+	explicit AyuMusicButton(QWidget *parent);
 	~AyuMusicButton();
 
 	void updateData(MusicButtonData data);
-
-	rpl::producer<> onReady() const {
-		return _onReady.events();
-	}
+	void clearData();
+	void setOverrideBg(std::optional<QColor> color);
+	[[nodiscard]] FullMsgId messageId() const { return _msgId; }
 
 private:
-	void downloadAndMakeCover(FullMsgId msgId);
-	void makeCover();
-
+	void refreshColors();
 	void paintEvent(QPaintEvent *e) override;
 	int resizeGetHeight(int newWidth) override;
 	QImage prepareRippleMask() const override;
 
 	std::unique_ptr<Ui::FlatLabel> _performer;
 	std::unique_ptr<Ui::FlatLabel> _title;
-	std::shared_ptr<Data::DocumentMedia> _mediaView;
-	std::optional<ResultCover> _currentCover;
-	rpl::event_stream<> _onReady;
-
-	QString _performerText;
-	QString _titleText;
-
+	FullMsgId _msgId;
+	uint64 _request = 0;
+	QPixmap _cover;
+	QPixmap _fallback;
+	std::optional<QRgb> _tint;
 	std::optional<QColor> _overrideBg;
-
+	QColor _background;
+	QColor _gradientEnd;
+	bool _gradient = false;
 };
 
 } // namespace Info::Profile

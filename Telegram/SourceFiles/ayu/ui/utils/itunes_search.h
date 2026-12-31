@@ -7,20 +7,19 @@
 #pragma once
 
 #include <QtGui/QImage>
-#include <QtGui/QPixmap>
 
 namespace Ayu::Ui::Itunes {
 
-QImage FetchCoverImage(const QString &performer,
-                       const QString &title,
-                       int sizeHintPx,
-                       int timeoutMs,
-                       bool strict);
+// Pure metadata selection. A miss leaves the local cover intact.
+[[nodiscard]] QString MatchCoverUrl(
+	const QByteArray &json,
+	const QString &performer,
+	const QString &title);
 
-QPixmap FetchCover(const QString &performer,
-                   const QString &title,
-                   int sizeHintPx = 300,
-                   int timeoutMs = 5000,
-                   bool strict = false);
+[[nodiscard]] QImage FetchCoverImage(
+	const QString &performer,
+	const QString &title,
+	int sizeHintPx,
+	int timeoutMs);
 
-}
+} // namespace Ayu::Ui::Itunes

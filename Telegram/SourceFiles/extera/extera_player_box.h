@@ -1,12 +1,19 @@
 #pragma once
 
+#include "data/data_msg_id.h"
+
 #include <QtGui/QColor>
 #include <QtGui/QImage>
 
 #include <array>
+#include <memory>
 
 class DocumentData;
 class QWidget;
+
+namespace Data {
+class DocumentMedia;
+} // namespace Data
 
 namespace Ui {
 class LayerManager;
@@ -41,6 +48,13 @@ struct PlayerPalette {
 [[nodiscard]] PlayerPalette MakePalette(QRgb seed, bool light);
 [[nodiscard]] QRgb DefaultPlayerSeed();
 [[nodiscard]] bool PlayerLightTheme();
+
+// Yields a snapshot on the UI thread, including a synchronous cache hit.
+void LoadPlayerThumbnail(
+	const std::shared_ptr<Data::DocumentMedia> &media,
+	FullMsgId context,
+	bool allowDownload,
+	Fn<void(QImage)> done);
 
 // May call back right away (cached) or later; the caller guards its own lifetime.
 void LoadPlayerCover(

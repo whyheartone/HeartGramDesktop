@@ -54,6 +54,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/text/custom_emoji_helper.h"
+#include "ui/abstract_button.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/slide_wrap.h"
@@ -63,14 +64,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/color_contrast.h"
 #include "ui/vertical_list.h"
 #include "ui/ui_utility.h"
-#include "ui/vertical_list.h"
 
 #include "styles/style_info.h"
 #include "styles/style_info_profile_top_bar.h"
 #include "styles/style_layers.h"
 
 // AyuGram includes
-#include "logs.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_ui_settings.h"
 #include "settings/settings_tiles.h"
@@ -109,7 +108,7 @@ void AddMusicAndWallet(
 		rpl::variable<bool> hasMusic;
 		rpl::variable<bool> hasWallet;
 		std::optional<QColor> edge;
-		int walletNatural = 0;
+		rpl::variable<int> walletNatural;
 		bool relaying = false;
 	};
 	const auto row = layout->add(object_ptr<Ui::RpWidget>(layout));
@@ -125,9 +124,9 @@ void AddMusicAndWallet(
 			rpl::duplicate(topBarColor));
 	}
 
-	Ui::RpWidget *wallet = nullptr;
+	Ui::AbstractButton *wallet = nullptr;
 	if (walletUser) {
-		wallet = Ui::CreateChild<Ui::RpWidget>(row);
+		wallet = Ui::CreateChild<Ui::AbstractButton>(row);
 		wallet->hide();
 		const auto pill = Ui::CreateChild<BalancePill>(
 			wallet,
@@ -140,14 +139,8 @@ void AddMusicAndWallet(
 			Wallet::ShowCardView(window, walletUser, pill);
 		};
 		pill->setClickedCallback(open);
-		wallet->setCursor(style::cur_pointer);
-		wallet->events() | rpl::filter([=](not_null<QEvent*> e) {
-			return e->type() == QEvent::MouseButtonRelease
-				&& static_cast<QMouseEvent*>(e.get())->button()
-					== Qt::LeftButton;
-		}) | rpl::on_next([=] {
-			open();
-		}, wallet->lifetime());
+		wallet->setClickedCallback(open);
+		pill->setAttribute(Qt::WA_TransparentForMouseEvents);
 
 		wallet->paintRequest() | rpl::on_next([=] {
 			auto p = QPainter(wallet);
@@ -165,12 +158,12 @@ void AddMusicAndWallet(
 			p.drawRoundedRect(QRectF(wallet->rect()), radius, radius);
 		}, wallet->lifetime());
 
-		pill->naturalWidthValue() | rpl::on_next([=](int width) {
-			state->walletNatural = width;
-			row->resizeToWidth(row->width());
-		}, wallet->lifetime());
-		wallet->sizeValue() | rpl::on_next([=](QSize size) {
-			pill->resizeToNaturalWidth(size.width() - 2 * 6);
+		state->walletNatural = pill->naturalWidthValue();
+		rpl::combine(
+			wallet->sizeValue(),
+			state->walletNatural.value()
+		) | rpl::on_next([=](QSize size, int) {
+			pill->resizeToNaturalWidth(std::max(size.width() - 12, 0));
 			if (pill->fittedWidth() < pill->width()) {
 				pill->resizeToWidth(pill->fittedWidth());
 			}
@@ -184,53 +177,49 @@ void AddMusicAndWallet(
 			Data::PeerUpdate::Flag::WalletCard
 		) | rpl::map([=] {
 			const auto card = walletUser->walletCard();
-			return card && (card->balance > 0);
+			return card && (card->totalBalance() > 0);
 		}) | rpl::distinct_until_changed();
 	}
 
-	LOG(("Profile: row created, peer %1, self %2, showMusic %3, wallet %4.").arg(musicPeer->id.value).arg(musicPeer->isSelf() ? 1 : 0).arg(showMusic ? 1 : 0).arg(walletUser ? 1 : 0));
 	const auto relayout = [=] {
+		if (std::exchange(state->relaying, true)) {
+			return;
+		}
+		const auto guard = gsl::finally([&] { state->relaying = false; });
 		const auto width = row->width();
 		const auto hasMusic = state->hasMusic.current();
 		const auto hasWallet = wallet && state->hasWallet.current();
-		static auto relayouts = 0;
-		if (relayouts < 40) {
-			++relayouts;
-			LOG(("Profile: relayout width %1, music %2 (h %3), wallet %4 (natural %5).").arg(width).arg(hasMusic ? 1 : 0).arg(music->height()).arg(hasWallet ? 1 : 0).arg(state->walletNatural));
+		const auto bottom = Info::Saved::MusicRowBottomSkip();
+		const auto walletWidth = !hasWallet
+			? 0
+			: !hasMusic
+			? std::max(width - 2 * side, 0)
+			: std::clamp(
+				state->walletNatural.current() + 2 * side,
+				0,
+				std::max(width / 2 - side, 0));
+		const auto musicWidth = std::max(
+			width - ((hasWallet && hasMusic) ? (walletWidth + side) : 0), 0);
+		if (music->width() != musicWidth) {
+			music->resizeToWidth(musicWidth);
 		}
-		const auto walletWidth = hasWallet
-			? std::min(
-				state->walletNatural + 2 * side,
-				std::max(width / 2 - side, 0))
-			: 0;
-		const auto musicWidth = width
-			- (hasWallet && hasMusic ? (walletWidth + side) : 0);
-		music->resizeToWidth(musicWidth);
-		music->move(0, 0);
 		const auto musicHeight = hasMusic ? music->height() : 0;
-		const auto walletHeight = (hasMusic
-			? std::max(musicHeight - skip - Info::Saved::MusicRowBottomSkip(), 0)
-			: (padding.top()
-				+ st::infoProfileBalancePillHeight
-				+ padding.bottom()));
+		// During the first slide-in the song can be shorter than the wallet.
+		// Keep the balance visible and centred through the whole transition.
+		const auto minimum = padding.top() + st::infoProfileBalancePillHeight + padding.bottom();
+		const auto height = hasWallet
+			? std::max(musicHeight, skip + minimum + bottom)
+			: musicHeight;
 		if (wallet) {
-			wallet->setVisible(hasWallet);
 			if (hasWallet) {
-				const auto fullWidth = hasMusic
-					? walletWidth
-					: (width - 2 * side);
 				wallet->setGeometry(
 					hasMusic ? (width - side - walletWidth) : side,
 					skip,
-					fullWidth,
-					walletHeight);
+					walletWidth,
+					height - skip - bottom);
 			}
+			wallet->setVisible(hasWallet);
 		}
-		const auto height = hasMusic
-			? musicHeight
-			: hasWallet
-			? (skip + walletHeight + Info::Saved::MusicRowBottomSkip())
-			: 0;
 		row->resize(width, height);
 	};
 	row->widthValue() | rpl::on_next([=](int) {
@@ -239,6 +228,7 @@ void AddMusicAndWallet(
 	rpl::merge(
 		state->hasMusic.value() | rpl::to_empty,
 		state->hasWallet.value() | rpl::to_empty,
+		state->walletNatural.value() | rpl::to_empty,
 		music->heightValue() | rpl::to_empty
 	) | rpl::on_next([=] {
 		relayout();

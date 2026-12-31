@@ -15,10 +15,11 @@
 #include <QtCore/QTimer>
 #include <QtCore/QUrlQuery>
 #include <QtGui/QImage>
-#include <QtGui/QPixmap>
+#include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+#include <memory>
 #include <mutex>
 
 namespace Ayu::Ui::Itunes {
@@ -588,27 +589,37 @@ QString normalized(const QString &s) {
 	return translitSafe(lower);
 }
 
-bool hasCommonArtist(const QStringList &baseArtists, const QString &itunesArtists) {
-	if (itunesArtists.trimmed().isEmpty()) return false;
-	static const QRegularExpression splitter(QString::fromUtf8(R"((?i)\s*(?:,|&|feat\.?|ft\.?)\s*)"));
-	const auto itunesList = QString(itunesArtists)
-		.split(splitter, Qt::SkipEmptyParts)
-		.replaceInStrings(QRegularExpression("^\\s+|\\s+$"), QString());
-	for (const auto &base : baseArtists) {
-		const auto b = normalized(base);
-		for (const auto &it : itunesList) {
-			const auto i = normalized(it);
-			if (i == b) return true;
+// Only split standalone credits. An "ft" inside an artist name is not
+// a collaboration, and matching a shared guest alone is ambiguous.
+QStringList ArtistNames(const QString &artists) {
+	static const auto separator = QRegularExpression(
+		QString::fromUtf8(R"(\s*[,;]\s*|\s+(?:&|feat(?:uring)?\.?|ft\.?)\s+)"),
+		QRegularExpression::CaseInsensitiveOption);
+	auto result = QStringList();
+	for (const auto &name : artists.split(separator, Qt::SkipEmptyParts)) {
+		const auto key = normalized(name.simplified());
+		if (!key.isEmpty()) {
+			result.push_back(key);
 		}
 	}
-	return false;
+	return result;
 }
 
-QStringList splitArtists(const QString &artists) {
-	static const QRegularExpression splitter(QString::fromUtf8(R"((?i)\s*(?:,|&|feat\.?|ft\.?)\s*)"));
-	auto list = artists.split(splitter, Qt::SkipEmptyParts);
-	for (auto &e : list) e = e.trimmed();
-	return list;
+QString TitleKey(const QString &title) {
+	auto result = QString();
+	for (const auto ch : title.normalized(QString::NormalizationForm_C).toLower()) {
+		if (ch.isLetterOrNumber()) {
+			result += ch;
+		}
+	}
+	return result;
+}
+
+QString WithoutGuest(const QString &title) {
+	static const auto guest = QRegularExpression(
+		QString::fromUtf8(R"((?:\s*[\[(]\s*|\s+)(?:feat(?:uring)?\.?|ft\.?)\s+[^\[\]()]+[\])]?\s*$)"),
+		QRegularExpression::CaseInsensitiveOption);
+	return TitleKey(QString(title).remove(guest));
 }
 
 std::unique_ptr<QNetworkReply, void(*)(QNetworkReply *)> execWithTimeout(
@@ -645,76 +656,6 @@ QByteArray getBytesWithTimeout(const QUrl &url, int timeoutMs, QByteArray *conte
 	return reply->readAll();
 }
 
-struct ItunesTrack
-{
-	QString trackName;
-	QString artistName;
-	QString collectionName;
-	QString artworkUrl100;
-};
-
-QList<ItunesTrack> parseTracks(const QByteArray &json) {
-	QList<ItunesTrack> out;
-	auto doc = QJsonDocument::fromJson(json);
-	if (!doc.isObject()) return out;
-	auto root = doc.object();
-	auto results = root.value(QString::fromUtf8("results")).toArray();
-	out.reserve(results.size());
-	for (const auto &v : results) {
-		const auto o = v.toObject();
-		ItunesTrack t;
-		t.trackName = o.value(QString::fromUtf8("trackName")).toString();
-		t.artistName = o.value(QString::fromUtf8("artistName")).toString();
-		t.collectionName = o.value(QString::fromUtf8("collectionName")).toString();
-		t.artworkUrl100 = o.value(QString::fromUtf8("artworkUrl100")).toString();
-		out.push_back(t);
-
-		LOG(("parsed track: %1 - %2 [%3] (art: %4 )").arg(t.artistName, t.trackName, t.collectionName, t.artworkUrl100));
-	}
-	return out;
-}
-
-QString NormalizeForMatch(const QString &text) {
-	auto result = QString();
-	for (const auto ch : text.toLower()) {
-		if (ch.isLetterOrNumber()) {
-			result += ch;
-		}
-	}
-	return result;
-}
-
-// WHY: the first search hit is often an unrelated song, so a cover is taken
-// only when both the artist and the title really match.
-QString pickStrictArtworkUrl(const QList<ItunesTrack> &tracks,
-					   const QString &targetTitle,
-					   const QStringList &baseArtists) {
-	const auto wanted = NormalizeForMatch(targetTitle);
-	if (wanted.size() < 3) return {};
-	for (const auto &t : tracks) {
-		const auto found = NormalizeForMatch(t.trackName);
-		const auto same = (found == wanted)
-			|| (found.size() >= 3
-				&& (found.contains(wanted) || wanted.contains(found)));
-		if (same && hasCommonArtist(baseArtists, t.artistName)) {
-			return t.artworkUrl100;
-		}
-	}
-	return {};
-}
-
-QString pickArtworkUrl(const QList<ItunesTrack> &tracks,
-					   const QString &targetTitle,
-					   const QStringList &baseArtists) {
-	if (tracks.isEmpty()) return {};
-	for (const auto &t : tracks) {
-		if (!t.trackName.compare(targetTitle, Qt::CaseInsensitive) && hasCommonArtist(baseArtists, t.artistName)) {
-			return t.artworkUrl100;
-		}
-	}
-	return tracks.first().artworkUrl100;
-}
-
 QUrl buildItunesUrl(const QString &performer, const QString &title) {
 	QUrl url(QString::fromUtf8("https://itunes.apple.com/search"));
 	QUrlQuery query;
@@ -734,18 +675,65 @@ QString upgradeArtworkSize(QString url, int sizeHint) {
 
 } // namespace
 
-QImage FetchCoverImage(const QString &performer, const QString &title, int sizeHintPx, int timeoutMs, bool strict) {
+QString MatchCoverUrl(
+		const QByteArray &json,
+		const QString &performer,
+		const QString &title) {
+	const auto wanted = TitleKey(title);
+	const auto artists = ArtistNames(performer);
+	if (wanted.isEmpty() || artists.isEmpty()) {
+		return {};
+	}
+	const auto baseTitle = WithoutGuest(title);
+	const auto entries = QJsonDocument::fromJson(json).object().value(
+		QString::fromUtf8("results")).toArray();
+	auto result = QString();
+	auto best = 0;
+	for (const auto &entry : entries) {
+		const auto object = entry.toObject();
+		const auto url = object.value(QString::fromUtf8("artworkUrl100")).toString();
+		if (url.isEmpty()) {
+			continue;
+		}
+		const auto name = object.value(QString::fromUtf8("trackName")).toString();
+		const auto key = TitleKey(name);
+		const auto exact = (key == wanted);
+		if (!exact && (key.isEmpty() || (key != baseTitle && WithoutGuest(name) != wanted))) {
+			continue;
+		}
+		const auto found = ArtistNames(
+			object.value(QString::fromUtf8("artistName")).toString());
+		if (found.isEmpty()
+			|| (!found.contains(artists.front()) && !artists.contains(found.front()))) {
+			continue;
+		}
+		const auto score = (exact ? 4 : 0)
+			+ ((artists == found) ? 3 : (artists.front() == found.front()) ? 2 : 1);
+		if (score > best) {
+			best = score;
+			result = url;
+		}
+	}
+	return result;
+}
+
+QImage FetchCoverImage(
+		const QString &performer,
+		const QString &title,
+		int sizeHintPx,
+		int timeoutMs) {
 	const auto perf = performer.trimmed();
 	const auto titl = title.trimmed();
-	if (perf.isEmpty() && titl.isEmpty()) return {};
+	if (perf.isEmpty() || TitleKey(titl).isEmpty()) {
+		return {};
+	}
 
 	// Even a QCache hit changes its LRU order. Copy the image under the
 	// lock, but never hold it across the network event loop or decoding.
 	static std::mutex mutex;
 	static QCache<QString, QImage> cache(50);
 	const auto key = perf + QChar(0) + titl + QChar(0)
-		+ QString::number(sizeHintPx >= 600 ? 600 : 300)
-		+ (strict ? QString::fromUtf8("#s") : QString());
+		+ QString::number(sizeHintPx >= 600 ? 600 : 300);
 	{
 		const auto lock = std::lock_guard(mutex);
 		if (const auto entry = cache.object(key)) {
@@ -756,14 +744,8 @@ QImage FetchCoverImage(const QString &performer, const QString &title, int sizeH
 	const auto url = buildItunesUrl(perf, titl);
 	const auto json = getBytesWithTimeout(url, timeoutMs);
 	if (json.isEmpty()) return {};
-	const auto tracks = parseTracks(json);
-	if (tracks.isEmpty()) return {};
-
-	const auto baseArtists = splitArtists(perf);
-	auto artwork = strict
-		? pickStrictArtworkUrl(tracks, titl, baseArtists)
-		: pickArtworkUrl(tracks, titl, baseArtists);
-	artwork = upgradeArtworkSize(std::move(artwork), sizeHintPx);
+	const auto artwork = upgradeArtworkSize(
+		MatchCoverUrl(json, perf, titl), sizeHintPx);
 	if (artwork.isEmpty()) return {};
 
 	QByteArray contentType;
@@ -779,8 +761,4 @@ QImage FetchCoverImage(const QString &performer, const QString &title, int sizeH
 	return img;
 }
 
-QPixmap FetchCover(const QString &performer, const QString &title, int sizeHintPx, int timeoutMs, bool strict) {
-	return QPixmap::fromImage(FetchCoverImage(performer, title, sizeHintPx, timeoutMs, strict));
-}
-
-}
+} // namespace Ayu::Ui::Itunes

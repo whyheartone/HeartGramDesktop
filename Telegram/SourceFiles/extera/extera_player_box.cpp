@@ -76,20 +76,39 @@ using CoverCallback = Fn<void(const PlayerCover &)>;
 	return result;
 }
 
+struct PendingCover {
+	std::vector<CoverCallback> listeners;
+	PlayerCover preview;
+};
+
 [[nodiscard]] auto &PendingCovers() {
-	static QHash<quint64, std::vector<CoverCallback>> result;
+	static QHash<quint64, PendingCover> result;
 	return result;
 }
 
 void PublishCover(quint64 id, const PlayerCover &cover, bool final) {
+	// Keep the preview while loading so even a late subscriber sees it
+	// if other songs have evicted the regular cache in the meantime.
+	if (!final) {
+		auto &pending = PendingCovers()[id];
+		pending.preview = cover;
+		const auto listeners = pending.listeners;
+		for (const auto &listener : listeners) {
+			listener(cover);
+		}
+		return;
+	}
+	auto entry = PendingCovers().take(id);
+	if (!cover.has && entry.preview.has) {
+		// Everyone already received this thumbnail. A failed upgrade should
+		// not restart a colour transition or rebuild rounded pixmaps.
+		CoverCache().insert(id, new PlayerCover(std::move(entry.preview)));
+		return;
+	}
 	if (cover.has) {
 		CoverCache().insert(id, new PlayerCover(cover));
 	}
-	// Copy or detach the subscribers before a callback can request a cover.
-	const auto listeners = final
-		? PendingCovers().take(id)
-		: PendingCovers().value(id);
-	for (const auto &listener : listeners) {
+	for (const auto &listener : entry.listeners) {
 		listener(cover);
 	}
 }
@@ -236,28 +255,25 @@ struct Lab {
 	return list[(best >= 0) ? best : dominant].rgb() | 0xFF000000U;
 }
 
-[[nodiscard]] PlayerCover MakeCover(
-		QImage image,
+[[nodiscard]] QImage UpgradedCover(
+		const QImage &image,
 		const QString &path,
 		const QString &performer,
-		const QString &title,
-		bool upgrade) {
-	if (!upgrade) {
-	} else if (const auto embedded = ExtractEmbeddedCover(path);
-			!embedded.isNull()) {
-		image = embedded;
-	} else if (image.isNull()
-		|| std::min(image.width(), image.height()) < kSmallCover) {
-		const auto artwork = Ayu::Ui::Itunes::FetchCoverImage(
-			performer,
-			title,
-			kCoverSource,
-			5000,
-			true);
-		if (!artwork.isNull()) {
-			image = artwork;
-		}
+		const QString &title) {
+	if (auto embedded = ExtractEmbeddedCover(path); !embedded.isNull()) {
+		return embedded;
 	}
+	if (!image.isNull() && std::min(image.width(), image.height()) >= kSmallCover) {
+		return {};
+	}
+	return Ayu::Ui::Itunes::FetchCoverImage(
+		performer,
+		title,
+		kCoverSource,
+		5000);
+}
+
+[[nodiscard]] PlayerCover MakeCover(QImage image) {
 	if (image.isNull()) {
 		return {};
 	}
@@ -536,6 +552,52 @@ void ShowPlayerSettingsBox(
 	}));
 }
 
+void LoadPlayerThumbnail(
+		const std::shared_ptr<Data::DocumentMedia> &media,
+		FullMsgId context,
+		bool allowDownload,
+		Fn<void(QImage)> done) {
+	if (const auto thumb = media->thumbnail()) {
+		done(thumb->original());
+		return;
+	}
+	const auto document = media->owner();
+	if (!allowDownload || !document->isSongWithCover()) {
+		done(QImage());
+		return;
+	}
+	media->thumbnailWanted(Data::FileOrigin(context));
+	// A local thumbnail can be ready without a downloader event.
+	if (const auto thumb = media->thumbnail()) {
+		done(thumb->original());
+		return;
+	}
+	if (document->thumbnailFailed()) {
+		done(QImage());
+		return;
+	}
+
+	const auto holder = std::make_shared<rpl::lifetime>();
+	const auto pending = std::make_shared<Fn<void(QImage)>>(std::move(done));
+	const auto finish = [pending](QImage result) {
+		if (auto callback = base::take(*pending)) {
+			callback(std::move(result));
+		}
+	};
+	document->session().downloaderTaskFinished(
+	) | rpl::filter([=] {
+		return media->thumbnail() || document->thumbnailFailed();
+	}) | rpl::take(1) | rpl::on_next([=] {
+		const auto thumb = media->thumbnail();
+		finish(thumb ? thumb->original() : QImage());
+	}, *holder);
+	// The timer owns the subscription, never the callback itself.
+	QTimer::singleShot(kThumbnailWaitMs, [holder, finish] {
+		holder->destroy();
+		finish(QImage());
+	});
+}
+
 void LoadPlayerCover(
 		not_null<DocumentData*> document,
 		FullMsgId context,
@@ -543,69 +605,44 @@ void LoadPlayerCover(
 		Fn<void(const PlayerCover &)> done) {
 	const auto id = quint64(document->id);
 	auto &pending = PendingCovers();
-	const auto loading = pending.contains(id);
+	if (const auto i = pending.find(id); i != pending.end()) {
+		const auto preview = i->preview;
+		i->listeners.push_back(done);
+		if (preview.has) {
+			done(preview);
+		}
+		return;
+	}
 	if (const auto cached = CoverCache().object(id)) {
 		const auto copy = *cached;
-		if (loading) {
-			pending[id].push_back(done);
-		}
 		done(copy);
 		return;
 	}
-	pending[id].push_back(std::move(done));
-	if (loading) {
-		return;
-	}
+	pending[id].listeners.push_back(std::move(done));
 	const auto song = document->song();
 	const auto performer = song ? song->performer : QString();
 	const auto title = song ? song->title : QString();
 	const auto path = document->filepath(true);
 	const auto media = document->createMediaView();
-	const auto process = [=](QImage image) {
+	LoadPlayerThumbnail(media, context, true, [=](QImage image) {
 		crl::async([=] {
-			if (!image.isNull() && (!path.isEmpty()
-				|| std::min(image.width(), image.height()) < kSmallCover)) {
-				// The small Telegram thumbnail gives the colours at once,
-				// the full size cover replaces it when it is ready.
-				auto quick = MakeCover(image, QString(), QString(), QString(), false);
+			const auto preview = !image.isNull() && (!path.isEmpty()
+				|| std::min(image.width(), image.height()) < kSmallCover);
+			if (preview) {
+				auto quick = MakeCover(image);
 				crl::on_main([=, quick = std::move(quick)] {
 					PublishCover(id, quick, false);
 				});
 			}
-			auto cover = MakeCover(image, path, performer, title, true);
+			auto upgrade = UpgradedCover(image, path, performer, title);
+			auto cover = !upgrade.isNull()
+				? MakeCover(std::move(upgrade))
+				: preview ? PlayerCover() : MakeCover(image);
 			crl::on_main([=, cover = std::move(cover)] {
 				PublishCover(id, cover, true);
 			});
 		});
-	};
-	if (const auto thumbnail = media->thumbnail()) {
-		process(thumbnail->original());
-		return;
-	}
-	if (!document->isSongWithCover()) {
-		process(QImage());
-		return;
-	}
-	// Own the subscription from the timeout, never from its own callback.
-	// Downloads may stall or finish synchronously in thumbnailWanted().
-	const auto holder = std::make_shared<rpl::lifetime>();
-	const auto received = std::make_shared<bool>(false);
-	document->session().downloaderTaskFinished(
-	) | rpl::take_while([=] {
-		if (const auto thumbnail = media->thumbnail()) {
-			*received = true;
-			process(thumbnail->original());
-			return false;
-		}
-		return true;
-	}) | rpl::start(*holder);
-	QTimer::singleShot(kThumbnailWaitMs, [=] {
-		holder->destroy();
-		if (!*received) {
-			process(QImage());
-		}
 	});
-	media->thumbnailWanted(Data::FileOrigin(context));
 }
 
 void ShowPlayerBox(not_null<Window::SessionController*> controller) {

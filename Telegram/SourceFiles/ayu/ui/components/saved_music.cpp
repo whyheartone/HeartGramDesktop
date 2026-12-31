@@ -7,15 +7,14 @@
 #include "ayu/ui/components/saved_music.h"
 #include "info/saved/info_saved_music_common.h"
 
-#include "logs.h"
+#include "extera/extera_player_box.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ui/utils/color_utils.h"
 #include "ayu/ui/utils/itunes_search.h"
 #include "ayu/ui/utils/palette.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
-#include "data/data_file_origin.h"
-#include "data/data_session.h"
+#include "data/data_auto_download.h"
 #include "info/profile/info_profile_music_button.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
@@ -23,9 +22,9 @@
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "ui/painter.h"
+#include "ui/style/style_core.h"
 #include "ui/color_contrast.h"
 #include "ui/effects/ripple_animation.h"
-#include "ayu/ayu_ui_settings.h"
 #include "ui/ui_utility.h"
 #include "ui/image/image.h"
 #include "ui/widgets/labels.h"
@@ -37,7 +36,9 @@ namespace Info::Profile {
 
 namespace {
 
-QColor performerColor(255, 255, 255, 153); // white 60%
+[[nodiscard]] int CoverSize() {
+	return 2 * st::infoMusicButtonTitle.style.font->height + st::normalFont->spacew / 2;
+}
 
 QRgb AdjustHsl(QRgb color, float luminance, float saturation = -1.0f) {
 	auto hsl = Ayu::Ui::ColorUtils::colorToHSL(color);
@@ -73,80 +74,23 @@ QColor GetNoCoverBgColor(std::optional<QColor> overrideBg) {
 	return st::shadowFg->c;
 }
 
-struct Cover
-{
-	QPixmap pixToDraw;
-	QPixmap pixToBg;
-	bool noCover;
-};
-
-QPixmap MakeNoCoverImage(const QSize &size) {
-	static QPixmap result;
-	static auto resultTheme = Window::Theme::Background()->id();
-	if (!result.isNull() && result.size() == size && resultTheme == Window::Theme::Background()->id()) {
-		return result;
-	}
-	resultTheme = Window::Theme::Background()->id();
-
-	auto image = QImage(size, QImage::Format_ARGB32);
+[[nodiscard]] QPixmap MakeNoCoverImage(int side) {
+	const auto pixels = side * style::DevicePixelRatio();
+	auto image = QImage(pixels, pixels, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Window::Theme::IsNightMode()
+		? st::windowBoldFg->c.darker()
+		: st::windowBoldFg->c.lighter());
 	{
 		auto p = QPainter(&image);
 		auto hq = PainterHighQualityEnabler(p);
-
-		const auto bgColor = Window::Theme::IsNightMode()
-								 ? st::windowBoldFg->c.darker()
-								 : st::windowBoldFg->c.lighter();
-		image.fill(bgColor);
-
-		auto svgIcon = QSvgRenderer(u":/gui/icons/ayu/nocover.svg"_q);
-		p.setPen(st::windowBoldFg->p);
-		svgIcon.render(&p, QRect(0, 0, size.width(), size.height()));
+		auto icon = QSvgRenderer(u":/gui/icons/ayu/nocover.svg"_q);
+		icon.render(&p, QRect(0, 0, pixels, pixels));
 	}
-	const auto img = Image(std::move(image));
-	result = img.pix(size, Images::PrepareArgs{.options = Images::Option::RoundSmall});
-	return result;
+	return Image(std::move(image)).pixNoCache(
+		pixels, pixels, { .options = Images::Option::RoundSmall });
 }
 
-} // namespace
-
-Cover GetCurrentCover(
-	const std::shared_ptr<Data::DocumentMedia> &dataMedia,
-	const QSize &size) {
-	if (!dataMedia) {
-		return {
-			.pixToDraw = MakeNoCoverImage(size),
-			.pixToBg = MakeNoCoverImage(size),
-			.noCover = true
-		};
-	}
-
-	auto cover = QPixmap();
-	const auto scaled = [&](not_null<Image*> image)
-	{
-		const auto aspectRatio = Qt::KeepAspectRatioByExpanding;
-		const auto targetSize = size * style::DevicePixelRatio();
-		return image->size().scaled(targetSize, aspectRatio);
-	};
-	const auto args = Images::PrepareArgs{
-		.options = Images::Option::RoundSmall,
-		.outer = size,
-	};
-	if (const auto normal = dataMedia->thumbnail()) {
-		return {
-			.pixToDraw = normal->pixNoCache(scaled(normal), args),
-			.pixToBg = normal->pixNoCache(),
-			.noCover = false
-		};
-	}
-
-	return {
-		.pixToDraw = MakeNoCoverImage(size),
-		.pixToBg = MakeNoCoverImage(size),
-		.noCover = true
-	};
-}
-
-std::optional<QRgb> ExtractColorFromCover(const QPixmap &cover) {
+[[nodiscard]] std::optional<QRgb> ExtractColorFromCover(const QImage &cover) {
 	const auto palette = Ayu::Ui::Palette::from(cover).generate();
 
 	const auto *swatch = palette.darkVibrantSwatch();
@@ -183,189 +127,146 @@ std::optional<QRgb> ExtractColorFromCover(const QPixmap &cover) {
 	return adjustedColor;
 }
 
-AyuMusicButton::AyuMusicButton(
-	QWidget *parent,
-	MusicButtonData data,
-	std::optional<QColor> overrideBg,
-	Fn<void()> handler)
-	: RippleButton(parent, st::infoMusicButtonRipple)
-	  , _performer(std::make_unique<Ui::FlatLabel>(
-		  this,
-		  data.performer,
-		  st::infoMusicButtonPerformer))
-	  , _title(std::make_unique<Ui::FlatLabel>(
-		  this,
-		  data.title,
-		  st::infoMusicButtonTitle))
-	  , _mediaView(data.mediaView)
-	  , _overrideBg(overrideBg) {
-	_performerText = data.performer;
-	_titleText = data.title;
-	rpl::combine(
-		_title->naturalWidthValue(),
-		_performer->naturalWidthValue()
-	) | rpl::on_next([=]
-							 {
-								 resizeToWidth(widthNoMargins());
-							 },
-							 lifetime());
+} // namespace
 
+AyuMusicButton::AyuMusicButton(QWidget *parent)
+: RippleButton(parent, st::infoMusicButtonRipple)
+, _performer(std::make_unique<Ui::FlatLabel>(this, st::infoMusicButtonPerformer))
+, _title(std::make_unique<Ui::FlatLabel>(this, st::infoMusicButtonTitle)) {
+	setAcceptBoth(true);
 	_title->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_performer->setAttribute(Qt::WA_TransparentForMouseEvents);
 
-	downloadAndMakeCover(data.msgId);
-
-	setClickedCallback(std::move(handler));
+	AyuSettings::getInstance().adaptiveCoverColorChanges(
+	) | rpl::on_next([=] {
+		refreshColors();
+	}, lifetime());
+	style::PaletteChanged() | rpl::on_next([=] {
+		_fallback = QPixmap();
+		refreshColors();
+	}, lifetime());
 }
 
 AyuMusicButton::~AyuMusicButton() = default;
 
+void AyuMusicButton::clearData() {
+	++_request;
+	clearState();
+	_msgId = FullMsgId();
+	_cover = QPixmap();
+	_tint.reset();
+}
+
 void AyuMusicButton::updateData(MusicButtonData data) {
+	clearData();
+	_msgId = data.msgId;
 	_performer->setText(data.performer);
 	_title->setText(data.title);
-	_performerText = data.performer;
-	_titleText = data.title;
-	_mediaView = data.mediaView;
-	downloadAndMakeCover(data.msgId);
-
 	resizeToWidth(widthNoMargins());
-}
+	refreshColors();
 
-void AyuMusicButton::downloadAndMakeCover(FullMsgId msgId) {
-	if (_mediaView && _mediaView->owner()->isSongWithCover() && !_mediaView->thumbnail()) {
-		const auto settings = &_mediaView->owner()->session().settings().autoDownload();
-		// Data::AutoDownload::Type::Music always returns false
-		if (settings->shouldDownload(Data::AutoDownload::Source::User,
-									 Data::AutoDownload::Type::File,
-									 _mediaView->owner()->size)) {
-			_mediaView->thumbnailWanted(Data::FileOrigin(msgId));
-			_mediaView->owner()->owner().session().downloaderTaskFinished(
-			) | rpl::take_while([=]
-			{
-				if (_mediaView->thumbnail()) {
-					makeCover();
-				}
-				return !_mediaView->thumbnail();
-			}) | rpl::start(lifetime());
+	// The row is usable immediately. A download never owns a HistoryItem
+	// and a previous track's callback cannot replace the current artwork.
+	const auto weak = base::make_weak(this);
+	const auto request = _request;
+	const auto document = data.mediaView->owner();
+	const auto &settings = document->session().settings().autoDownload();
+	const auto allow = settings.shouldDownload(
+		Data::AutoDownload::Source::User,
+		Data::AutoDownload::Type::File,
+		document->size);
+	const auto pixels = CoverSize() * style::DevicePixelRatio();
+	const auto title = data.title;
+	const auto performer = data.performer;
+	Extera::LoadPlayerThumbnail(data.mediaView, data.msgId, allow, [=](QImage image) {
+		const auto button = weak.get();
+		if (!button || request != button->_request) {
 			return;
 		}
-	}
-
-	makeCover();
-}
-
-void AyuMusicButton::makeCover() {
-	const auto weak = base::make_weak(this);
-	crl::async(
-		[=, mediaView = _mediaView, performerText = _performerText, titleText = _titleText, overrideBg = _overrideBg]()
-		{
-			const auto &settings = AyuSettings::getInstance();
-			const auto &font = st::infoMusicButtonTitle.style.font;
-			const auto skip = st::normalFont->spacew / 2;
-			const auto size = font->height + skip + font->height;
-
-			auto cover = GetCurrentCover(mediaView, QSize(size, size));
-
-			if (cover.noCover) {
-				const auto pix = Ayu::Ui::Itunes::FetchCover(performerText, titleText, size);
-				if (!pix.isNull()) {
-					const auto img = Image(pix.toImage());
-					const auto args = Images::PrepareArgs{
-						.options = Images::Option::RoundSmall,
-						.outer = QSize(size, size),
-					};
-					cover.pixToDraw = img.pix(QSize(size, size), args);
-					cover.pixToBg = pix;
-					cover.noCover = false;
-				}
+		crl::async([=, image = std::move(image)]() mutable {
+			// Only value types cross the worker boundary. Theme, SVG and
+			// pixmap access stay on the GUI thread.
+			if (image.isNull()) {
+				image = Ayu::Ui::Itunes::FetchCoverImage(
+					performer, title, pixels, 5000);
 			}
-
-			QColor bgColor;
-			if (cover.noCover || !settings.adaptiveCoverColor()) {
-				bgColor = GetNoCoverBgColor(overrideBg);
-			} else {
-				if (const auto extractedColor = ExtractColorFromCover(cover.pixToBg)) {
-					bgColor = QColor::fromRgb(*extractedColor);
-				} else {
-					// example: fully black image
-					cover.noCover = true;
-					bgColor = GetNoCoverBgColor(overrideBg);
-				}
+			if (image.isNull()) {
+				return;
 			}
-
-			LOG(("Music: cover ready, noCover %1.").arg(cover.noCover ? 1 : 0));
-			crl::on_main([weak, cover = std::move(cover), bgColor, overrideBg]() mutable
-			{
+			const auto tint = ExtractColorFromCover(image);
+			const auto side = std::min(image.width(), image.height());
+			if (image.width() != image.height()) {
+				image = image.copy(
+					(image.width() - side) / 2, (image.height() - side) / 2, side, side);
+			}
+			image = image.scaled(
+				pixels, pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+			crl::on_main([=, image = std::move(image)]() mutable {
 				const auto strong = weak.get();
-				if (!strong) {
+				if (!strong || request != strong->_request || image.isNull()) {
 					return;
 				}
-
-				strong->_currentCover = {
-					.pix = cover.pixToDraw,
-					.bg = bgColor,
-					.noCover = cover.noCover,
-				};
-
-				const auto &settings2 = AyuSettings::getInstance();
-				const auto &cover2 = *strong->_currentCover;
-
-				if (!cover2.noCover && settings2.adaptiveCoverColor() && !cover2.pix.isNull()) {
-					strong->_title->setTextColorOverride(Qt::white);
-					strong->_performer->setTextColorOverride(performerColor);
-				} else {
-					strong->_title->setTextColorOverride(overrideBg ? st::groupCallMembersFg->c : st::windowBoldFg->c);
-					strong->_performer->setTextColorOverride(
-						overrideBg ? st::groupCallMembersFg->c : st::windowBoldFg->c);
-				}
-
-				strong->update();
-				strong->_title->update();
-				strong->_performer->update();
-
-				strong->_onReady.fire({});
+				strong->_cover = Image(std::move(image)).pixNoCache(
+					pixels, pixels, { .options = Images::Option::RoundSmall });
+				strong->_tint = tint;
+				strong->refreshColors();
 			});
 		});
+	});
+}
+
+void AyuMusicButton::setOverrideBg(std::optional<QColor> color) {
+	if (_overrideBg != color) {
+		_overrideBg = color;
+		if (!_gradient) {
+			refreshColors();
+		}
+	}
+}
+
+void AyuMusicButton::refreshColors() {
+	_gradient = _tint.has_value() && AyuSettings::getInstance().adaptiveCoverColor();
+	if (_gradient) {
+		_background = QColor::fromRgb(*_tint);
+		_gradientEnd = QColor::fromRgb(AdjustHsl(*_tint, 1.5f));
+		_title->setTextColorOverride(Qt::white);
+		_performer->setTextColorOverride(QColor(255, 255, 255, 153));
+	} else {
+		_background = GetNoCoverBgColor(_overrideBg);
+		const auto fg = _overrideBg ? st::groupCallMembersFg->c : st::windowBoldFg->c;
+		_title->setTextColorOverride(fg);
+		_performer->setTextColorOverride(fg);
+	}
+	update();
 }
 
 void AyuMusicButton::paintEvent(QPaintEvent *e) {
-	if (!_currentCover) {
+	if (!_msgId) {
 		return;
-	}
-
-	static auto paints = 0;
-	if (paints < 6) {
-		++paints;
-		LOG(("Music: paint button %1x%2, noCover %3.").arg(width()).arg(height()).arg(_currentCover->noCover ? 1 : 0));
 	}
 	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
-
 	const auto radius = float64(Info::Saved::MusicRowRadius());
-
-	const auto &font = st::infoMusicButtonTitle.style.font;
-	const auto skip = st::normalFont->spacew / 2;
-	const auto size = font->height + skip + font->height;
-
-	const auto &settings = AyuSettings::getInstance();
-	const auto cover = _currentCover.value();
 	p.setPen(Qt::NoPen);
-	if (cover.noCover || !settings.adaptiveCoverColor()) {
-		p.setBrush(cover.bg);
-	} else {
-		QRadialGradient gradient(rect().topRight(), rect().width() * 2.0);
-		gradient.setColorAt(0, cover.bg);
-		gradient.setColorAt(1, QColor::fromRgb(AdjustHsl(cover.bg.rgb(), 1.5f)));
+	if (_gradient) {
+		auto gradient = QRadialGradient(rect().topRight(), rect().width() * 2.);
+		gradient.setColorAt(0, _background);
+		gradient.setColorAt(1, _gradientEnd);
 		p.setBrush(gradient);
+	} else {
+		p.setBrush(_background);
 	}
 	p.drawRoundedRect(QRectF(rect()), radius, radius);
 	paintRipple(p, QPoint());
 
-	if (!cover.pix.isNull()) {
-		auto hq = PainterHighQualityEnabler(p);
-		const auto coverRect = QRect(st::infoMusicButtonPadding.left(), st::infoMusicButtonPadding.top(), size, size);
-		p.drawPixmap(coverRect, cover.pix);
+	const auto side = CoverSize();
+	const auto padding = st::infoMusicButtonPadding;
+	if (_cover.isNull() && _fallback.isNull()) {
+		_fallback = MakeNoCoverImage(side);
 	}
+	p.drawPixmap(
+		QRect(padding.left(), padding.top(), side, side),
+		_cover.isNull() ? _fallback : _cover);
 }
 
 QImage AyuMusicButton::prepareRippleMask() const {
@@ -381,13 +282,12 @@ int AyuMusicButton::resizeGetHeight(int newWidth) {
 	const auto top = padding.top();
 	const auto skip = st::normalFont->spacew / 2;
 
-	const auto coverSize = font->height + skip + font->height;
-
-	const auto available = newWidth - padding.left() - padding.right() - coverSize;
+	const auto left = padding.left() + CoverSize() + padding.left();
+	const auto available = std::max(0, newWidth - left - padding.right());
 	_title->resizeToNaturalWidth(available);
-	_title->moveToLeft(st::infoMusicButtonPadding.left() + padding.left() + coverSize, top);
+	_title->moveToLeft(left, top);
 	_performer->resizeToNaturalWidth(available);
-	_performer->moveToLeft(st::infoMusicButtonPadding.left() + padding.left() + coverSize, top + font->height + skip);
+	_performer->moveToLeft(left, top + font->height + skip);
 
 	return padding.top() + font->height + skip + font->height + padding.bottom();
 }
