@@ -9,14 +9,36 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "ui/effects/animations.h"
 
+#include <memory>
 #include <QtCore/QTimer>
 #include <QtGui/QRegion>
 
 namespace Ui {
 
+// Shared by the wallpaper and message overlay of one window. Each view
+// still owns its sprites, invalidation region and animation callback.
+class WallpaperMotion final {
+public:
+	void advance(crl::time now, crl::time previous, int speed);
+	[[nodiscard]] float64 elapsed() const { return _elapsed; }
+	[[nodiscard]] float64 distance(int index, float64 span, float64 phase, float64 rate);
+
+private:
+	struct Travel {
+		float64 position = -1.;
+		float64 sampledAt = 0.;
+	};
+	std::vector<Travel> _travel;
+	crl::time _tick = 0;
+	float64 _elapsed = 0.;
+};
+
 class WallpaperSnow final {
 public:
-	explicit WallpaperSnow(not_null<QWidget*> host, bool anchorToWindow = false);
+	explicit WallpaperSnow(
+		not_null<QWidget*> host,
+		bool anchorToWindow = false,
+		std::shared_ptr<WallpaperMotion> motion = {});
 	void paint(QPainter &p, bool paused, int kind, int density, int speed);
 
 private:
@@ -26,7 +48,6 @@ private:
 	const not_null<QWidget*> _host;
 	struct Flake {
 		QRectF rect;
-		float64 distance = -1.;
 		float64 angle = 0.;
 		float64 tilt = 1.;
 		float64 opacity = 1.;
@@ -41,7 +62,7 @@ private:
 	int _speed = 100;
 	QRegion _area;
 	crl::time _last = 0;
-	float64 _elapsed = 0.;
+	const std::shared_ptr<WallpaperMotion> _motion;
 	float64 _lastLayout = 0.;
 	bool _painted = false;
 	Animations::Basic _animation;

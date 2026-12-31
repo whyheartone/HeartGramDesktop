@@ -73,6 +73,7 @@ enum class ChatSurface : uchar;
 class ChatTheme;
 struct ChatThemeKey;
 struct ChatPaintContext;
+class WallpaperMotion;
 struct ChatThemeBackground;
 struct ChatThemeBackgroundData;
 class MessageSendingAnimationController;
@@ -705,6 +706,7 @@ public:
 	void toggleFiltersMenu(bool enabled);
 	[[nodiscard]] rpl::producer<> filtersMenuChanged() const;
 
+	[[nodiscard]] std::shared_ptr<Ui::WallpaperMotion> wallpaperMotion();
 	[[nodiscard]] Extera::ChatWallpaper *liveWallpaper(not_null<QWidget*> host);
 	[[nodiscard]] auto defaultChatTheme() const
 	-> const std::shared_ptr<Ui::ChatTheme> & {
@@ -950,6 +952,7 @@ private:
 
 	rpl::event_stream<> _filtersMenuChanged;
 
+	std::shared_ptr<Ui::WallpaperMotion> _wallpaperMotion;
 	Extera::ChatWallpaper *_liveWallpaper = nullptr;
 	const std::shared_ptr<Ui::ChatTheme> _defaultChatTheme;
 	std::vector<QColor> _defaultChatThemeBubblesColors;

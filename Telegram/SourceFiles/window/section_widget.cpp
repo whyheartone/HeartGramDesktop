@@ -269,7 +269,10 @@ void AbstractSectionWidget::setupFallingOverlay(
 			_fallingOverlay = layer;
 			layer->setAttribute(Qt::WA_TransparentForMouseEvents);
 			layer->setFocusPolicy(Qt::NoFocus);
-			const auto particles = layer->lifetime().make_state<Ui::WallpaperSnow>(layer, true);
+			const auto particles = layer->lifetime().make_state<Ui::WallpaperSnow>(
+				layer,
+				true,
+				chatList ? nullptr : _controller->wallpaperMotion());
 			scroll->sizeValue() | rpl::on_next([=](QSize size) {
 				layer->setGeometry(QRect(QPoint(), size));
 			}, layer->lifetime());
@@ -398,6 +401,13 @@ QPixmap SectionWidget::grabForShowAnimation(
 	return Ui::GrabWidget(this);
 }
 
+std::shared_ptr<Ui::WallpaperMotion> SessionController::wallpaperMotion() {
+	if (!_wallpaperMotion) {
+		_wallpaperMotion = std::make_shared<Ui::WallpaperMotion>();
+	}
+	return _wallpaperMotion;
+}
+
 Extera::ChatWallpaper *SessionController::liveWallpaper(not_null<QWidget*> host) {
 	if (!_liveWallpaper) {
 		_liveWallpaper = lifetime().make_state<Extera::ChatWallpaper>(host);
@@ -486,7 +496,10 @@ void SectionWidget::PaintBackground(
 			&& (!section->_fallingOverlay || !section->_fallingOverlay->isVisibleTo(section))) {
 		auto &snow = section->_wallpaperSnow;
 		if (!snow) {
-			snow = section->lifetime().make_state<Ui::WallpaperSnow>(section, true);
+			snow = section->lifetime().make_state<Ui::WallpaperSnow>(
+				section,
+				true,
+				section->controller()->wallpaperMotion());
 			rpl::merge(
 				section->controller()->gifPauseLevelChanged(),
 				PowerSaving::Changes()

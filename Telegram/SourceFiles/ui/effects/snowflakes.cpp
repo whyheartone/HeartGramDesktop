@@ -158,9 +158,43 @@ namespace {
 
 } // namespace
 
-WallpaperSnow::WallpaperSnow(not_null<QWidget*> host, bool anchorToWindow)
+void WallpaperMotion::advance(crl::time now, crl::time previous, int speed) {
+	// During transitions both sections may request the same frame.
+	const auto from = std::max(previous, _tick);
+	if (now > from) {
+		_elapsed += std::min<crl::time>(now - from, 50) * (speed / 100.);
+		_tick = now;
+	}
+}
+
+float64 WallpaperMotion::distance(
+		int index,
+		float64 span,
+		float64 phase,
+		float64 rate) {
+	// Keep temporarily clipped particles when the viewport narrows.
+	if (index >= int(_travel.size())) {
+		_travel.resize(index + 1);
+	}
+	auto &sample = _travel[index];
+	if (sample.position < 0.) {
+		sample.position = span * phase;
+	}
+	sample.position += (_elapsed - sample.sampledAt) * rate / 1000.;
+	sample.sampledAt = _elapsed;
+	if (sample.position >= span) {
+		sample.position = std::fmod(sample.position, span);
+	}
+	return sample.position;
+}
+
+WallpaperSnow::WallpaperSnow(
+	not_null<QWidget*> host,
+	bool anchorToWindow,
+	std::shared_ptr<WallpaperMotion> motion)
 : _host(host)
 , _anchorToWindow(anchorToWindow)
+, _motion(motion ? std::move(motion) : std::make_shared<WallpaperMotion>())
 , _animation([this](crl::time now) {
 	// Stop requesting frames when another layer covers the chat.
 	if ((!_painted && !_area.isEmpty()) || !_host->isVisible()
@@ -168,7 +202,7 @@ WallpaperSnow::WallpaperSnow(not_null<QWidget*> host, bool anchorToWindow)
 		return false;
 	}
 	_painted = false;
-	_elapsed += std::clamp<crl::time>(now - _last, 0, 50) * (_speed / 100.);
+	_motion->advance(now, _last, _speed);
 	_last = now;
 	const auto previous = _area;
 	layout(canvas());
@@ -204,9 +238,8 @@ void WallpaperSnow::layout(QRect canvas) {
 	const auto base = std::clamp(w * double(h) / (24000. * unit * unit), 8., 48.);
 	const auto count = std::max(2, int(std::round(base * _density / 100.
 		* (snow ? 1. : petals ? 0.75 : 0.6))));
-	const auto t = _elapsed / 1000.;
-	const auto delta = (_elapsed - _lastLayout) / 1000.;
-	_lastLayout = _elapsed;
+	_lastLayout = _motion->elapsed();
+	const auto t = _lastLayout / 1000.;
 	_flakes.resize(count);
 	_area = QRegion();
 	for (auto i = 0; i != count; ++i) {
@@ -222,18 +255,10 @@ void WallpaperSnow::layout(QRect canvas) {
 		const auto span = h + side * 2.;
 		const auto flow = fireflies ? 4. + depth * 7.
 			: (snow ? 17. : 24.) + depth * (snow ? 24. : 34.);
-		// Integrate only the latest step. Wrapping the total travel by a new
-		// height would scatter all particles after a long playback session.
 		auto &flake = _flakes[i];
-		if (flake.distance < 0.) {
-			flake.distance = span * phase;
-		}
-		flake.distance += delta * unit * flow;
-		if (flake.distance >= span) {
-			flake.distance = std::fmod(flake.distance, span);
-		}
+		const auto distance = _motion->distance(i, span, phase, unit * flow);
 		const auto drift = fireflies ? 12. : 3.;
-		const auto offset = std::fmod(flake.distance
+		const auto offset = std::fmod(distance
 			+ unit * drift * (1. + std::cos(sway * 1.7)), span) - side;
 		const auto y = canvas.top() + (fireflies ? h - offset : offset);
 		const auto x = w * ((seed >> 16) / 65536.) + unit * (
@@ -281,7 +306,10 @@ void WallpaperSnow::paint(
 	density = std::clamp(density, 25, 200);
 	_speed = std::clamp(speed, 25, 200);
 	const auto field = canvas();
-	const auto changed = (_kind != kind || _density != density || _canvas != field);
+	const auto changed = (_kind != kind)
+		|| (_density != density)
+		|| (_canvas != field)
+		|| (_lastLayout != _motion->elapsed());
 	if (_kind != kind) {
 		_kind = kind;
 		_flakes.clear();
