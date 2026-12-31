@@ -19,6 +19,10 @@ std::pair<QString, QString> stateName(const PeerId &id, const Main::Session &ses
 bool isAyuForwardNeeded(const std::vector<not_null<HistoryItem*>> &items);
 bool isAyuForwardNeeded(not_null<HistoryItem*> item);
 bool isFullAyuForwardNeeded(not_null<HistoryItem*> item);
+void repeatRichMessage(
+	not_null<Main::Session*> session,
+	FullMsgId itemId,
+	const Api::SendAction &action);
 void forwardMessages(
 	not_null<Main::Session*> session,
 	const std::vector<Api::SendAction> &actions,

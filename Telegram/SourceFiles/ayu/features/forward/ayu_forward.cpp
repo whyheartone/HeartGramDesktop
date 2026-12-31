@@ -49,6 +49,7 @@ using Phase = Progress::Phase;
 struct ForwardJob {
 	PeerId peer;
 	Progress progress;
+	bool slowmode = false;
 	std::atomic<bool> cancelled = false;
 };
 
@@ -149,26 +150,32 @@ static Ui::PreparedList prepareMedia(
 		const std::vector<AyuSync::ForwardItem> &items,
 		int &i,
 		std::vector<const AyuSync::ForwardItem*> &groupMedia,
-		const AyuSync::DocumentPaths &documentPaths,
+		const AyuSync::DocumentFiles &documents,
 		const Fn<bool()> &cancelled) {
 	auto list = Ui::PreparedList();
 	const auto append = [&](const AyuSync::ForwardItem &media) {
-		auto path = QString();
-		const auto document = media.document;
-		if (document) {
-			const auto j = documentPaths.find(document);
-			if (j != documentPaths.end()) {
-				path = j->second;
+		auto prepared = Ui::PreparedFile(QString());
+		if (const auto document = media.document) {
+			const auto j = documents.find(document);
+			if (j == documents.end()) {
+				return;
 			}
+			const auto &file = j->second;
+			const auto info = QFileInfo(file.path);
+			if (!info.isFile() || info.size() != file.size) {
+				return;
+			}
+			prepared.path = file.path;
+			prepared.size = file.size;
+			prepared.displayName = file.displayName;
 		} else if (const auto photo = media.photo) {
-			path = AyuSync::filePath(session, photo);
-		}
-		auto prepared = Ui::PreparedFile(path);
-		if (prepared.path.isEmpty()) {
+			prepared.content = AyuSync::loadPhotoSync(session, photo, media.id, cancelled);
+			if (cancelled() || prepared.content.isEmpty()) {
+				return;
+			}
+			prepared.size = prepared.content.size();
+		} else {
 			return;
-		}
-		if (document) {
-			prepared.displayName = AyuSync::documentFileName(document);
 		}
 		Storage::PrepareDetails(prepared, st::sendMediaPreviewSize, PhotoSideLimit());
 		groupMedia.push_back(&media);
@@ -188,34 +195,19 @@ void sendMedia(
 	not_null<Main::Session*> session,
 	const std::shared_ptr<Ui::PreparedBundle> &bundle,
 	DocumentData *document,
+	const AyuSync::DocumentFile &fileInfo,
 	Api::MessageToSend &&message,
 	bool sendImagesAsPhotos,
 	const Fn<bool()> &cancelled) {
 	if (cancelled() || !bundle || bundle->groups.empty()) {
 		return;
 	}
-	if (document && document->sticker()) {
+	if (document && fileInfo.sticker) {
 		AyuSync::sendStickerSync(session, std::move(message), document, cancelled);
 		return;
 	}
 
-	auto mediaType = [&]
-	{
-		if (document) {
-			if (document->isVoiceMessage()) {
-				return SendMediaType::Audio;
-			} else if (document->isVideoMessage()) {
-				return SendMediaType::Round;
-			} else if (document->isVideoFile() || document->isGifv()) {
-				// to send video as video need to pass it as 'photo'
-				// ref: `void HistoryWidget::sendingFilesConfirmed`
-				return SendMediaType::Photo;
-			}
-			return SendMediaType::File;
-		}
-		return SendMediaType::Photo;
-	}();
-
+	auto mediaType = document ? fileInfo.type : SendMediaType::Photo;
 	if (mediaType == SendMediaType::Round || mediaType == SendMediaType::Audio) {
 		const auto &files = bundle->groups.front().list.files;
 		if (files.empty()) {
@@ -228,7 +220,7 @@ void sendMedia(
 			LOG(("Failed to open file for forward: %1").arg(file.errorString()));
 			return;
 		}
-		const auto expected = document->size;
+		const auto expected = fileInfo.size;
 		const auto data = file.readAll();
 		if (cancelled()) {
 			return;
@@ -297,19 +289,19 @@ void SendChunk(
 		Data::ForwardOptions options,
 		const Job &job,
 		Progress &progress) {
-	const auto slowmode = action.history->peer->slowmodeApplied();
+	const auto slowmode = job->slowmode;
 	const auto cancelled = [job] { return job->cancelled.load(); };
 	const auto publish = [&](Phase phase) {
 		progress.phase = phase;
 		Publish(session, job, progress);
 	};
 
-	auto documentPaths = AyuSync::DocumentPaths();
+	auto documents = AyuSync::DocumentFiles();
 	if (std::any_of(items.begin(), items.end(), [](const auto &item) {
 			return item.hasMedia();
 		})) {
 		publish(Phase::Downloading);
-		documentPaths = AyuSync::loadDocuments(session, items, cancelled);
+		documents = AyuSync::loadDocuments(session, items, cancelled);
 	}
 	if (cancelled()) {
 		return;
@@ -371,32 +363,11 @@ void SendChunk(
 				items,
 				i,
 				groupMedia,
-				documentPaths,
+				documents,
 				cancelled);
 
 			if (cancelled()) {
 				return;
-			}
-
-			// remove not finished files
-			for (auto j = int(preparedMedia.files.size()); j != 0;) {
-				--j;
-				const auto &file = preparedMedia.files[j];
-
-				const auto fileInfo = QFileInfo(file.path);
-				const auto photo = groupMedia[j]->photo;
-				const auto document = groupMedia[j]->document;
-				const auto incompletePhoto = photo
-					&& (!fileInfo.isFile()
-						|| fileInfo.size()
-							< photo->imageByteSize(Data::PhotoSize::Large));
-				const auto incompleteDocument = document
-					&& (!fileInfo.isFile()
-						|| fileInfo.size() != document->size);
-				if (incompletePhoto || incompleteDocument) {
-					preparedMedia.files.erase(preparedMedia.files.begin() + j);
-					groupMedia.erase(groupMedia.begin() + j);
-				}
 			}
 
 			if (preparedMedia.files.empty()) {
@@ -425,10 +396,15 @@ void SendChunk(
 				std::move(groups),
 				way,
 				false);
+			const auto first = groupMedia.front()->document;
+			const auto info = first
+				? documents.find(first)->second
+				: AyuSync::DocumentFile();
 			sendMedia(
 				session,
 				bundle,
-				groupMedia.front()->document,
+				first,
+				info,
 				std::move(message),
 				way.sendImagesAsPhotos(),
 				cancelled);
@@ -439,6 +415,26 @@ void SendChunk(
 }
 
 } // namespace
+
+void repeatRichMessage(
+		not_null<Main::Session*> session,
+		FullMsgId itemId,
+		const Api::SendAction &action) {
+	const auto job = Register(session, action.history->peer->id);
+	crl::async([=] {
+		const auto cancelled = [job] { return job->cancelled.load(); };
+		if (cancelled()) {
+			return;
+		}
+		Publish(session, job, {
+			.phase = Phase::Downloading,
+			.totalChunks = 1,
+			.totalMessages = 1,
+		});
+		forwardRichMessage(session, itemId, action, cancelled);
+		Publish(session, job, { .phase = Phase::Finished });
+	});
+}
 
 void forwardMessages(
 		not_null<Main::Session*> session,
@@ -478,7 +474,9 @@ void forwardMessages(
 			action.replyTo.topicRootId,
 			action.replyTo.monoforumPeerId,
 			{});
-		jobs.push_back(Register(session, action.history->peer->id));
+		auto job = Register(session, action.history->peer->id);
+		job->slowmode = action.history->peer->slowmodeApplied();
+		jobs.push_back(std::move(job));
 	}
 	crl::async([=, chunks = std::move(chunks), jobs = std::move(jobs), options = draft.options] {
 		for (auto i = size_t(0); i < actions.size(); ++i) {

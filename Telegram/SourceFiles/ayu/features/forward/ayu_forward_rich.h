@@ -16,6 +16,6 @@ bool forwardRichMessage(
 	not_null<Main::Session*> session,
 	FullMsgId itemId,
 	const Api::SendAction &action,
-	Fn<bool()> cancelled = nullptr);
+	const Fn<bool()> &cancelled);
 
 } // namespace AyuForward

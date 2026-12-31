@@ -14,6 +14,7 @@
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
+#include "core/mime_type.h"
 #include "data/data_channel.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
@@ -27,7 +28,9 @@
 #include "iv/iv_rich_page.h"
 #include "main/main_session.h"
 #include "storage/localimageloader.h"
+#include "ui/image/image.h"
 
+#include <QtCore/QBuffer>
 #include <algorithm>
 #include <mutex>
 #include <utility>
@@ -119,6 +122,7 @@ void ReleaseDocumentDownloadConsumer(
 	}
 	if (released) {
 		state->done.countDown();
+		crl::on_main([state] { state->lifetime.destroy(); });
 	}
 }
 
@@ -170,14 +174,6 @@ void ReleaseDocumentDownloadConsumer(
 	return !path.isEmpty()
 		&& info.isFile()
 		&& info.size() == expectedSize;
-}
-
-[[nodiscard]] QString LoadedDocumentPath(not_null<DocumentData*> document) {
-	auto result = QString();
-	crl::on_main_sync([&] {
-		result = document->filepath(true);
-	});
-	return result;
 }
 
 [[nodiscard]] bool DocumentReady(
@@ -244,19 +240,6 @@ void CompleteDocumentDownload(
 	return {};
 }
 
-[[nodiscard]] QString NextDocumentPath(
-		not_null<Main::Session*> session,
-		not_null<DocumentData*> document) {
-	const auto directory = pathForSave(session);
-	const auto filename = DocumentFileName(document);
-	if (directory.isEmpty() || filename.isEmpty()) {
-		return {};
-	}
-	return filedialogNextFilename(filename, QString(), directory);
-}
-
-} // namespace
-
 QString pathForSave(not_null<Main::Session*> session) {
 	auto path = Core::App().settings().downloadPath();
 	if (path.isEmpty()) {
@@ -268,79 +251,14 @@ QString pathForSave(not_null<Main::Session*> session) {
 	return path;
 }
 
-QString documentFileName(not_null<DocumentData*> document) {
-	return DocumentFileName(document);
-}
-
-QString filePath(not_null<Main::Session*> session, not_null<PhotoData*> photo) {
-	const auto directory = pathForSave(session);
-	if (directory.isEmpty()) {
-		return {};
-	}
-	const auto filename = QString::number(photo->getDC())
-		+ u"_"_q
-		+ QString::number(photo->id)
-		+ u".jpg"_q;
-	return QDir(directory).filePath(filename);
-}
-
-qint64 fileSize(const QString &path) {
-	if (path.isEmpty()) {
-		return 0;
-	}
-	QFile file(path);
-	return file.exists() ? file.size() : 0;
-}
-
-DocumentPaths loadDocuments(
-		not_null<Main::Session*> session,
-		const std::vector<ForwardItem> &items,
-		const Fn<bool()> &cancelled) {
-	auto result = DocumentPaths();
-	for (const auto &item : items) {
-		if (cancelled && cancelled()) {
-			break;
-		}
-		if (const auto data = item.document) {
-			if (result.find(data) != result.end()) {
-				continue;
-			}
-			const auto path = loadDocumentSync(
-				session,
-				data,
-				item.id,
-				cancelled);
-			if (!path.isEmpty()) {
-				result.emplace(data, path);
-			}
-		} else if (auto photo = item.photo) {
-			if (fileSize(filePath(session, photo))
-					== photo->imageByteSize(Data::PhotoSize::Large)) {
-				continue;
-			}
-
-			loadPhotoSync(
-				session,
-				photo,
-				item.id,
-				cancelled);
-		}
-	}
-	return result;
-}
-
-QString loadDocumentSync(
+[[nodiscard]] QString LoadDocumentPath(
 		not_null<Main::Session*> session,
 		not_null<DocumentData*> data,
 		Data::FileOrigin origin,
-		const Fn<bool()> &cancelled) {
-	// const auto application = QCoreApplication::instance();
-	// Expects(QThread::currentThread() != application->thread());
-
-	if (cancelled && cancelled()) {
-		return {};
-	}
-	const auto expectedSize = data->size;
+		const Fn<bool()> &cancelled,
+		const DocumentFile &file,
+		const QString &directory) {
+	const auto expectedSize = file.size;
 	const auto registration = RegisterDocumentDownload(data);
 	const auto releaseConsumer = gsl::finally([&] {
 		ReleaseDocumentDownloadConsumer(data, registration.state);
@@ -368,7 +286,7 @@ QString loadDocumentSync(
 		registration.state->path.clear();
 		FinishDocumentDownload(data, registration.state);
 	});
-	auto path = LoadedDocumentPath(data);
+	auto path = file.path;
 	if (FileHasExactSize(path, expectedSize)) {
 		registration.state->path = path;
 		registration.state->readyPath = path;
@@ -376,8 +294,11 @@ QString loadDocumentSync(
 		FinishDocumentDownload(data, registration.state);
 		return path;
 	}
-	while (true) {
-		path = NextDocumentPath(session, data);
+	if (directory.isEmpty() || file.displayName.isEmpty()) {
+		return {};
+	}
+	while (!cancelled()) {
+		path = filedialogNextFilename(file.displayName, QString(), directory);
 		if (path.isEmpty()) {
 			return {};
 		}
@@ -395,13 +316,18 @@ QString loadDocumentSync(
 		}
 	}
 	registration.state->path = path;
-	if (cancelled && cancelled()) {
+	if (!reserved || cancelled()) {
 		return {};
 	}
 
 	const auto state = registration.state;
-	const auto documentId = data->id;
-	crl::on_main_sync([=] {
+	auto started = false;
+	crl::on_main_sync([=, &started] {
+		if (cancelled()) {
+			return;
+		}
+		started = true;
+		const auto documentId = data->id;
 		data->save(origin, path);
 		state->allowSizeFallback = !data->loading();
 		if (!data->loading()) {
@@ -417,6 +343,9 @@ QString loadDocumentSync(
 			CompleteDocumentDownload(changed, state);
 		}, state->lifetime);
 	});
+	if (!started) {
+		return {};
+	}
 	registrationActive = false;
 	const auto waitResult = WaitForDownload(
 			registration.state->done,
@@ -427,6 +356,63 @@ QString loadDocumentSync(
 	}
 	path = registration.state->readyPath;
 	return FileHasExactSize(path, expectedSize) ? path : QString();
+}
+
+} // namespace
+
+DocumentFile loadDocumentSync(
+		not_null<Main::Session*> session,
+		not_null<DocumentData*> data,
+		Data::FileOrigin origin,
+		const Fn<bool()> &cancelled) {
+	auto file = DocumentFile();
+	auto directory = QString();
+	crl::on_main_sync([&] {
+		if (cancelled()) {
+			return;
+		}
+		directory = pathForSave(session);
+		file.displayName = DocumentFileName(data);
+		file.path = data->filepath(true);
+		file.size = data->size;
+		file.sticker = (data->sticker() != nullptr);
+		file.type = data->isVoiceMessage()
+			? SendMediaType::Audio
+			: data->isVideoMessage()
+			? SendMediaType::Round
+			: (data->isVideoFile() || data->isGifv())
+			? SendMediaType::Photo
+			: SendMediaType::File;
+		file.playable = file.type == SendMediaType::Photo
+			|| file.type == SendMediaType::Audio
+			|| data->isSong()
+			|| data->isAudioFile();
+	});
+	if (cancelled()) {
+		return {};
+	}
+	file.path = LoadDocumentPath(session, data, origin, cancelled, file, directory);
+	return file;
+}
+
+DocumentFiles loadDocuments(
+		not_null<Main::Session*> session,
+		const std::vector<ForwardItem> &items,
+		const Fn<bool()> &cancelled) {
+	auto result = DocumentFiles();
+	for (const auto &item : items) {
+		if (cancelled()) {
+			break;
+		}
+		const auto data = item.document;
+		if (data && result.find(data) == result.end()) {
+			auto file = loadDocumentSync(session, data, item.id, cancelled);
+			if (!file.path.isEmpty()) {
+				result.emplace(data, std::move(file));
+			}
+		}
+	}
+	return result;
 }
 
 void forwardMessagesSync(
@@ -453,22 +439,22 @@ void forwardMessagesSync(
 	(void)WaitForDownload(*latch, std::chrono::minutes(1), cancelled);
 }
 
-void loadPhotoSync(
+QByteArray loadPhotoSync(
 		not_null<Main::Session*> session,
 		not_null<PhotoData*> photo,
 		Data::FileOrigin origin,
 		const Fn<bool()> &cancelled) {
-	const auto path = pathForSave(session);
-	if (path.isEmpty() || !QDir().mkpath(path)) {
-		return;
-	}
-
-	auto latch = std::make_shared<TimedCountDownLatch>(1);
-	auto lifetime = std::make_shared<rpl::lifetime>();
-
-	crl::on_main([=]
-	{
-		if (cancelled && cancelled()) {
+	// Never infer ownership of a download from its filename or byte count.
+	// Snapshot just this photo. FileLoadTask keeps its bytes until upload.
+	struct Result {
+		QByteArray bytes;
+		QImage image;
+	};
+	const auto result = std::make_shared<Result>();
+	const auto latch = std::make_shared<TimedCountDownLatch>(1);
+	const auto lifetime = std::make_shared<rpl::lifetime>();
+	crl::on_main([=] {
+		if (cancelled()) {
 			latch->countDown();
 			return;
 		}
@@ -477,35 +463,44 @@ void loadPhotoSync(
 			latch->countDown();
 			return;
 		}
-		view->wanted(Data::PhotoSize::Large, origin);
-
-		const auto saveToFiles = [=]
-		{
-			view->saveToFile(filePath(session, photo));
-		};
-
-		if (view->loaded()) {
-			saveToFiles();
+		const auto collect = [=] {
+			constexpr auto large = Data::PhotoSize::Large;
+			if (!cancelled() && view->loaded()) {
+				result->bytes = view->videoContent(large);
+				if (result->bytes.isEmpty()) {
+					result->bytes = view->imageBytes(large);
+				}
+				if (result->bytes.isEmpty()) {
+					if (const auto image = view->image(large)) {
+						result->image = image->original();
+					}
+				}
+			}
 			latch->countDown();
+		};
+		view->wanted(Data::PhotoSize::Large, origin);
+		if (view->loaded()) {
+			collect();
 			return;
 		}
-
-		session->downloaderTaskFinished() | rpl::filter([=]
-		{
-			return view->loaded();
-		}) | rpl::on_next([=]
-								  {
-									  saveToFiles();
-									  latch->countDown();
-								  },
-								  *lifetime);
+		session->downloaderTaskFinished(
+		) | rpl::filter([=] {
+			return cancelled() || view->loaded() || photo->cancelled();
+		}) | rpl::take(1) | rpl::on_next(collect, *lifetime);
 	});
 
-	(void)WaitForDownload(*latch, std::chrono::minutes(5), cancelled);
-	crl::on_main([lifetime = base::take(lifetime)]
-	{
-		lifetime->destroy();
-	});
+	const auto ready = WaitForDownload(*latch, std::chrono::minutes(5), cancelled);
+	crl::on_main([lifetime] { lifetime->destroy(); });
+	if (ready != DownloadWaitResult::Completed || cancelled()) {
+		return {};
+	}
+	if (result->bytes.isEmpty() && !result->image.isNull()) {
+		auto buffer = QBuffer(&result->bytes);
+		if (!buffer.open(QIODevice::WriteOnly) || !result->image.save(&buffer, "JPG")) {
+			return {};
+		}
+	}
+	return std::move(result->bytes);
 }
 
 namespace {
@@ -668,29 +663,47 @@ namespace {
 
 } // namespace
 
-UploadedFile uploadFileSync(not_null<Main::Session*> session,
-							not_null<PeerData*> peer,
-							const QString &path,
-							SendMediaType type,
-							bool forceFile,
-							const QString &displayName) {
-	if (path.isEmpty() || !QFile::exists(path)) {
+UploadedFile uploadFileSync(
+		not_null<Main::Session*> session,
+		const Api::SendAction &action,
+		Ui::PreparedFile &&file,
+		SendMediaType type,
+		bool forceFile,
+		const Fn<bool()> &cancelled) {
+	if (cancelled() || (type == SendMediaType::Photo
+			? file.content.isEmpty()
+			: !FileHasExactSize(file.path, file.size))) {
 		return {};
 	}
-
-	auto task = FileLoadTask(FileLoadTask::Args{
-		.session = session,
-		.filepath = path,
-		.type = type,
-		.to = FileLoadTo(peer->id, Api::SendOptions(), FullReplyTo(), MsgId()),
-		.forceFile = forceFile,
-		.sendLargePhotos = (type == SendMediaType::Photo),
-		.displayName = displayName,
+	// FileLoadTask expects decoded metadata for images passed in memory.
+	if (type == SendMediaType::Photo) {
+		file.information = FileLoadTask::ReadMediaInformation(
+			QString(), file.content, Core::MimeTypeForData(file.content).name());
+	}
+	auto task = std::unique_ptr<FileLoadTask>();
+	crl::on_main_sync([&] {
+		if (cancelled()) {
+			return;
+		}
+		task = std::make_unique<FileLoadTask>(FileLoadTask::Args{
+			.session = session,
+			.filepath = std::move(file.path),
+			.content = std::move(file.content),
+			.information = std::move(file.information),
+			.type = type,
+			.to = FileLoadTo(action.history->peer->id, Api::SendOptions(), FullReplyTo(), MsgId()),
+			.forceFile = forceFile,
+			.sendLargePhotos = (type == SendMediaType::Photo),
+			.displayName = std::move(file.displayName),
+		});
 	});
-	task.process({.generateGoodThumbnail = false});
-
-	const auto prepared = task.peekResult();
-	if (!prepared) {
+	if (!task || cancelled()) {
+		return {};
+	}
+	task->process({ .generateGoodThumbnail = false });
+	const auto prepared = task->peekResult();
+	if (cancelled() || !prepared || prepared->filesize <= 0
+		|| (type == SendMediaType::Photo && prepared->type != SendMediaType::Photo)) {
 		return {};
 	}
 
@@ -700,7 +713,18 @@ UploadedFile uploadFileSync(not_null<Main::Session*> session,
 
 	crl::on_main([=]
 	{
-		const auto uploadId = FullMsgId(peer->id, session->data().nextLocalMessageId());
+		if (cancelled()) {
+			return;
+		}
+		const auto uploadId = FullMsgId(
+			action.history->peer->id,
+			session->data().nextLocalMessageId());
+		lifetime->add([owner = base::make_weak(session.get()), uploadId, uploadLatch] {
+			if (const auto strong = owner.get();
+					strong && !uploadLatch->await(std::chrono::milliseconds(0))) {
+				strong->uploader().cancel(uploadId);
+			}
+		});
 		const auto ready = [=](const Storage::UploadedMedia &data)
 		{
 			if (data.fullId != uploadId) {
@@ -724,13 +748,16 @@ UploadedFile uploadFileSync(not_null<Main::Session*> session,
 		session->uploader().upload(uploadId, prepared);
 	});
 
-	const auto uploadFinished = uploadLatch->await(std::chrono::minutes(30));
+	const auto uploadFinished = WaitForDownload(
+		*uploadLatch, std::chrono::minutes(30), cancelled);
 	crl::on_main([lifetime = base::take(lifetime)]
 	{
 		lifetime->destroy();
 	});
 
-	if (!uploadFinished || !info->has_value()) {
+	if (uploadFinished != DownloadWaitResult::Completed
+		|| cancelled()
+		|| !info->has_value()) {
 		return {};
 	}
 
@@ -739,13 +766,20 @@ UploadedFile uploadFileSync(not_null<Main::Session*> session,
 
 	crl::on_main([=]
 	{
+		if (cancelled()) {
+			return;
+		}
 		session->api().request(MTPmessages_UploadMedia(
 			MTP_flags(0),
 			MTPstring(),
-			peer->input(),
+			action.history->peer->input(),
 			UploadedInputMedia(prepared, **info)
 		)).done([=](const MTPMessageMedia &media)
 		{
+			if (cancelled()) {
+				mediaLatch->countDown();
+				return;
+			}
 			media.match([&](const MTPDmessageMediaPhoto &data)
 						{
 							const auto photo = data.vphoto();
@@ -770,19 +804,24 @@ UploadedFile uploadFileSync(not_null<Main::Session*> session,
 		}).send();
 	});
 
-	const auto mediaFinished = mediaLatch->await(std::chrono::minutes(5));
-
-	return mediaFinished ? *result : UploadedFile();
+	const auto ready = WaitForDownload(*mediaLatch, std::chrono::minutes(5), cancelled);
+	return (ready == DownloadWaitResult::Completed && !cancelled())
+		? *result
+		: UploadedFile();
 }
 
 std::shared_ptr<const Iv::RichPage> loadFullRichPageSync(
-	not_null<Main::Session*> session,
-	FullMsgId itemId) {
+		not_null<Main::Session*> session,
+		FullMsgId itemId,
+		const Fn<bool()> &cancelled) {
 	const auto resolved = std::make_shared<std::shared_ptr<const Iv::RichPage>>();
 	auto latch = std::make_shared<TimedCountDownLatch>(1);
 
 	crl::on_main([=]
 	{
+		if (cancelled()) {
+			return;
+		}
 		const auto item = session->data().message(itemId);
 		if (!item) {
 			latch->countDown();
@@ -812,6 +851,10 @@ std::shared_ptr<const Iv::RichPage> loadFullRichPageSync(
 			MTP_int(itemId.msg)
 		)).done([=](const MTPmessages_Messages &result)
 		{
+			if (cancelled()) {
+				latch->countDown();
+				return;
+			}
 			auto full = std::shared_ptr<const Iv::RichPage>();
 			const auto process = [&](const auto &data)
 			{
@@ -859,19 +902,23 @@ std::shared_ptr<const Iv::RichPage> loadFullRichPageSync(
 		}).send();
 	});
 
-	const auto finished = latch->await(std::chrono::minutes(1));
-
-	return finished ? *resolved : nullptr;
+	const auto ready = WaitForDownload(*latch, std::chrono::minutes(1), cancelled);
+	return (ready == DownloadWaitResult::Completed && !cancelled()) ? *resolved : nullptr;
 }
 
-bool sendRichMessageSync(not_null<Main::Session*> session,
-						 const MTPInputRichMessage &richMessage,
-						 const Api::SendAction &action) {
+bool sendRichMessageSync(
+		not_null<Main::Session*> session,
+		const MTPInputRichMessage &richMessage,
+		const Api::SendAction &action,
+		const Fn<bool()> &cancelled) {
 	const auto sent = std::make_shared<bool>(false);
 	auto latch = std::make_shared<TimedCountDownLatch>(1);
 
 	crl::on_main([=]
 	{
+		if (cancelled()) {
+			return;
+		}
 		auto sending = action;
 		sending.options.scheduled = 0;
 		sending.options.scheduleRepeatPeriod = 0;
@@ -934,9 +981,10 @@ bool sendRichMessageSync(not_null<Main::Session*> session,
 		}).send();
 	});
 
-	const auto finished = latch->await(std::chrono::minutes(2));
-
-	return finished && *sent;
+	const auto ready = WaitForDownload(*latch, std::chrono::minutes(2), cancelled);
+	// A late confirmation may still arrive. Never send a second, plain-text
+	// copy when delivery of the rich one is unknown.
+	return ready != DownloadWaitResult::Completed || *sent;
 }
 
 } // namespace AyuSync

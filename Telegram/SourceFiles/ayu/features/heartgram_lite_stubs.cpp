@@ -187,6 +187,12 @@ bool isFullAyuForwardNeeded(not_null<HistoryItem*> item) {
 	return false;
 }
 
+void repeatRichMessage(
+		not_null<Main::Session*> session,
+		FullMsgId itemId,
+		const Api::SendAction &action) {
+}
+
 void forwardMessages(
 		not_null<Main::Session*> session,
 		const std::vector<Api::SendAction> &actions,
@@ -198,7 +204,7 @@ bool forwardRichMessage(
 		not_null<Main::Session*> session,
 		FullMsgId itemId,
 		const Api::SendAction &action,
-		Fn<bool()> cancelled) {
+		const Fn<bool()> &cancelled) {
 	return false;
 }
 

@@ -17,7 +17,7 @@
 #include "ayu/ayu_state.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
-#include "ayu/features/forward/ayu_forward_rich.h"
+#include "ayu/features/forward/ayu_forward.h"
 #include "ayu/ui/context_menu/menu_item_subtext.h"
 #include "ayu/ui/message_history/history_section.h"
 #include "ayu/ui/settings/filters/edit_filter.h"
@@ -921,9 +921,7 @@ void AddRepeatMessageAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item, Hi
 			if (useNoQuote) {
 				if (currentItem->richPage() && session->premium()) {
 					if (preserveReply) {
-						crl::async([=] {
-							AyuForward::forwardRichMessage(session, itemId, action);
-						});
+						AyuForward::repeatRichMessage(session, itemId, action);
 					} else {
 						const auto forwardDraft = Data::ForwardDraft{
 							.ids = MessageIdsList{ itemId },

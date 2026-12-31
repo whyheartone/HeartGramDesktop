@@ -7,7 +7,6 @@
 #include "ayu/features/forward/ayu_forward_rich.h"
 
 #include "ayu/features/forward/ayu_sync.h"
-#include "ayu/utils/telegram_helpers.h"
 #include "base/flat_map.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
@@ -103,103 +102,44 @@ void collectMedia(not_null<Main::Session*> session, const std::vector<Block> &bl
 	}
 }
 
-[[nodiscard]] RichMedia reuploadMedia(not_null<Main::Session*> session,
-									  not_null<PeerData*> peer,
-									  Data::FileOrigin origin,
-									  const RichMedia &source,
-									  const Fn<bool()> &cancelled) {
+[[nodiscard]] RichMedia reuploadMedia(
+		not_null<Main::Session*> session,
+		const Api::SendAction &action,
+		Data::FileOrigin origin,
+		const RichMedia &source,
+		const Fn<bool()> &cancelled) {
 	auto result = RichMedia();
-
-	const auto ensureUploaded = [&](const QString &path,
-									int64 expected,
-									const Fn<void()> &load,
-									SendMediaType type,
-									bool forceFile)
-	{
-		const auto ready = [&]
-		{
-			const auto size = AyuSync::fileSize(path);
-			return size > 0 && size >= expected;
-		};
-		if (!ready()) {
-			load();
-			if (!ready()) {
-				return AyuSync::UploadedFile();
-			}
-		}
-		return AyuSync::uploadFileSync(session, peer, path, type, forceFile);
-	};
-
 	for (const auto &[id, photo] : source.photos) {
 		if (cancelled()) {
 			return result;
 		}
-
-		const auto uploaded = ensureUploaded(
-			AyuSync::filePath(session, photo),
-			photo->imageByteSize(Data::PhotoSize::Large),
-			[&] {
-				AyuSync::loadPhotoSync(
-					session,
-					photo,
-					origin,
-					cancelled);
-			},
-			SendMediaType::Photo,
-			false);
+		auto file = Ui::PreparedFile(QString());
+		file.content = AyuSync::loadPhotoSync(session, photo, origin, cancelled);
+		const auto uploaded = AyuSync::uploadFileSync(
+			session, action, std::move(file), SendMediaType::Photo, false, cancelled);
 		if (uploaded.photo) {
 			result.photos.emplace(id, uploaded.photo);
-		} else {
+		} else if (!cancelled()) {
 			LOG(("AyuForward: failed to transfer photo %1 for rich message").arg(id));
 		}
 	}
-
 	for (const auto &[id, document] : source.documents) {
 		if (cancelled()) {
 			return result;
 		}
-
-		const auto playable = document->isVideoFile()
-			|| document->isGifv()
-			|| document->isSong()
-			|| document->isAudioFile()
-			|| document->isVoiceMessage();
-		const auto path = AyuSync::loadDocumentSync(
-			session,
-			document,
-			origin,
-			cancelled);
-		const auto pathInfo = QFileInfo(path);
-		auto uploaded = AyuSync::UploadedFile();
-		if (!path.isEmpty()
-			&& pathInfo.isFile()
-			&& pathInfo.size() == document->size) {
-			uploaded = AyuSync::uploadFileSync(
-				session,
-				peer,
-				path,
-				SendMediaType::File,
-				!playable,
-				AyuSync::documentFileName(document));
-		}
+		const auto loaded = AyuSync::loadDocumentSync(session, document, origin, cancelled);
+		auto file = Ui::PreparedFile(loaded.path);
+		file.displayName = loaded.displayName;
+		file.size = loaded.size;
+		const auto uploaded = AyuSync::uploadFileSync(
+			session, action, std::move(file), SendMediaType::File, !loaded.playable, cancelled);
 		if (uploaded.document) {
 			result.documents.emplace(id, uploaded.document);
-		} else {
+		} else if (!cancelled()) {
 			LOG(("AyuForward: failed to transfer document %1 for rich message").arg(id));
 		}
 	}
-
 	return result;
-}
-
-[[nodiscard]] bool runOnMainSync(Fn<void()> callback) {
-	auto latch = std::make_shared<TimedCountDownLatch>(1);
-	crl::on_main([latch, callback = std::move(callback)]
-	{
-		callback();
-		latch->countDown();
-	});
-	return latch->await(std::chrono::minutes(1));
 }
 
 void sanitizeRichText(Iv::RichPage::RichText &text) {
@@ -376,15 +316,8 @@ bool forwardRichMessage(
 	not_null<Main::Session*> session,
 	FullMsgId itemId,
 	const Api::SendAction &action,
-	Fn<bool()> cancelled) {
-	if (!cancelled) {
-		cancelled = []
-		{
-			return false;
-		};
-	}
-
-	const auto source = AyuSync::loadFullRichPageSync(session, itemId);
+	const Fn<bool()> &cancelled) {
+	const auto source = AyuSync::loadFullRichPageSync(session, itemId, cancelled);
 	if (!source || cancelled()) {
 		return false;
 	}
@@ -395,53 +328,57 @@ bool forwardRichMessage(
 		RichMedia media;
 		bool premiumBlocked = false;
 	};
-	const auto prepared = std::make_shared<PrepareState>();
+	auto prepared = PrepareState();
 
-	const auto preparedOk = runOnMainSync([=]
-	{
-		prepared->page = *source;
-		prepared->page.part = false;
-		prepared->page.views = 0;
-		prepared->premiumBlocked = !session->premium()
-			&& Iv::RichPageUsesPremiumFormatting(prepared->page);
-		if (!prepared->premiumBlocked) {
-			collectMedia(session, prepared->page.blocks, prepared->media);
+	crl::on_main_sync([&] {
+		if (cancelled()) {
+			return;
+		}
+		prepared.page = *source;
+		prepared.page.part = false;
+		prepared.page.views = 0;
+		prepared.premiumBlocked = !session->premium()
+			&& Iv::RichPageUsesPremiumFormatting(prepared.page);
+		if (!prepared.premiumBlocked) {
+			collectMedia(session, prepared.page.blocks, prepared.media);
 		}
 	});
-	if (!preparedOk || prepared->premiumBlocked || cancelled()) {
+	if (prepared.premiumBlocked || cancelled()) {
 		return false;
 	}
 
 	const auto uploaded = reuploadMedia(
 		session,
-		action.history->peer,
+		action,
 		itemId,
-		prepared->media,
+		prepared.media,
 		cancelled);
 	if (cancelled()) {
 		return false;
 	}
 
-	const auto serialized = std::make_shared<std::optional<MTPInputRichMessage>>();
-	const auto serializedOk = runOnMainSync([=]
-	{
-		pruneBlocks(session, prepared->page.blocks, uploaded);
-		if (prepared->page.blocks.empty()) {
+	auto serialized = std::optional<MTPInputRichMessage>();
+	crl::on_main_sync([&] {
+		if (cancelled()) {
+			return;
+		}
+		pruneBlocks(session, prepared.page.blocks, uploaded);
+		if (prepared.page.blocks.empty()) {
 			return;
 		}
 		const auto result = Iv::SerializeInputRichMessage(
 			session,
-			prepared->page,
+			prepared.page,
 			Iv::SerializeInputRichMessageMode::FinalSubmit);
 		if (result.status == Iv::SerializeInputRichMessageStatus::Success) {
-			*serialized = result.value;
+			serialized = result.value;
 		}
 	});
-	if (!serializedOk || !serialized->has_value() || cancelled()) {
+	if (!serialized || cancelled()) {
 		return false;
 	}
 
-	return AyuSync::sendRichMessageSync(session, **serialized, action);
+	return AyuSync::sendRichMessageSync(session, *serialized, action, cancelled);
 }
 
 } // namespace AyuForward

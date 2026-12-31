@@ -15,6 +15,7 @@
 #include "history/history_item.h"
 #include "storage/file_download.h"
 #include "storage/file_upload.h"
+#include "storage/localimageloader.h"
 #include "storage/storage_account.h"
 #include "ui/chat/attach/attach_prepare.h"
 
@@ -24,7 +25,17 @@ struct RichPage;
 
 namespace AyuSync {
 
-using DocumentPaths = base::flat_map<not_null<DocumentData*>, QString>;
+// Only value data is inspected on the worker, even after an account logout.
+struct DocumentFile {
+	QString path;
+	QString displayName;
+	int64 size = 0;
+	SendMediaType type = SendMediaType::File;
+	bool sticker = false;
+	bool playable = false;
+};
+
+using DocumentFiles = base::flat_map<not_null<DocumentData*>, DocumentFile>;
 
 // A message and its Media can disappear while a previous attachment is
 // loading. Keep value data and session-owned files, never either view object.
@@ -48,11 +59,7 @@ struct UploadedFile
 	DocumentData *document = nullptr;
 };
 
-QString pathForSave(not_null<Main::Session*> session);
-QString documentFileName(not_null<DocumentData*> document);
-QString filePath(not_null<Main::Session*> session, not_null<PhotoData*> photo);
-qint64 fileSize(const QString &path);
-[[nodiscard]] DocumentPaths loadDocuments(
+[[nodiscard]] DocumentFiles loadDocuments(
 	not_null<Main::Session*> session,
 	const std::vector<ForwardItem> &items,
 	const Fn<bool()> &cancelled);
@@ -74,12 +81,12 @@ void sendStickerSync(
 		Api::MessageToSend &&message,
 		not_null<DocumentData*> document,
 		const Fn<bool()> &cancelled);
-void loadPhotoSync(
+[[nodiscard]] QByteArray loadPhotoSync(
 	not_null<Main::Session*> session,
 	not_null<PhotoData*> photo,
 	Data::FileOrigin origin,
 	const Fn<bool()> &cancelled);
-[[nodiscard]] QString loadDocumentSync(
+[[nodiscard]] DocumentFile loadDocumentSync(
 	not_null<Main::Session*> session,
 	not_null<DocumentData*> document,
 	Data::FileOrigin origin,
@@ -97,18 +104,23 @@ void sendVoiceSync(
 		Api::MessageToSend &&message,
 		const Fn<bool()> &cancelled);
 
-UploadedFile uploadFileSync(not_null<Main::Session*> session,
-							not_null<PeerData*> peer,
-							const QString &path,
-							SendMediaType type,
-							bool forceFile,
-							const QString &displayName = {});
-
-std::shared_ptr<const Iv::RichPage> loadFullRichPageSync(
+[[nodiscard]] UploadedFile uploadFileSync(
 	not_null<Main::Session*> session,
-	FullMsgId itemId);
+	const Api::SendAction &action,
+	Ui::PreparedFile &&file,
+	SendMediaType type,
+	bool forceFile,
+	const Fn<bool()> &cancelled);
 
-bool sendRichMessageSync(not_null<Main::Session*> session,
-						 const MTPInputRichMessage &richMessage,
-						 const Api::SendAction &action);
+[[nodiscard]] std::shared_ptr<const Iv::RichPage> loadFullRichPageSync(
+	not_null<Main::Session*> session,
+	FullMsgId itemId,
+	const Fn<bool()> &cancelled);
+
+[[nodiscard]] bool sendRichMessageSync(
+	not_null<Main::Session*> session,
+	const MTPInputRichMessage &richMessage,
+	const Api::SendAction &action,
+	const Fn<bool()> &cancelled);
+
 } // namespace AyuSync
