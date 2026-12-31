@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/timer.h"
+#include "extera/extera_seasonal.h"
 
 #include <QtCore/QJsonObject>
 #include <QtGui/QColor>
@@ -34,12 +35,18 @@ public:
 		return outgoing ? _outgoing : _incoming;
 	}
 	[[nodiscard]] bool bubbleOtherThemes() const { return _bubbleOtherThemes; }
-	[[nodiscard]] bool wallpaperVideo() const { return _wallpaperVideo; }
-	[[nodiscard]] bool wallpaperCustom() const { return _wallpaperCustom; }
+	[[nodiscard]] bool weakDevice() const { return _weakDevice; }
+	[[nodiscard]] const QString &wallpaperPath() const { return _wallpaperPath; }
+	[[nodiscard]] bool wallpaperVideo() const { return !_wallpaperPath.isEmpty(); }
+	[[nodiscard]] int wallpaperFilter() const { return _wallpaperFilter; }
+	[[nodiscard]] int wallpaperIntensity() const { return _wallpaperIntensity; }
+	[[nodiscard]] bool wallpaperCustom() const {
+		return wallpaperVideo() || (_wallpaperFilter > 0 && _wallpaperIntensity > 0);
+	}
 	[[nodiscard]] int wallpaperEffect() const { return _wallpaperEffect; }
-	[[nodiscard]] int wallpaperDensity() const { return _wallpaperDensity; }
-	[[nodiscard]] int chatListDensity() const { return _chatListDensity; }
-	[[nodiscard]] int wallpaperSpeed() const { return _wallpaperSpeed; }
+	[[nodiscard]] const Seasonal::Profiles &particles(bool menu = false) const {
+		return menu ? _menuParticles : _wallpaperParticles;
+	}
 	[[nodiscard]] int wallpaperDim() const { return _wallpaperDim; }
 	[[nodiscard]] int wallpaperTint() const { return _wallpaperTint; }
 	[[nodiscard]] const ChatHighlightAppearance &chatHighlight() const {
@@ -88,12 +95,13 @@ private:
 	BubbleAppearance _outgoing;
 	ChatHighlightAppearance _chatHighlight;
 	bool _bubbleOtherThemes = false;
-	bool _wallpaperVideo = false;
-	bool _wallpaperCustom = false;
+	bool _weakDevice = false;
+	QString _wallpaperPath;
+	int _wallpaperFilter = 0;
+	int _wallpaperIntensity = 100;
 	int _wallpaperEffect = 0;
-	int _wallpaperDensity = 100;
-	int _chatListDensity = 100;
-	int _wallpaperSpeed = 100;
+	Seasonal::Profiles _wallpaperParticles;
+	Seasonal::Profiles _menuParticles;
 	int _wallpaperDim = 0;
 	int _wallpaperTint = 0;
 	uint32 _inlineRevision = 1;

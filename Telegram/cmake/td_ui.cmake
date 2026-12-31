@@ -702,6 +702,7 @@ PRIVATE
     ui/effects/shake_animation.cpp
     ui/effects/shake_animation.h
     ui/effects/snowflakes.cpp
+    ui/effects/wallpaper_motion.h
     ui/effects/snowflakes.h
     ui/effects/star_burst.cpp
     ui/effects/star_burst.h

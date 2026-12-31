@@ -254,6 +254,13 @@ AbstractSectionWidget::AbstractSectionWidget(
 	}) | rpl::flatten_latest() | rpl::on_next([=] {
 		update();
 	}, lifetime());
+	Extera::Config::Instance().changes() | rpl::on_next([=](const QString &key) {
+		if (key == u"wallpaper_effect"_q || key == u"wallpaper_over_messages"_q
+				|| (_wallpaperSnow && Extera::Seasonal::ProfileKey(key)
+					&& !key.endsWith(u"_dialogs_density"_q))) {
+			update();
+		}
+	}, lifetime());
 }
 
 void AbstractSectionWidget::setupFallingOverlay(
@@ -283,12 +290,11 @@ void AbstractSectionWidget::setupFallingOverlay(
 			layer->paintRequest() | rpl::on_next([=] {
 				const auto &config = Extera::Config::Instance();
 				const auto paused = _controller->isGifPausedAtLeastFor(GifPauseReason::Any)
-					|| Extera::Bool(u"weak_device_mode"_q);
+					|| config.weakDevice();
 				auto p = QPainter(layer);
 				p.setOpacity(0.7);
 				particles->paint(p, paused, config.wallpaperEffect(),
-					chatList ? config.chatListDensity() : config.wallpaperDensity(),
-					config.wallpaperSpeed());
+					config.particles(), chatList);
 			}, layer->lifetime());
 		}
 		if (_fallingOverlay) {
@@ -300,11 +306,12 @@ void AbstractSectionWidget::setupFallingOverlay(
 		}
 	};
 	Extera::Config::Instance().changes() | rpl::on_next([=](const QString &changed) {
-		if (changed == key || changed == u"wallpaper_effect"_q
-				|| (chatList && changed == u"wallpaper_dialogs_density"_q)
-				|| changed == u"wallpaper_density"_q || changed == u"wallpaper_speed"_q
-				|| changed == u"weak_device_mode"_q) {
+		if (changed == key || changed == u"wallpaper_effect"_q) {
 			refresh();
+		} else if (_fallingOverlay && (changed == u"weak_device_mode"_q
+				|| (Extera::Seasonal::ProfileKey(changed)
+					&& (chatList || !changed.endsWith(u"_dialogs_density"_q))))) {
+			_fallingOverlay->update();
 		}
 	}, scroll->lifetime());
 	refresh();
@@ -510,8 +517,10 @@ void SectionWidget::PaintBackground(
 			}, section->lifetime());
 		}
 		p.translate(0, -fromy);
-		snow->paint(p, paused || Extera::Bool(u"weak_device_mode"_q),
-			config.wallpaperEffect(), config.wallpaperDensity(), config.wallpaperSpeed());
+		snow->paint(p, paused || config.weakDevice(),
+			config.wallpaperEffect(), config.particles());
+	} else if (section && section->_wallpaperSnow) {
+		section->_wallpaperSnow->stop();
 	}
 }
 
@@ -522,6 +531,9 @@ void SectionWidget::PaintBackground(
 		QRect clip,
 		bool paused,
 		Extera::ChatWallpaper *wallpaper) {
+	if (fill.isEmpty() || clip.isEmpty()) {
+		return;
+	}
 	// Composite once after the cache/gradient/tile path, before any text.
 	// Use the dirty rectangle and never filter the source on the paint path.
 	const auto finish = gsl::finally([&] {
@@ -637,7 +649,10 @@ void SectionWidget::PaintBackground(
 	if (prepared.isNull()) {
 		return;
 	} else if (background.isPattern) {
-		const auto w = prepared.width() * fill.height() / prepared.height();
+		// A narrow pattern can round down to zero during a live resize.
+		const auto w = int(std::clamp<qint64>(
+			qint64(prepared.width()) * fill.height() / prepared.height(),
+			1, QWIDGETSIZE_MAX));
 		const auto cx = int(std::ceil(fill.width() / float64(w)));
 		const auto cols = (cx / 2) * 2 + 1;
 		const auto xshift = (fill.width() - w * cols) / 2;
@@ -649,6 +664,9 @@ void SectionWidget::PaintBackground(
 		}
 	} else if (background.tile) {
 		const auto &tiled = background.preparedForTiled;
+		if (tiled.isNull()) {
+			return;
+		}
 		const auto left = clip.left();
 		const auto top = clip.top();
 		const auto right = clip.left() + clip.width();

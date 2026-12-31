@@ -35,7 +35,7 @@ void ApplyInterfaceIcons(int index) {
 constexpr auto kSaveDelay = crl::time(1000);
 
 [[nodiscard]] const QJsonObject &Defaults() {
-	static const auto result = QJsonObject{
+	static const auto result = Seasonal::WithDefaults(QJsonObject{
 		{ u"translate_button"_q, true },
 		{ u"translate_chats"_q, false },
 		{ u"translate_provider"_q, 0 },
@@ -80,12 +80,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"wallpaper_effect"_q, 0 },
 		{ u"wallpaper_over_messages"_q, false },
 		{ u"wallpaper_in_dialogs"_q, false },
-		{ u"wallpaper_density"_q, 100 },
-		{ u"wallpaper_dialogs_density"_q, 0 }, // Follow the wallpaper until overridden.
-		{ u"wallpaper_speed"_q, 100 },
 		{ u"menu_effect"_q, 4 }, // Follow Telegram's seasonal schedule.
-		{ u"menu_effect_density"_q, 100 },
-		{ u"menu_effect_speed"_q, 100 },
 		{ u"chat_highlight_tint"_q, QString() },
 		{ u"chat_highlight_brightness"_q, 0 },
 		{ u"chat_highlight_strength"_q, 60 },
@@ -261,7 +256,7 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"am_random_mode"_q, 1 },
 		{ u"plugins_safe_mode"_q, false },
 		{ u"plugins_message_events"_q, false },
-	};
+	});
 	return result;
 }
 
@@ -307,6 +302,8 @@ void Config::setWorkingDir(const QString &path) {
 	qApp->setProperty("hgTypingDuration", intValue(u"ta_duration"_q));
 	qApp->setProperty("hgTypingStyle", intValue(u"ta_character"_q));
 	ApplyInterfaceIcons(intValue(u"interface_icon_pack"_q));
+	_wallpaperParticles = Seasonal::Read(_values, false);
+	_menuParticles = Seasonal::Read(_values, true);
 	refreshAppearance();
 	refreshChatHighlight();
 	_inlineHighlights = boolValue(u"inline_highlights"_q);
@@ -335,19 +332,16 @@ void Config::refreshAppearance() {
 	_incoming = read(false);
 	_outgoing = read(true);
 	_bubbleOtherThemes = boolValue(u"bubble_other_themes"_q);
-	_wallpaperVideo = !stringValue(u"wallpaper_video"_q).isEmpty();
-	_wallpaperCustom = _wallpaperVideo
-		|| (intValue(u"wallpaper_filter"_q) > 0 && intValue(u"wallpaper_intensity"_q) > 0);
-	_wallpaperEffect = std::clamp(intValue(u"wallpaper_effect"_q), 0, 5);
-	_wallpaperDensity = std::clamp(intValue(u"wallpaper_density"_q), 25, 200);
-	const auto listDensity = intValue(u"wallpaper_dialogs_density"_q);
-	_chatListDensity = (listDensity > 0) ? std::clamp(listDensity, 25, 200) : _wallpaperDensity;
-	_wallpaperSpeed = std::clamp(intValue(u"wallpaper_speed"_q), 25, 200);
+	_weakDevice = boolValue(u"weak_device_mode"_q);
+	_wallpaperPath = stringValue(u"wallpaper_video"_q);
+	_wallpaperFilter = intValue(u"wallpaper_filter"_q);
+	_wallpaperIntensity = std::clamp(intValue(u"wallpaper_intensity"_q), 0, 100);
+	_wallpaperEffect = Seasonal::Effect(intValue(u"wallpaper_effect"_q), false);
 	_wallpaperDim = std::clamp(intValue(u"wallpaper_dim"_q), 0, 100);
 	_wallpaperTint = std::clamp(intValue(u"wallpaper_tint"_q), 0, 40);
 	AyuUiSettings::setMenuBacking(boolValue(u"md3_menu_backing"_q));
 	AyuUiSettings::setMenuStagger(boolValue(u"md3_menu_stagger"_q)
-		&& !boolValue(u"weak_device_mode"_q)
+		&& !_weakDevice
 		&& !boolValue(u"am_reduce_motion"_q));
 }
 
@@ -426,14 +420,20 @@ void Config::set(const QString &key, QJsonValue value) {
 		AyuUiSettings::setTypingAnimation(
 			boolValue(u"typing_animation"_q) && !boolValue(u"weak_device_mode"_q));
 	}
-	if (key.startsWith(u"bubble_"_q) || key.startsWith(u"wallpaper_"_q)
+	if (key.startsWith(u"menu_effect_"_q)) {
+		_menuParticles = Seasonal::Read(_values, true);
+	} else if (Seasonal::ProfileKey(key)) {
+		_wallpaperParticles = Seasonal::Read(_values, false);
+	} else if (key == u"wallpaper_effect"_q) {
+		_wallpaperEffect = Seasonal::Effect(intValue(key), false);
+	} else if (key.startsWith(u"bubble_"_q)
+			|| (key.startsWith(u"wallpaper_"_q)
+				&& key != u"wallpaper_in_dialogs"_q
+				&& key != u"wallpaper_over_messages"_q)
 			|| key.startsWith(u"md3_menu_"_q) || key == u"weak_device_mode"_q
 			|| key == u"am_reduce_motion"_q) {
 		refreshAppearance();
-		// The list overlay subscribes directly. Leave the chat wallpaper alone.
-		if (key != u"wallpaper_dialogs_density"_q) {
-			QueueAppearanceUpdate();
-		}
+		QueueAppearanceUpdate();
 	} else if (key.startsWith(u"inline"_q)) {
 		_inlineHighlights = boolValue(u"inline_highlights"_q);
 		++_inlineRevision;

@@ -19,6 +19,7 @@ PRIVATE
     extera/extera_lang.cpp
     extera/extera_lang.h
     extera/extera_config.h
+    extera/extera_seasonal.h
     extera/extera_settings_backup.h
     extera/extera_utils.cpp
     extera/extera_utils.h

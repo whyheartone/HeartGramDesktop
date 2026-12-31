@@ -26,17 +26,13 @@ int main() {
 	assert(local.value("dialogId").toInteger() == *filter.dialogId);
 	assert(local.value("text").toString() == u"проверка"_s);
 
-	const auto defaults = QJsonObject{
+	const auto defaults = Extera::Seasonal::WithDefaults(QJsonObject{
 		{ u"wallpaper_video"_s, QString() },
 		{ u"wallpaper_filter"_s, 0 },
 		{ u"wallpaper_intensity"_s, 100 },
 		{ u"wallpaper_effect"_s, 0 },
 		{ u"interface_icon_pack"_s, 0 },
-		{ u"wallpaper_density"_s, 100 },
-		{ u"wallpaper_dialogs_density"_s, 0 },
 		{ u"menu_effect"_s, 4 },
-		{ u"menu_effect_density"_s, 100 },
-		{ u"wallpaper_speed"_s, 100 },
 		{ u"md3_menus"_s, false },
 		{ u"md3_no_backing"_s, false },
 		{ u"md3_menu_backing"_s, true },
@@ -57,8 +53,8 @@ int main() {
 		{ u"ai_chat_key"_s, QString() },
 		{ u"wsproxy_secret"_s, QString() },
 		{ u"feed_hidden"_s, QString() },
-	};
-	const auto source = QJsonObject{
+	});
+	auto source = QJsonObject{
 		{ u"wallpaper_video"_s, u"local.mp4"_s },
 		{ u"wallpaper_filter"_s, 12 },
 		{ u"wallpaper_effect"_s, 2 },
@@ -80,6 +76,7 @@ int main() {
 		{ u"feed_hidden"_s, u"123"_s },
 		{ u"private_extension"_s, u"local"_s },
 	};
+	MigrateAppearance(source);
 	const auto data = Export(defaults, source);
 	assert(!data.contains("local") && !data.contains("plugins_safe_mode"));
 	assert(!data.contains("plugins_message_events"));
@@ -91,7 +88,7 @@ int main() {
 	assert(mixed.size() == 1 && mixed.value(u"wallpaper_filter"_s).toInt() == 2);
 	assert(!data.contains("feed_hidden") && !data.contains("private_extension"));
 	const auto result = Read(defaults, data);
-	assert(result.size() == 19);
+	assert(result.size() == 15 + 21 + 16); // Base + wallpaper + menu.
 	assert(result.value(u"interface_icon_pack"_s).toInt(-1) == 0);
 	assert(Read(defaults, R"({"wallpaper_video":"local.mp4"})").isEmpty());
 	assert(result.value(u"wallpaper_filter"_s).toInt() == 12);
@@ -100,13 +97,32 @@ int main() {
 	assert(!result.contains(u"player_window_geometry"_s));
 	assert(Read(defaults, R"({"player_window_geometry":"other"})").isEmpty());
 	assert(result.value(u"wallpaper_effect"_s).toInt() == 2);
-	assert(result.value(u"wallpaper_density"_s).toInt() == 175);
-	assert(result.value(u"wallpaper_dialogs_density"_s).toInt() == 25);
-	assert(Read(defaults, Export(defaults, {})).value(u"wallpaper_dialogs_density"_s)
-		== QJsonValue(0));
+	namespace Weather = Extera::Seasonal;
+	const auto wall = Weather::Read(result, false);
+	const auto menu = Weather::Read(result, true);
 	assert(result.value(u"menu_effect"_s).toInt() == 3);
-	assert(result.value(u"menu_effect_density"_s).toInt() == 75);
-	assert(result.value(u"wallpaper_speed"_s).toInt() == 100);
+	for (const auto kind : { 1, 2, 3, 4 }) {
+		assert(wall[kind].amount(false) == 175 && wall[kind].amount(true) == 25);
+		assert(menu[kind].density == 75 && menu[kind].speed == 100);
+	}
+	assert(wall[Weather::kRain] == Weather::Default(Weather::kRain));
+	assert(menu[Weather::kRain] == Weather::Default(Weather::kRain));
+	const auto old = Read(defaults,
+		R"({"wallpaper_speed":127,"wallpaper_snow_speed":50,"menu_effect_speed":34})");
+	assert(old.value(u"wallpaper_snow_speed"_s).toInt() == 50);
+	assert(old.value(u"wallpaper_fireflies_speed"_s).toInt() == 127);
+	assert(old.value(u"menu_effect_sakura_speed"_s).toInt() == 34);
+	assert(!old.contains(u"menu_effect_rain_speed"_s) && !old.contains(u"wallpaper_speed"_s));
+	const auto custom = Read(defaults,
+		R"({"wallpaper_effect":6,"menu_effect":7,"menu_effect_rain_spread":4,)"
+		R"("wallpaper_rain_angle":-20,"wallpaper_rain_dialogs_density":30})");
+	const auto restored = Read(defaults, Export(defaults, custom));
+	assert(Weather::Read(restored, true)[Weather::kRain].spread == 4);
+	assert(Weather::Read(restored, false)[Weather::kRain].spread == 80);
+	assert(Weather::Read(restored, false)[Weather::kRain].amount(true) == 30);
+	assert(Weather::Read(restored, false)[Weather::kRain].angle == -20);
+	assert(Read(defaults, R"({"wallpaper_density":"100"})").isEmpty());
+	assert(Read(defaults, R"({"menu_effect_rain_spread":true})").isEmpty());
 	assert(Read(defaults, R"({"wallpaper_snow":true})").value(u"wallpaper_effect"_s).toInt() == 1);
 	assert(Read(defaults, R"({"wallpaper_effect":3,"wallpaper_snow":false})")
 		.value(u"wallpaper_effect"_s).toInt() == 3);

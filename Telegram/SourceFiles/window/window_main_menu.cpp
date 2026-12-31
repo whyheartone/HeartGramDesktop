@@ -504,10 +504,12 @@ MainMenu::MainMenu(
 		Window::Theme::IsNightModeValue(),
 		_showFinished.value()
 	) | rpl::on_next([=](int choice, bool night, bool shown) {
-		// Menu id 4 is the existing holiday schedule, absent on wallpapers.
-		*kind = (choice == 4)
-			? int(night && CanCheckSpecialEvent() && CheckSpecialEvent())
-			: std::clamp(choice > 4 ? choice - 1 : choice, 0, 5);
+		const auto holiday = choice == Extera::Seasonal::kHoliday && night
+			&& CanCheckSpecialEvent() && CheckSpecialEvent();
+		*kind = Extera::Seasonal::Effect(choice, true, holiday);
+		if (!shown || !*kind) {
+			particles->stop();
+		}
 		effects->setVisible(shown && *kind != 0);
 		effects->update();
 	}, effects->lifetime());
@@ -519,8 +521,8 @@ MainMenu::MainMenu(
 	PowerSaving::Changes() | rpl::on_next([=] { effects->update(); }, effects->lifetime());
 	effects->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(effects);
-		particles->paint(p, Extera::Bool(u"weak_device_mode"_q), *kind,
-			Extera::Int(u"menu_effect_density"_q), Extera::Int(u"menu_effect_speed"_q));
+		const auto &config = Extera::Config::Instance();
+		particles->paint(p, config.weakDevice(), *kind, config.particles(true));
 	}, effects->lifetime());
 
 	setupSwipe();

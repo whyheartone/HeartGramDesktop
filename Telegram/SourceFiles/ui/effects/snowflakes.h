@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "extera/extera_seasonal.h"
 #include "ui/effects/animations.h"
+#include "ui/effects/wallpaper_motion.h"
 
 #include <memory>
 #include <QtCore/QTimer>
@@ -15,31 +17,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Ui {
 
-// Shared by the wallpaper and message overlay of one window. Each view
-// still owns its sprites, invalidation region and animation callback.
-class WallpaperMotion final {
-public:
-	void advance(crl::time now, crl::time previous, int speed);
-	[[nodiscard]] float64 elapsed() const { return _elapsed; }
-	[[nodiscard]] float64 distance(int index, float64 span, float64 phase, float64 rate);
-
-private:
-	struct Travel {
-		float64 position = -1.;
-		float64 sampledAt = 0.;
-	};
-	std::vector<Travel> _travel;
-	crl::time _tick = 0;
-	float64 _elapsed = 0.;
-};
-
 class WallpaperSnow final {
 public:
 	explicit WallpaperSnow(
 		not_null<QWidget*> host,
 		bool anchorToWindow = false,
 		std::shared_ptr<WallpaperMotion> motion = {});
-	void paint(QPainter &p, bool paused, int kind, int density, int speed);
+	void paint(
+		QPainter &p,
+		bool paused,
+		int kind,
+		const Extera::Seasonal::Profiles &profiles,
+		bool list = false);
+	void stop();
 
 private:
 	[[nodiscard]] QRect canvas() const;
@@ -60,6 +50,10 @@ private:
 	int _kind = 0;
 	int _density = 100;
 	int _speed = 100;
+	int _angle = 0;
+	int _spread = 80;
+	float64 _slope = 0.;
+	std::unique_ptr<WallpaperRain> _rain;
 	QRegion _area;
 	crl::time _last = 0;
 	const std::shared_ptr<WallpaperMotion> _motion;

@@ -88,12 +88,37 @@ namespace {
 	return result;
 }
 
-[[nodiscard]] constexpr int SeasonalEffect(int month) {
-	return (month == 12 || month <= 2) ? 1
-		: (month <= 5) ? 2
-		: (month <= 8) ? 4
-		: 3;
-}
+// Merging every drop into the full accumulated region repeatedly copies
+// hundreds of rectangles. Keep equal-sized batches and merge them in pairs.
+class ParticleRegion final {
+public:
+	void add(QRect rect) {
+		if (rect.isEmpty()) {
+			return;
+		}
+		auto part = QRegion(rect);
+		for (auto &group : _groups) {
+			if (group.isEmpty()) {
+				group = std::move(part);
+				return;
+			}
+			part |= group;
+			group = QRegion();
+		}
+		_groups.back() = std::move(part);
+	}
+
+	[[nodiscard]] QRegion combined() const {
+		auto result = QRegion();
+		for (const auto &group : _groups) {
+			result |= group;
+		}
+		return result;
+	}
+
+private:
+	std::array<QRegion, 8> _groups;
+};
 
 [[nodiscard]] QImage PrepareFirefly() {
 	auto image = QImage(48, 48, QImage::Format_ARGB32_Premultiplied);
@@ -158,36 +183,6 @@ namespace {
 
 } // namespace
 
-void WallpaperMotion::advance(crl::time now, crl::time previous, int speed) {
-	// During transitions both sections may request the same frame.
-	const auto from = std::max(previous, _tick);
-	if (now > from) {
-		_elapsed += std::min<crl::time>(now - from, 50) * (speed / 100.);
-		_tick = now;
-	}
-}
-
-float64 WallpaperMotion::distance(
-		int index,
-		float64 span,
-		float64 phase,
-		float64 rate) {
-	// Keep temporarily clipped particles when the viewport narrows.
-	if (index >= int(_travel.size())) {
-		_travel.resize(index + 1);
-	}
-	auto &sample = _travel[index];
-	if (sample.position < 0.) {
-		sample.position = span * phase;
-	}
-	sample.position += (_elapsed - sample.sampledAt) * rate / 1000.;
-	sample.sampledAt = _elapsed;
-	if (sample.position >= span) {
-		sample.position = std::fmod(sample.position, span);
-	}
-	return sample.position;
-}
-
 WallpaperSnow::WallpaperSnow(
 	not_null<QWidget*> host,
 	bool anchorToWindow,
@@ -232,16 +227,36 @@ void WallpaperSnow::layout(QRect canvas) {
 	const auto w = canvas.width();
 	const auto h = canvas.height();
 	const auto unit = style::ConvertScaleExact(1.);
+	const auto clip = _host->rect();
+	auto area = ParticleRegion();
+	_lastLayout = _motion->elapsed();
+	if (_rain) {
+		_rain->layout(*_motion, {
+			.size = canvas.size(),
+			.unit = unit,
+			.density = _density,
+			.spread = _spread,
+			.compact = !_anchorToWindow,
+		}, _slope, canvas.top());
+		const auto pad = int(std::ceil(unit * .55)) + 1;
+		for (const auto &lines : _rain->lines()) {
+			for (const auto &line : lines) {
+				const auto box = QRectF(line.p1(), line.p2()).normalized();
+				area.add(box.toAlignedRect().adjusted(-pad, -pad, pad, pad)
+					.intersected(clip));
+			}
+		}
+		_area = area.combined();
+		return;
+	}
 	const auto snow = (_kind == 1);
 	const auto petals = (_kind == 2);
 	const auto fireflies = (_kind == 4);
 	const auto base = std::clamp(w * double(h) / (24000. * unit * unit), 8., 48.);
 	const auto count = std::max(2, int(std::round(base * _density / 100.
 		* (snow ? 1. : petals ? 0.75 : 0.6))));
-	_lastLayout = _motion->elapsed();
 	const auto t = _lastLayout / 1000.;
 	_flakes.resize(count);
-	_area = QRegion();
 	for (auto i = 0; i != count; ++i) {
 		// Different drift and fall rates at each depth. Keep phases stable
 		// when changing the density, speed or size of the viewport.
@@ -261,35 +276,54 @@ void WallpaperSnow::layout(QRect canvas) {
 		const auto offset = std::fmod(distance
 			+ unit * drift * (1. + std::cos(sway * 1.7)), span) - side;
 		const auto y = canvas.top() + (fireflies ? h - offset : offset);
-		const auto x = w * ((seed >> 16) / 65536.) + unit * (
-			(snow ? 10. : 19.) * std::sin(sway)
+		const auto wave = std::sin(sway);
+		auto x = w * ((seed >> 16) / 65536.) + unit * (
+			(snow ? 10. : 19.) * wave
 			+ (snow ? 13. : 21.) * std::sin(0.31 * t + phase * 4.));
+		if (_angle) {
+			const auto across = w + side * 2.;
+			x += (offset - h * .5) * _slope;
+			x -= std::floor((x + side) / across) * across;
+		}
 		flake.rect = QRectF(x - side / 2., y - side / 2., side, side);
 		if (fireflies) {
 			flake.opacity = (0.65 + 0.35 * depth) * (0.56 + 0.39 * std::sin(2.1 * sway));
 		} else {
-			flake.angle = (snow ? 30. : 78.) * std::sin(sway) + i * 47.;
-			flake.tilt = snow ? 1. : 0.68 + 0.32 * std::cos(2. * sway);
+			flake.angle = (snow ? 30. : 78.) * wave + i * 47.;
+			flake.tilt = snow ? 1. : 1. - 0.64 * wave * wave;
 			flake.opacity = (snow ? 0.32 : 0.55) + depth * 0.32;
 		}
 		const auto pad = int(std::ceil(side * 0.21)) + 1;
-		_area += flake.rect.toAlignedRect().adjusted(-pad, -pad, pad, pad)
-			.intersected(_host->rect());
+		area.add(flake.rect.toAlignedRect().adjusted(-pad, -pad, pad, pad)
+			.intersected(clip));
 	}
+	_area = area.combined();
+}
+
+void WallpaperSnow::stop() {
+	if (!_kind) {
+		return;
+	}
+	_kind = 0;
+	_animation.stop();
+	_seasonTimer.stop();
+	_painted = false;
+	_canvas = {};
+	_area = QRegion();
 }
 
 void WallpaperSnow::paint(
 		QPainter &p,
 		bool paused,
 		int kind,
-		int density,
-		int speed) {
+		const Extera::Seasonal::Profiles &profiles,
+		bool list) {
 	// Resolve once per local day, including when animations are paused.
 	// An obscured host can wait until its next paint to rearm the timer.
-	if (kind == 5) {
+	if (kind == Extera::Seasonal::kAuto) {
 		if (!_seasonTimer.isActive()) {
 			const auto now = QDateTime::currentDateTime();
-			kind = SeasonalEffect(now.date().month());
+			kind = Extera::Seasonal::Season(now.date().month());
 			const auto next = now.date().addDays(1).startOfDay();
 			const auto delay = now.msecsTo(next);
 			_seasonTimer.start(delay > 0 ? int(delay) : 60000);
@@ -299,21 +333,27 @@ void WallpaperSnow::paint(
 	} else if (_seasonTimer.isActive()) {
 		_seasonTimer.stop();
 	}
-	if (kind <= 0 || kind > 4) {
-		_animation.stop();
+	if (kind <= 0 || kind >= int(profiles.size())) {
+		stop();
 		return;
 	}
-	density = std::clamp(density, 25, 200);
-	_speed = std::clamp(speed, 25, 200);
+	const auto &profile = profiles[kind];
+	const auto density = profile.amount(list);
+	_speed = profile.speed;
 	const auto field = canvas();
 	const auto changed = (_kind != kind)
 		|| (_density != density)
+		|| (_angle != profile.angle)
+		|| (_spread != profile.spread)
 		|| (_canvas != field)
 		|| (_lastLayout != _motion->elapsed());
 	if (_kind != kind) {
 		_kind = kind;
 		_flakes.clear();
-		if (kind == 1) {
+		_rain.reset();
+		if (kind == Extera::Seasonal::kRain) {
+			_rain = std::make_unique<WallpaperRain>();
+		} else if (kind == 1) {
 			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255), true);
 		} else if (kind == 4) {
 			_sprites[0] = PrepareFirefly();
@@ -323,8 +363,11 @@ void WallpaperSnow::paint(
 			}
 		}
 	}
-	_density = density;
 	if (changed) {
+		_density = density;
+		_angle = profile.angle;
+		_spread = profile.spread;
+		_slope = std::tan(qDegreesToRadians(double(_angle)));
 		const auto previous = _area;
 		layout(field);
 		if (!previous.isEmpty()) {
@@ -340,7 +383,18 @@ void WallpaperSnow::paint(
 	_painted = true;
 	p.save();
 	p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-	if (kind == 1) {
+	if (_rain) {
+		auto layer = 0;
+		for (const auto &lines : _rain->lines()) {
+			p.setPen(QPen(
+				QColor(199, 232, 255, 72 + layer * 39),
+				style::ConvertScaleExact(.63 + .23 * layer),
+				Qt::SolidLine,
+				Qt::RoundCap));
+			p.drawLines(lines.data(), int(lines.size()));
+			++layer;
+		}
+	} else if (kind == 1) {
 		p.setPen(QPen(QColor(16, 33, 54, 112), style::ConvertScaleExact(0.8)));
 		p.setBrush(QColor(246, 250, 255));
 	}

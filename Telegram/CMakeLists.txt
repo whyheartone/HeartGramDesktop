@@ -2578,6 +2578,8 @@ PRIVATE
     extera/extera_welcome.h
     settings/sections/settings_extera.cpp
     settings/sections/settings_extera.h
+    settings/sections/settings_seasonal_effect.cpp
+    settings/sections/settings_seasonal_effect.h
     settings/sections/settings_advanced.cpp
     settings/sections/settings_advanced.h
     settings/sections/settings_chat.cpp

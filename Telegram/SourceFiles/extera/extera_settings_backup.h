@@ -1,5 +1,7 @@
 #pragma once
 
+#include "extera_seasonal.h"
+
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
@@ -8,6 +10,7 @@ namespace Extera::SettingsBackup {
 using namespace Qt::StringLiterals;
 
 inline void MigrateAppearance(QJsonObject &values) {
+	Seasonal::Migrate(values);
 	values.remove(u"player_background_fps"_s);
 	if (values.value(u"wallpaper_snow"_s).isBool()) {
 		const auto enabled = values.take(u"wallpaper_snow"_s).toBool();

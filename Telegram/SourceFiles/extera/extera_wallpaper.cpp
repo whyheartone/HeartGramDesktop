@@ -25,13 +25,14 @@ void ChatWallpaper::setHost(not_null<QWidget*> host) {
 }
 
 void ChatWallpaper::configure(bool allowVideo) {
-	const auto path = allowVideo ? String(u"wallpaper_video"_q) : QString();
+	const auto &config = Config::Instance();
 	const auto filter = WallpaperFilter{
-		Int(u"wallpaper_filter"_q),
-		Int(u"wallpaper_intensity"_q),
+		config.wallpaperFilter(),
+		config.wallpaperIntensity(),
 		style::ConvertScale(1) * style::DevicePixelRatio(),
 	};
-	if (_path == path && filter == _filter) {
+	const auto samePath = allowVideo ? (_path == config.wallpaperPath()) : _path.isEmpty();
+	if (samePath && filter == _filter) {
 		return;
 	}
 	const auto resize = bool(_filter) != bool(filter);
@@ -41,12 +42,12 @@ void ChatWallpaper::configure(bool allowVideo) {
 	_solid = QBrush();
 	_stillDirty = true;
 	_next = true;
-	if (!_filter || _path != path) {
+	if (!_filter || !samePath) {
 		_still = QPixmap();
 		_key = _photoKey = 0;
 	}
-	if (_path != path) {
-		_path = path;
+	if (!samePath) {
+		_path = allowVideo ? config.wallpaperPath() : QString();
 		_poster = QImage();
 		_frame = QImage();
 		_reader.reset();
@@ -128,7 +129,7 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 		return false;
 	}
 	paused = paused || anim::Disabled() || PowerSaving::On(PowerSaving::kChatBackground)
-		|| Bool(u"weak_device_mode"_q) || _host->window()->isMinimized();
+		|| Config::Instance().weakDevice() || _host->window()->isMinimized();
 	if (!_reader) {
 		_paused = paused;
 		_reader = MakeReader(_path, [=](Notification notification) {

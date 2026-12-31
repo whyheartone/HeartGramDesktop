@@ -20,6 +20,7 @@
 #include "settings/sections/settings_chat.h"
 #include <QtGui/QPainterPath>
 #include "settings/sections/settings_extera.h"
+#include "settings/sections/settings_seasonal_effect.h"
 
 #include "core/application.h"
 #include "core/file_utilities.h"
@@ -721,48 +722,13 @@ void AddSlider(
 }
 
 void AddFallingEffects(SectionBuilder &builder, bool menu) {
-	auto choices = QStringList{
-		Extera::Text(u"Нет"_q, u"Off"_q),
-		Extera::Text(u"Снег"_q, u"Snow"_q),
-		Extera::Text(u"Лепестки сакуры"_q, u"Cherry blossoms"_q),
-		Extera::Text(u"Кленовые листья"_q, u"Maple leaves"_q),
-	};
-	if (menu) {
-		choices.push_back(Extera::Text(u"Авто · по праздникам"_q, u"Auto · holidays"_q));
-	}
-	choices.push_back(Extera::Text(u"Светлячки"_q, u"Fireflies"_q));
-	choices.push_back(Extera::Text(u"Авто · по сезонам"_q, u"Auto · seasons"_q));
-	AddTextChoice(builder, menu ? u"menu_effect"_q : u"wallpaper_effect"_q,
-		menu ? Extera::Text(u"Эффект в меню"_q, u"Menu effect"_q)
-			: Extera::Text(u"Эффект на обоях"_q, u"Wallpaper effect"_q),
-		std::move(choices),
-		menu ? QStringList() : QStringList{ u"extera/wallpaper_snow"_q });
+	AddSeasonalChoice(builder, menu);
 	if (!menu) {
 		AddToggle(builder, u"wallpaper_over_messages"_q, rpl::single(Extera::Text(
 			u"Поверх сообщений"_q, u"Over messages"_q)));
 		AddToggle(builder, u"wallpaper_in_dialogs"_q, rpl::single(Extera::Text(
 			u"В списке чатов"_q, u"In the chat list"_q)));
 	}
-	const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
-	const auto steps = std::vector<int>{ 25, 50, 75, 100, 125, 150, 175, 200 };
-	AddSlider(builder, menu ? u"menu_effect_density"_q : u"wallpaper_density"_q, [=] {
-		return rpl::single(menu
-			? Extera::Text(u"Количество частиц"_q, u"Particle density"_q)
-			: Extera::Text(u"Частицы на обоях"_q, u"Wallpaper particle density"_q));
-	}, steps, {}, percent);
-	if (!menu) {
-		auto listSteps = steps;
-		listSteps.insert(listSteps.begin(), 0);
-		AddSlider(builder, u"wallpaper_dialogs_density"_q, [] {
-			return rpl::single(Extera::Text(
-				u"Частицы в списке чатов"_q, u"Chat list particle density"_q));
-		}, std::move(listSteps), {}, [=](int v) {
-			return v ? percent(v) : Extera::Text(u"Как на обоях"_q, u"Match wallpaper"_q);
-		});
-	}
-	AddSlider(builder, menu ? u"menu_effect_speed"_q : u"wallpaper_speed"_q, [] {
-		return rpl::single(Extera::Text(u"Скорость движения"_q, u"Motion speed"_q));
-	}, steps, {}, percent);
 }
 
 struct GroupEntry {
@@ -1281,7 +1247,12 @@ void ShowAppIconBox(not_null<Window::SessionController*> controller) {
 		) | rpl::filter([](not_null<QEvent*> e) {
 			return e->type() == QEvent::MouseButtonRelease;
 		}) | rpl::on_next([=](not_null<QEvent*> e) {
-			const auto point = static_cast<QMouseEvent*>(e.get())->pos();
+			const auto mouse = static_cast<QMouseEvent*>(e.get());
+			const auto point = mouse->pos();
+			if (mouse->button() != Qt::LeftButton || !grid->rect().contains(point)
+					|| point.x() < layout()) {
+				return;
+			}
 			const auto column = (point.x() - layout()) / cell;
 			const auto row = point.y() / cellHeight;
 			const auto index = row * columns + column;
@@ -1960,16 +1931,24 @@ private:
 		}
 		_solid = QColor();
 		_sourceKey = source;
+		if (_sampling) {
+			// While the old set is filtering, retain only the last replacement.
+			_pendingSample = std::move(image);
+		} else {
+			renderSamples(std::move(image));
+		}
+	}
+
+	void renderSamples(QImage image) {
+		_sampling = true;
+		const auto source = _sourceKey;
 		const auto weak = QPointer<WallpaperStrip>(this);
 		// One small static frame for the whole strip, independent of strength
 		// and playback. Never run the filters in the paint handler.
 		crl::async([=] {
 			auto tiny = QImage(180, 145, QImage::Format_ARGB32_Premultiplied);
-			if (tiny.isNull()) {
-				return;
-			}
-			tiny.fill(Qt::transparent);
-			{
+			if (!tiny.isNull()) {
+				tiny.fill(Qt::transparent);
 				auto p = QPainter(&tiny);
 				p.setRenderHint(QPainter::SmoothPixmapTransform);
 				auto crop = QRect(QPoint(), tiny.size().scaled(image.size(), Qt::KeepAspectRatio)
@@ -1982,7 +1961,14 @@ private:
 				samples[id] = Extera::WallpaperFilter{ id, 100, 1 }.apply(tiny);
 			}
 			crl::on_main([=] {
-				if (weak && weak->_sourceKey == source) {
+				if (!weak) {
+					return;
+				}
+				weak->_sampling = false;
+				if (weak->_sourceKey != source) {
+					weak->renderSamples(std::move(weak->_pendingSample));
+				} else {
+					weak->_pendingSample = QImage();
 					weak->_samples = samples;
 					weak->update();
 				}
@@ -1993,6 +1979,8 @@ private:
 	const QString _title;
 	const QStringList _labels;
 	std::array<QImage, kOrder.size()> _samples;
+	QImage _pendingSample;
+	bool _sampling = false;
 	QColor _solid;
 	qint64 _sourceKey = 0;
 	int _selected = 0;
@@ -2036,7 +2024,7 @@ void BindThemeSample(
 	}
 	Config().changes() | rpl::on_next([=](const QString &changed) {
 		if (changed.startsWith(u"monet_"_q) || changed.startsWith(u"bubble_"_q)
-				|| (changed.startsWith(u"wallpaper_"_q) && changed != u"wallpaper_dialogs_density"_q)
+				|| (changed.startsWith(u"wallpaper_"_q) && !changed.endsWith(u"_dialogs_density"_q))
 				|| changed.startsWith(u"chat_highlight_"_q)
 				|| (chatHighlight && changed.startsWith(u"md3_"_q))) {
 			raw->update();
@@ -2073,10 +2061,8 @@ void BindThemeSample(
 			if (strip && theme) {
 				strip->sample(wallpaper->poster(), theme.get(), frame.size());
 			}
-			if (Config().wallpaperEffect()) {
-				snow->paint(p, Extera::Bool(u"weak_device_mode"_q),
-					Config().wallpaperEffect(), Config().wallpaperDensity(), Config().wallpaperSpeed());
-			}
+			snow->paint(p, Config().weakDevice(),
+				Config().wallpaperEffect(), Config().particles());
 			return;
 		}
 		const auto pad = style::ConvertScale(10);
@@ -2412,15 +2398,19 @@ void BuildThemeEditor(SectionBuilder &builder) {
 		AddToggle(builder, u"wallpaper_blur"_q, rpl::single(Extera::Text(
 			u"Размыть фоновое фото"_q, u"Blur default background photo"_q)));
 		AddFallingEffects(builder, false);
-		AddThemeReset(builder, u"wallpaper_reset"_q,
-			Extera::Text(u"Сбросить эффекты обоев"_q, u"Reset wallpaper effects"_q),
-			{
-				u"wallpaper_filter"_q, u"wallpaper_intensity"_q,
-				u"wallpaper_dim"_q, u"wallpaper_tint"_q,
-				u"wallpaper_blur"_q, u"wallpaper_effect"_q,
-				u"wallpaper_over_messages"_q, u"wallpaper_in_dialogs"_q,
-				u"wallpaper_density"_q, u"wallpaper_dialogs_density"_q, u"wallpaper_speed"_q,
+		auto reset = QStringList{
+			u"wallpaper_filter"_q, u"wallpaper_intensity"_q,
+			u"wallpaper_dim"_q, u"wallpaper_tint"_q,
+			u"wallpaper_blur"_q, u"wallpaper_effect"_q,
+			u"wallpaper_over_messages"_q, u"wallpaper_in_dialogs"_q,
+		};
+		for (const auto kind : Extera::Seasonal::kKinds) {
+			Extera::Seasonal::Visit(false, kind, {}, [&](const QString &key, int) {
+				reset.push_back(key);
 			});
+		}
+		AddThemeReset(builder, u"wallpaper_reset"_q,
+			Extera::Text(u"Сбросить эффекты обоев"_q, u"Reset wallpaper effects"_q), reset);
 	});
 	AddAbout(builder, rpl::single(Extera::Text(
 		u"Видео без звука повторяется в чатах со стандартным фоном. Не перемещайте исходный файл. Размытие применяется к фоновому фото."_q,
