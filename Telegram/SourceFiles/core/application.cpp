@@ -1474,7 +1474,7 @@ bool Application::openInternalUrl(const QString &url, QVariant context) {
 }
 
 QString Application::changelogLink() const {
-	return u"https://t.me/heartgramclient"_q;
+	return u"https://github.com/whyheartone/HeartGramDesktop/releases"_q;
 }
 
 bool Application::openCustomUrl(

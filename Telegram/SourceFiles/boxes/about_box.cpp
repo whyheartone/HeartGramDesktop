@@ -36,8 +36,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
-// AyuGram includes
-#include "extera/extera_text.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
 
