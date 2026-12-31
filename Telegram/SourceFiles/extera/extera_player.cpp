@@ -1,8 +1,6 @@
 #include "extera/extera_player.h"
 
 #include "extera/extera_config.h"
-#include "ui/painter.h"
-#include "styles/style_widgets.h"
 
 #include <QtCore/QCache>
 #include <QtCore/QJsonArray>
@@ -21,8 +19,6 @@
 namespace Extera {
 namespace {
 
-constexpr auto kAmplitudeDuration = crl::time(320);
-constexpr auto kWavePeriod = crl::time(1500);
 constexpr auto kRequestTimeout = 3500;
 constexpr auto kCacheLimit = 40;
 
@@ -170,142 +166,6 @@ constexpr auto kCacheLimit = 40;
 }
 
 } // namespace
-
-WavySlider::WavySlider(QWidget *parent, const style::FilledSlider &st)
-: Ui::FilledSlider(parent, st)
-, _st(st) {
-	_frames.init([=](crl::time) {
-		update();
-		return wavy()
-			&& !isHidden()
-			&& (_playing || _amplitude.animating());
-	});
-	Extera::Config::Instance().boolChanges(
-		u"player_md3"_q
-	) | rpl::on_next([=](bool) {
-		update();
-		refreshFrames();
-	}, lifetime());
-}
-
-void WavySlider::setPlaying(bool playing) {
-	if (_playing != playing) {
-		_playing = playing;
-		_amplitude.start(
-			[=] { update(); },
-			playing ? 0. : 1.,
-			playing ? 1. : 0.,
-			kAmplitudeDuration);
-	}
-	refreshFrames();
-}
-
-bool WavySlider::wavy() const {
-	return _allowed && (_forced || Extera::Bool(u"player_md3"_q));
-}
-
-void WavySlider::setAllowed(bool allowed) {
-	if (_allowed != allowed) {
-		_allowed = allowed;
-		update();
-		refreshFrames();
-	}
-}
-
-void WavySlider::setForced(bool forced) {
-	_forced = forced;
-	update();
-	refreshFrames();
-}
-
-void WavySlider::setColors(QColor active, QColor inactive) {
-	_active = active;
-	_inactive = inactive;
-	update();
-}
-
-void WavySlider::refreshFrames() {
-	const auto need = wavy()
-		&& !isHidden()
-		&& (_playing || _amplitude.animating());
-	if (need && !_frames.animating()) {
-		_frames.start();
-	} else if (!need && _frames.animating()) {
-		_frames.stop();
-	}
-}
-
-void WavySlider::paintEvent(QPaintEvent *e) {
-	if (!wavy()) {
-		Ui::FilledSlider::paintEvent(e);
-		return;
-	}
-	auto p = QPainter(this);
-	auto hq = PainterHighQualityEnabler(p);
-
-	const auto seek = getSeekRect();
-	const auto disabled = isDisabled();
-	const auto active = _active
-		? *_active
-		: (disabled ? _st.disabledFg : _st.activeFg)->c;
-	const auto thickness = _st.lineWidth * 0.8;
-	const auto centerY = height() / 2.;
-	const auto from = float64(seek.x());
-	const auto end = from + seek.width();
-	const auto mid = from + getCurrentValue() * seek.width();
-	const auto gap = thickness * 1.6;
-	const auto wavelength = _st.fullWidth * 1.9;
-	const auto amplitude = _amplitude.value(_playing ? 1. : 0.)
-		* _st.fullWidth * 0.2;
-	const auto phase = (std::fmod(float64(crl::now()), float64(kWavePeriod))
-		/ kWavePeriod) * 2 * M_PI;
-
-	p.setOpacity(fadeOpacity());
-	p.setBrush(Qt::NoBrush);
-
-	if (end > mid + gap) {
-		auto color = _inactive ? *_inactive : _st.inactiveFg->c;
-		color.setAlphaF(color.alphaF() * 0.75);
-		p.setPen(QPen(color, thickness, Qt::SolidLine, Qt::RoundCap));
-		p.drawLine(QPointF(mid + gap, centerY), QPointF(end, centerY));
-	}
-
-	const auto waveEnd = mid - gap;
-	if (waveEnd > from) {
-		auto path = QPainterPath();
-		path.moveTo(from, centerY + amplitude * std::sin(-phase));
-		for (auto x = from + 2.; x < waveEnd; x += 2.) {
-			path.lineTo(
-				x,
-				centerY + amplitude * std::sin(
-					(x - from) / wavelength * 2 * M_PI - phase));
-		}
-		path.lineTo(
-			waveEnd,
-			centerY + amplitude * std::sin(
-				(waveEnd - from) / wavelength * 2 * M_PI - phase));
-		p.setPen(QPen(
-			active,
-			thickness,
-			Qt::SolidLine,
-			Qt::RoundCap,
-			Qt::RoundJoin));
-		p.drawPath(path);
-	}
-
-	p.setPen(Qt::NoPen);
-	p.setBrush(active);
-	const auto handleWidth = thickness * 1.1;
-	const auto handleHeight = _st.fullWidth * 0.95;
-	p.drawRoundedRect(
-		QRectF(
-			mid - handleWidth / 2.,
-			centerY - handleHeight / 2.,
-			handleWidth,
-			handleHeight),
-		handleWidth / 2.,
-		handleWidth / 2.);
-}
 
 LyricsLoader::LyricsLoader(Fn<void(Lines)> done)
 : _done(std::move(done))

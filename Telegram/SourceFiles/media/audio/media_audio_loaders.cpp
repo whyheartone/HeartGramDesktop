@@ -240,6 +240,7 @@ void Loaders::loadData(AudioMsgId audio, crl::time positionMs) {
 	const auto feedRhythm = gsl::finally([&] {
 		if (rhythmRate > 0) {
 			Extera::Rhythm::Feed(
+				audio.externalPlayId(),
 				rhythmStart,
 				accumulated.constData(),
 				accumulated.size(),

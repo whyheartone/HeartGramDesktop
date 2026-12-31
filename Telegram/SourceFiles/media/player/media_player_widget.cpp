@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "extera/extera_player_box.h"
 #include "ui/painter.h"
 #include <QtGui/QLinearGradient>
+#include <utility>
 #include "lang/lang_keys.h"
 #include "media/audio/media_audio.h"
 #include "media/view/media_view_playback_progress.h"
@@ -38,22 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "media/audio/media_audio.h"
-#include "media/player/media_player_button.h"
-#include "media/player/media_player_dropdown.h"
-#include "media/player/media_player_instance.h"
-#include "media/player/media_player_volume_controller.h"
-#include "media/view/media_view_playback_progress.h"
-#include "ui/text/format_song_document_name.h"
-#include "ui/text/format_values.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/continuous_sliders.h"
-#include "ui/widgets/dropdown_menu.h"
-#include "ui/widgets/labels.h"
-#include "ui/widgets/shadow.h"
-#include "ui/wrap/fade_wrap.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_media_player.h"
@@ -61,8 +47,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "extera/extera_config.h"
 #include "extera/extera_utils.h"
-#include "data/data_document.h"
-#include "ui/text/format_song_document_name.h"
 
 namespace Media {
 namespace Player {
@@ -219,19 +203,23 @@ Widget::Widget(
 	updateVolumeToggleIcon();
 	_volumeToggle->setClickedCallback([=] {
 		if (_type == AudioMsgId::Type::Voice && Extera::Volume::Separate()) {
-			const auto volume = (Extera::Volume::Voice() > 0)
+			const auto current = Extera::Volume::Voice();
+			Extera::Volume::SetRememberedVoice(current);
+			const auto volume = (current > 0)
 				? 0.
 				: Extera::Volume::RememberedVoice();
-			mixer()->setVoiceVolume(volume);
 			Extera::Volume::SetVoice(volume);
 			return;
 		}
-		const auto volume = (Core::App().settings().songVolume() > 0)
-			? 0.
-			: Core::App().settings().rememberedSongVolume();
-		Core::App().settings().setSongVolume(volume);
-		Core::App().saveSettingsDelayed();
+		auto &settings = Core::App().settings();
+		const auto current = settings.songVolume();
+		if (current > 0.) {
+			settings.setRememberedSongVolume(current);
+		}
+		const auto volume = (current > 0.) ? 0. : settings.rememberedSongVolume();
 		mixer()->setSongVolume(volume);
+		settings.setSongVolume(volume);
+		Core::App().saveSettingsDelayed();
 	});
 	rpl::merge(
 		Core::App().settings().songVolumeChanges() | rpl::to_empty,
@@ -260,14 +248,20 @@ Widget::Widget(
 
 	_speedController->saved(
 	) | rpl::on_next([=] {
-		instance()->updatePlaybackSpeed();
+		instance()->setPlaybackSpeed(_type, std::nullopt);
 	}, lifetime());
 
 	rpl::merge(
-		Core::App().settings().voicePlaybackSpeedChanges() | rpl::to_empty,
-		Core::App().settings().audioPlaybackSpeedChanges() | rpl::to_empty
-	) | rpl::on_next([=] {
-		_speedController->reloadFromLookup();
+		Core::App().settings().voicePlaybackSpeedChanges() | rpl::map([] {
+			return AudioMsgId::Type::Voice;
+		}),
+		Core::App().settings().audioPlaybackSpeedChanges() | rpl::map([] {
+			return AudioMsgId::Type::Song;
+		})
+	) | rpl::on_next([=](AudioMsgId::Type type) {
+		if (_type == type) {
+			_speedController->reloadFromLookup();
+		}
 	}, lifetime());
 
 	instance()->trackChanged(
@@ -299,12 +293,16 @@ Widget::Widget(
 		handleSongUpdate(state);
 	}, lifetime());
 
-	PrepareVolumeDropdown(_volume.get(), controller, [=] { return _type; }, _volumeToggle->events(
-	) | rpl::filter([=](not_null<QEvent*> e) {
-		return (e->type() == QEvent::Wheel);
-	}) | rpl::map([=](not_null<QEvent*> e) {
-		return not_null{ static_cast<QWheelEvent*>(e.get()) };
-	}));
+	_volumeController = PrepareVolumeDropdown(
+		_volume.get(),
+		controller,
+		[=] { return _type; },
+		_volumeToggle->events(
+		) | rpl::filter([=](not_null<QEvent*> e) {
+			return (e->type() == QEvent::Wheel);
+		}) | rpl::map([=](not_null<QEvent*> e) {
+			return not_null{ static_cast<QWheelEvent*>(e.get()) };
+		}));
 	_volumeToggle->installEventFilter(_volume.get());
 	_volume->events(
 	) | rpl::on_next([=](not_null<QEvent*> e) {
@@ -514,16 +512,17 @@ void Widget::handleSeekProgress(float64 progress) {
 		static_cast<crl::time>(progress * _lastDurationMs),
 		crl::time(0),
 		_lastDurationMs);
-	if (_seekPositionMs != positionMs) {
-		_seekPositionMs = positionMs;
+	const auto previous = std::exchange(_seekPositionMs, positionMs);
+	if (previous < 0 || previous / 1000 != positionMs / 1000) {
 		updateTimeLabel();
-
+	}
+	if (previous < 0) {
 		instance()->startSeeking(_type);
 	}
 }
 
 void Widget::handleSeekFinished(float64 progress) {
-	if (!_lastDurationMs) return;
+	if (_seekPositionMs < 0) return;
 
 	_seekPositionMs = -1;
 
@@ -733,9 +732,8 @@ void Widget::updatePlayPrevNextPositions() {
 }
 
 bool Widget::miniStyle() const {
-	return Extera::Bool(u"player_md3"_q)
-		&& _type == AudioMsgId::Type::Song
-		&& instance()->getActiveType() == AudioMsgId::Type::Song;
+	// checkForTypeChange already chose this widget's stream before painting.
+	return _type == AudioMsgId::Type::Song && Extera::Bool(u"player_md3"_q);
 }
 
 QRect Widget::ringRect() const {
@@ -1028,9 +1026,17 @@ void Widget::updateControlsVisibility() {
 void Widget::setType(AudioMsgId::Type type) {
 	if (_type != type) {
 		_speedController->stopSpeedBoost();
+		const auto previous = _type;
+		const auto cancelSeek = (_seekPositionMs >= 0);
 		_type = type;
+		if (_volumeController) {
+			_volumeController->refresh();
+		}
 		updateVolumeToggleIcon();
 		handleSongChange();
+		if (cancelSeek && instance()->isSeeking(previous)) {
+			instance()->cancelSeeking(previous);
+		}
 		updateControlsVisibility();
 		updateLabelsGeometry();
 		handleSongUpdate(instance()->getState(_type));
@@ -1076,7 +1082,6 @@ void Widget::handleSongUpdate(const TrackState &state) {
 		? tr::lng_shortcuts_media_pause(tr::now)
 		: tr::lng_shortcuts_media_play(tr::now));
 
-	_playbackSlider->setAllowed(false);
 	{
 		syncProgressMode();
 		const auto ring = ringProgress();
@@ -1098,7 +1103,6 @@ void Widget::handleSongUpdate(const TrackState &state) {
 			_ringAnimation.start();
 		}
 	}
-	_playbackSlider->setPlaying(showPause && !state.id.audio()->loading());
 	if (_lyricsPaused != !showPause) {
 		_lyricsPaused = !showPause;
 		_lyricIndex = -2;
@@ -1159,6 +1163,13 @@ void Widget::handleSongChange() {
 	_lastSongFromAnotherSession = document
 		&& (document->session().uniqueId()
 			!= _controller->session().uniqueId());
+	if (!document || _lastSongId.audio() != document
+		|| _lastSongId.contextId() != current.contextId()) {
+		// A release after a track switch must not seek the new track.
+		_playbackSlider->cancelChange();
+		_seekPositionMs = -1;
+		_lastDurationMs = 0;
+	}
 	if (!current || !document) {
 		_labelsDown = false;
 		_titleText = TextWithEntities();

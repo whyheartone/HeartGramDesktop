@@ -48,23 +48,19 @@ VolumeController::VolumeController(
 		applyVolumeChange(volume);
 	});
 	_slider->setChangeFinishedCallback([=](float64 volume) {
-		if (UsesVoiceLevel(_type())) {
-			Extera::Volume::SetRememberedVoice(volume);
+		if (_voiceLevel) {
+			Extera::Volume::SetRememberedVoice(Extera::Volume::Voice());
 		} else if (volume > 0) {
 			Core::App().settings().setRememberedSongVolume(volume);
 		}
-		applyVolumeChange(volume);
-		Core::App().saveSettingsDelayed();
 	});
 	rpl::merge(
 		Core::App().settings().songVolumeChanges() | rpl::to_empty,
 		Extera::Volume::Changes()
 	) | rpl::on_next([=] {
-		if (!_slider->isChanging()) {
-			_slider->setValue(CurrentVolume(_type()));
-		}
+		refresh();
 	}, lifetime());
-	setVolume(CurrentVolume(_type()));
+	refresh();
 
 	resize(st::mediaPlayerPanelVolumeWidth, 2 * st::mediaPlayerPanelPlaybackPadding + st::mediaPlayerPanelPlayback.width);
 }
@@ -84,34 +80,35 @@ void VolumeController::resizeEvent(QResizeEvent *e) {
 }
 
 void VolumeController::showEvent(QShowEvent *e) {
+	refresh();
+}
+
+void VolumeController::refresh() {
+	const auto voice = UsesVoiceLevel(_type());
+	if (_voiceLevel != voice) {
+		// A drag or delayed wheel release belongs to the previous level.
+		_slider->cancelChange();
+		_voiceLevel = voice;
+	}
 	if (!_slider->isChanging()) {
 		_slider->setValue(CurrentVolume(_type()));
 	}
 }
 
-void VolumeController::setVolume(float64 volume) {
-	_slider->setValue(volume);
-	if (UsesVoiceLevel(_type())) {
-		Extera::Volume::SetRememberedVoice(volume);
-	} else if (volume > 0) {
-		Core::App().settings().setRememberedSongVolume(volume);
-	}
-	applyVolumeChange(volume);
-}
-
 void VolumeController::applyVolumeChange(float64 volume) {
-	if (UsesVoiceLevel(_type())) {
+	if (_voiceLevel) {
 		if (volume != Extera::Volume::Voice()) {
-			mixer()->setVoiceVolume(volume);
+			// The mixer observes the rounded, persisted percentage.
 			Extera::Volume::SetVoice(volume);
 		}
 	} else if (volume != Core::App().settings().songVolume()) {
 		mixer()->setSongVolume(volume);
 		Core::App().settings().setSongVolume(volume);
+		Core::App().saveSettingsDelayed();
 	}
 }
 
-void PrepareVolumeDropdown(
+VolumeController *PrepareVolumeDropdown(
 		not_null<Dropdown*> dropdown,
 		not_null<Window::SessionController*> controller,
 		Fn<AudioMsgId::Type()> type,
@@ -136,6 +133,7 @@ void PrepareVolumeDropdown(
 	) | rpl::on_next([=](not_null<QWheelEvent*> e) {
 		volume->outerWheelEvent(e);
 	}, volume->lifetime());
+	return volume;
 }
 
 } // namespace Media::Player

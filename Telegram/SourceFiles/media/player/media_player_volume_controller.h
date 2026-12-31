@@ -32,6 +32,7 @@ public:
 		not_null<Window::SessionController*> controller,
 		Fn<AudioMsgId::Type()> type);
 
+	void refresh();
 	void setIsVertical(bool vertical);
 	void outerWheelEvent(not_null<QWheelEvent*> e);
 
@@ -40,15 +41,15 @@ protected:
 	void showEvent(QShowEvent *e) override;
 
 private:
-	void setVolume(float64 volume);
 	void applyVolumeChange(float64 volume);
 
 	const Fn<AudioMsgId::Type()> _type;
 	object_ptr<Ui::MediaSlider> _slider;
+	bool _voiceLevel = false;
 
 };
 
-void PrepareVolumeDropdown(
+VolumeController *PrepareVolumeDropdown(
 	not_null<Dropdown*> dropdown,
 	not_null<Window::SessionController*> controller,
 	Fn<AudioMsgId::Type()> type,

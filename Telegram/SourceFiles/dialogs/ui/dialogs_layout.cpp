@@ -526,7 +526,7 @@ constexpr auto kTileSide = 6;
 constexpr auto kTileContentShift = 11;
 
 [[nodiscard]] QColor TileColor(const PaintContext &context) {
-	return Extera::Bool(u"md3_tile_background"_q)
+	return Extera::Config::Instance().chatTiles().background
 		? anim::color(context.currentBg->color(), st::windowFg->c, 0.03)
 		: context.currentBg->color();
 }
@@ -534,26 +534,38 @@ constexpr auto kTileContentShift = 11;
 [[nodiscard]] QPainterPath TilePath(
 		QRect geometry,
 		const PaintContext &context,
-		int side) {
-	const auto gap = std::clamp(Extera::Int(u"md3_tile_gap"_q), 0, 5);
+		int side,
+		int shift) {
+	const auto &settings = Extera::Config::Instance().chatTiles();
+	const auto gap = settings.gap;
 	const auto top = style::ConvertScale(gap + (context.tileFirst ? 2 : 0));
 	const auto bottom = style::ConvertScale(gap + (context.tileLast ? 2 : 0));
 	const auto limit = std::max(0, std::min(
 		geometry.width() - 2 * side,
 		geometry.height() - top - bottom)) / 2.;
-	const auto radius = [&](const QString &key) {
-		return std::min(limit, qreal(style::ConvertScale(
-			std::clamp(Extera::Int(key), 0, 28))));
+	const auto radius = [&](int value) {
+		return std::min(limit, qreal(style::ConvertScale(value)));
 	};
-	const auto big = radius(u"md3_tile_radius"_q);
-	const auto small = radius(u"md3_tile_inner"_q);
-	const auto upper = context.tileFirst ? big : small;
-	const auto lower = context.tileLast ? big : small;
+	const auto upper = radius(context.tileFirst ? settings.radius : settings.inner);
+	const auto lower = radius(context.tileLast ? settings.radius : settings.inner);
 	const auto r = QRectF(
-		geometry.left() + side,
+		geometry.left() + side - shift,
 		geometry.top() + top,
 		geometry.width() - 2 * side,
 		geometry.height() - top - bottom);
+	// A list has just four combinations of outer and inner corners.
+	// Store geometry only. Selection, hover and palette are still live.
+	struct Tile {
+		QRectF rect;
+		qreal upper = -1.;
+		qreal lower = -1.;
+		QPainterPath path;
+	};
+	static thread_local auto tiles = std::array<Tile, 4>();
+	auto &tile = tiles[(context.tileFirst ? 2 : 0) + (context.tileLast ? 1 : 0)];
+	if (tile.rect == r && tile.upper == upper && tile.lower == lower) {
+		return tile.path;
+	}
 	auto path = QPainterPath();
 	path.moveTo(r.left() + upper, r.top());
 	path.lineTo(r.right() - upper, r.top());
@@ -565,6 +577,7 @@ constexpr auto kTileContentShift = 11;
 	path.lineTo(r.left(), r.top() + upper);
 	path.arcTo(QRectF(r.left(), r.top(), 2 * upper, 2 * upper), 180, -90);
 	path.closeSubpath();
+	tile = { r, upper, lower, path };
 	return path;
 }
 
@@ -585,13 +598,12 @@ public:
 			? st::dialogsBgOver->c
 			: tileColor;
 		p.fillRect(geometry, outer.currentBg);
-		_path = TilePath(geometry, outer, style::ConvertScale(kTileSide));
+		_path = TilePath(geometry, outer, style::ConvertScale(kTileSide), _shift);
+		p.translate(_shift, 0);
 		{
 			auto hq = PainterHighQualityEnabler(p);
 			p.fillPath(_path, bg);
 		}
-		p.translate(_shift, 0);
-		_path.translate(-_shift, 0);
 		context.width -= 2 * _shift;
 		context.currentBg = QBrush(tileColor);
 		context.tilePath = &_path;

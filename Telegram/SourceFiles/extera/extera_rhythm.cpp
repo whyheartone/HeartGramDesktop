@@ -3,6 +3,7 @@
 // the PCM handed to OpenAL.
 #include "extera/extera_rhythm.h"
 
+#include <QtCore/QtMath>
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
 
@@ -68,9 +69,8 @@ struct Frame {
 
 class Fft final {
 public:
-	Fft() : _real(kWindow), _imag(kWindow), _spectrum(kWindow / 2 + 1) {
+	Fft() {
 		const auto n = kWindow;
-		_reverse.resize(n);
 		auto bits = 0;
 		while ((1 << bits) < n) {
 			++bits;
@@ -100,14 +100,30 @@ public:
 	}
 
 	void forward(const float *samples) {
-		for (auto i = 0; i != kWindow; ++i) {
-			_real[i] = samples[_reverse[i]];
-			_imag[i] = 0.f;
+		// The first two radix-2 stages have only real inputs and
+		// coefficients 1 and -i. Fuse them with the bit-reversed load.
+		for (auto i = 0; i != kWindow; i += 4) {
+			const auto a = samples[_reverse[i]];
+			const auto b = samples[_reverse[i + 1]];
+			const auto c = samples[_reverse[i + 2]];
+			const auto d = samples[_reverse[i + 3]];
+			_real[i] = (a + b) + (c + d);
+			_real[i + 2] = (a + b) - (c + d);
+			_imag[i] = _imag[i + 2] = 0.f;
+			// Retain the same rounded quarter-turn as the general stage.
+			const auto [cr, ci] = _twiddles[3];
+			const auto tr = cr * (c - d);
+			const auto ti = ci * (c - d);
+			_real[i + 1] = (a - b) + tr;
+			_real[i + 3] = (a - b) - tr;
+			_imag[i + 1] = ti;
+			_imag[i + 3] = -ti;
 		}
-		for (auto size = 1; size < kWindow; size *= 2) {
-			for (auto k = 0; k != size; ++k) {
-				const auto [cr, ci] = _twiddles[size + k];
-				for (auto i = k; i < kWindow; i += size * 2) {
+		for (auto size = 4; size < kWindow; size *= 2) {
+			for (auto block = 0; block < kWindow; block += 2 * size) {
+				for (auto k = 0; k < size; ++k) {
+					const auto [cr, ci] = _twiddles[size + k];
+					const auto i = block + k;
 					const auto j = i + size;
 					const auto tr = cr * _real[j] - ci * _imag[j];
 					const auto ti = _imag[j] * cr + _real[j] * ci;
@@ -129,10 +145,10 @@ public:
 
 private:
 	std::array<std::array<float, 2>, kWindow> _twiddles = {};
-	std::vector<int> _reverse;
-	std::vector<float> _real;
-	std::vector<float> _imag;
-	std::vector<float> _spectrum;
+	std::array<int, kWindow> _reverse = {};
+	std::array<float, kWindow> _real = {};
+	std::array<float, kWindow> _imag = {};
+	std::array<float, kWindow / 2 + 1> _spectrum = {};
 
 };
 
@@ -327,7 +343,9 @@ void Analyzer::reset(int rate) {
 		previous = std::min(
 			1023,
 			std::max(low + 1, int(std::ceil(to / binWidth))));
-		_bandFrom[i] = low;
+		// At low effective sample rates the last bands can be entirely
+		// above Nyquist. An empty band has no energy.
+		_bandFrom[i] = std::min(low, previous);
 		_bandTo[i] = previous;
 		const auto center = std::sqrt(from * to);
 		const auto kind = (center < 150.) ? 0 : (center < 2000.) ? 1 : 2;
@@ -819,16 +837,16 @@ void Analyzer::updateTempo() {
 
 void Analyzer::analyze(int64 timeUs) {
 	auto sumSquares = 0.;
-	for (auto i = 0; i != kWindow; ++i) {
+	for (auto i = kWindow - kHop; i != kWindow; ++i) {
 		const auto value = _samples[(_position + i) & (kWindow - 1)];
-		if (i >= 1536) {
-			sumSquares += double(value) * value;
-		}
-		_frameSamples[i] = value * _window[i];
+		sumSquares += double(value) * value;
 	}
-	const auto rms = float(std::sqrt(sumSquares / 512.));
+	const auto rms = float(std::sqrt(sumSquares / kHop));
 	const auto silent = (rms < 1e-4f);
 	if (!silent) {
+		for (auto i = 0; i != kWindow; ++i) {
+			_frameSamples[i] = _samples[(_position + i) & (kWindow - 1)] * _window[i];
+		}
 		_fft.forward(_frameSamples.data());
 	}
 	auto &past = _pastLevels[_frame % 2];
@@ -843,7 +861,7 @@ void Analyzer::analyze(int64 timeUs) {
 		for (auto k = _bandFrom[i]; !silent && k < _bandTo[i]; ++k) {
 			band += _fft.band(k);
 		}
-		const auto level = silent
+		const auto level = (silent || _bandFrom[i] == _bandTo[i])
 			? 0.f
 			: float(std::log1p(
 				((band * 1000.f) * 0.001953125f) / (_bandTo[i] - _bandFrom[i])));
@@ -943,12 +961,16 @@ void Analyzer::analyze(int64 timeUs) {
 }
 
 struct Shared {
+	// Keep the expensive FFT off the lock used by the UI. Writers always
+	// acquire the analyzer lock before the short frame queue lock.
+	QMutex analyzerMutex;
 	QMutex mutex;
+	quint32 playId = 0;
 	std::vector<Frame> fresh;
 	Analyzer analyzer = Analyzer(fresh);
 	std::deque<Frame> frames;
 	int rate = 0;
-	crl::time expected = -1;
+	qint64 expected = -1;
 	std::vector<float> mono;
 };
 
@@ -985,7 +1007,8 @@ Shared &Instance() {
 } // namespace
 
 void Feed(
-		crl::time startMs,
+		quint32 playId,
+		qint64 startMs,
 		const char *data,
 		int bytes,
 		int alFormat,
@@ -1009,16 +1032,19 @@ void Feed(
 		return;
 	}
 	auto &state = Instance();
-	QMutexLocker lock(&state.mutex);
-	if (state.rate != frequency
+	QMutexLocker analysis(&state.analyzerMutex);
+	if (state.playId != playId
+		|| state.rate != frequency
 		|| state.expected < 0
 		|| std::abs(startMs - state.expected) > 250) {
 		state.rate = frequency;
 		state.analyzer.reset(frequency);
-		state.frames.clear();
 		state.fresh.clear();
+		QMutexLocker lock(&state.mutex);
+		state.playId = playId;
+		state.frames.clear();
 	}
-	state.expected = startMs + crl::time(frames * 1000LL / frequency);
+	state.expected = startMs + qint64(frames * 1000LL / frequency);
 	state.mono.resize(frames);
 	for (auto i = 0; i != frames; ++i) {
 		state.mono[i] = ReadSample(data, i, channels, alFormat);
@@ -1027,6 +1053,7 @@ void Feed(
 		state.mono.data(),
 		frames,
 		startMs * 1000LL);
+	QMutexLocker lock(&state.mutex);
 	for (const auto &frame : state.fresh) {
 		state.frames.push_back(frame);
 	}
@@ -1036,11 +1063,10 @@ void Feed(
 	}
 }
 
-bool Read(crl::time positionMs, State &state) {
+bool Read(quint32 playId, qint64 positionMs, State &state) {
 	auto &shared = Instance();
-	// The audio loader can be analysing a full second of PCM. Read its queued beats next frame.
 	auto lock = std::unique_lock(shared.mutex, std::try_to_lock);
-	if (!lock.owns_lock()) {
+	if (!lock.owns_lock() || shared.playId != playId) {
 		return false;
 	}
 	const auto target = positionMs * 1000LL + 40000;
@@ -1070,7 +1096,9 @@ bool Read(crl::time positionMs, State &state) {
 
 void Reset() {
 	auto &state = Instance();
+	QMutexLocker analysis(&state.analyzerMutex);
 	QMutexLocker lock(&state.mutex);
+	state.playId = 0;
 	state.frames.clear();
 	state.fresh.clear();
 	state.analyzer.reset(0);

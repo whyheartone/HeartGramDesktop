@@ -56,6 +56,7 @@ public:
 		return _mouseDown;
 	}
 
+	void cancelChange();
 	void setMoveByWheel(bool move);
 
 	QAccessible::Role accessibilityRole() override {

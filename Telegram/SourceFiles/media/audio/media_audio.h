@@ -365,6 +365,7 @@ private:
 	QTimer _timer;
 
 	bool _volumeChangedSong = false;
+	bool _volumeChangedVoice = false;
 	bool _volumeChangedVideo = false;
 
 	bool _suppressAll = false;

@@ -403,6 +403,7 @@ InnerWidget::InnerWidget(
 		return key.startsWith(u"chat_highlight_"_q)
 			|| key == u"md3_chat_list"_q
 			|| key == u"sender_mini_avatars"_q
+			|| key.startsWith(u"streamer_"_q)
 			|| key.startsWith(u"md3_tile_"_q);
 	}) | rpl::on_next([=](const QString &key) {
 		const auto highlight = key.startsWith(u"chat_highlight_"_q);
@@ -1308,6 +1309,10 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 	const auto tiles = Extera::Bool(u"md3_chat_list"_q)
 		&& (_state == WidgetState::Default)
 		&& !communityModeShown();
+	// Animated cache overlays bypass both the tile inset and the privacy
+	// masks in RowPainter. Keep caching static rows in either mode.
+	const auto staticRowsOnly = tiles
+		|| (_rowsScrollCache.scrolling() && Extera::Streamer::Active());
 	const auto paintRow = [&](
 			not_null<Row*> row,
 			bool selected,
@@ -1370,9 +1375,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			: _chatPreviewRow.key
 			? (row->key() == _chatPreviewRow.key)
 			: selected;
-		// Tile content has a horizontal inset. Leave animated overlays on
-		// their normal paint path, where the inset and clip are applied.
-		const auto staticTile = [&] {
+		const auto staticRow = [&] {
 			if (videoUserpic || !row->entry()->chatListPeerBadge().emojiStatusRect().isEmpty()) {
 				return false;
 			}
@@ -1388,7 +1391,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			&& !expanding
 			&& !childListShown.shown
 			&& (fullWidth > 0)
-			&& (!tiles || staticTile());
+			&& (!staticRowsOnly || staticRow());
 		if (cacheAllowed && tiles) {
 			const auto i = _cachedRows.find(cacheKey);
 			if (i != end(_cachedRows)
@@ -1522,7 +1525,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 					}
 					_cachedRows[cacheKey] = std::move(cached);
 				});
-			if (tiles && !staticTile()) {
+			if (staticRowsOnly && !staticRow()) {
 				// Animated content may only become known on its first paint.
 				invalidateCachedRow(cacheKey);
 			} else {
@@ -2201,7 +2204,8 @@ Ui::VideoUserpic *InnerWidget::validateVideoUserpic(
 		|| peer->userpicPhotoUnknown()
 		|| !peer->userpicHasVideo()
 		|| peer->isSelf()
-		|| peer->isRepliesChat()) {
+		|| peer->isRepliesChat()
+		|| Extera::Streamer::ForPeer(peer).avatar) {
 		_videoUserpics.remove(peer);
 		return nullptr;
 	}

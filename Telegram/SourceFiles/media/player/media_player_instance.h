@@ -145,7 +145,7 @@ public:
 
 	[[nodiscard]] bool isSeeking(AudioMsgId::Type type) const {
 		if (const auto data = getData(type)) {
-			return (data->seeking == data->current);
+			return data->seeking && (data->seeking == data->current);
 		}
 		return false;
 	}
@@ -363,7 +363,6 @@ private:
 	Data _voiceData;
 	std::unique_ptr<MusicListenTracker> _listenTracker;
 	bool _roundPlaying = false;
-	bool _songPausedByRound = false;
 
 	rpl::event_stream<float64> _roundVideoProgress;
 	rpl::event_stream<Switch> _switchToNext;

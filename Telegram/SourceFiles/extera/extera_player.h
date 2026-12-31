@@ -1,45 +1,19 @@
 #pragma once
 
-#include "ui/effects/animations.h"
-#include "ui/widgets/continuous_sliders.h"
+#include "base/basic_types.h"
 
+#include <crl/crl_time.h>
+#include <QtCore/QByteArray>
 #include <QtCore/QPointer>
-#include <QtGui/QColor>
+#include <QtCore/QString>
+#include <QtCore/QUrl>
 
-#include <optional>
+#include <vector>
 
 class QNetworkAccessManager;
 class QNetworkReply;
 
 namespace Extera {
-
-// Draws like the stock slider unless the Material 3 player style is on.
-class WavySlider final : public Ui::FilledSlider {
-public:
-	WavySlider(QWidget *parent, const style::FilledSlider &st);
-
-	void setPlaying(bool playing);
-	void setForced(bool forced);
-	void setAllowed(bool allowed);
-	void setColors(QColor active, QColor inactive);
-
-protected:
-	void paintEvent(QPaintEvent *e) override;
-
-private:
-	void refreshFrames();
-	[[nodiscard]] bool wavy() const;
-
-	const style::FilledSlider &_st;
-	Ui::Animations::Simple _amplitude;
-	Ui::Animations::Basic _frames;
-	std::optional<QColor> _active;
-	std::optional<QColor> _inactive;
-	bool _playing = false;
-	bool _forced = false;
-	bool _allowed = true;
-
-};
 
 inline constexpr auto kPlainLine = crl::time(-1);
 

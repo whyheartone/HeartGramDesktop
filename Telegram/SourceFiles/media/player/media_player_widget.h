@@ -11,14 +11,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_audio_msg_id.h"
 #include "ui/rp_widget.h"
 #include "ui/effects/animations.h"
-#include "base/object_ptr.h"
 #include "extera/extera_player.h"
 
-namespace Extera {
-class WavySlider;
-struct LyricLine;
-class LyricsLoader;
-} // namespace Extera
+#include <QtCore/QPointer>
 
 class DocumentData;
 class AudioMsgId;
@@ -52,6 +47,7 @@ class PlayButton;
 class SpeedButton;
 class OrderController;
 class SpeedController;
+class VolumeController;
 struct TrackState;
 
 class Widget final : public Ui::RpWidget {
@@ -184,8 +180,9 @@ private:
 	object_ptr<SpeedButton> _speedToggle;
 	object_ptr<Ui::IconButton> _close;
 	object_ptr<Ui::PlainShadow> _shadow = { nullptr };
-	object_ptr<Extera::WavySlider> _playbackSlider;
+	object_ptr<Ui::FilledSlider> _playbackSlider;
 	base::unique_qptr<Dropdown> _volume;
+	QPointer<VolumeController> _volumeController;
 	std::unique_ptr<View::PlaybackProgress> _playbackProgress;
 	std::unique_ptr<OrderController> _orderController;
 	std::unique_ptr<SpeedController> _speedController;

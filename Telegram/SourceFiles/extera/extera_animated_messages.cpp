@@ -1,6 +1,7 @@
 #include "extera/extera_animated_messages.h"
 
 #include "base/flat_map.h"
+#include "data/data_document.h"
 #include "data/data_session.h"
 #include "base/unixtime.h"
 #include "data/data_peer.h"
@@ -148,6 +149,11 @@ struct Profile {
 		switch (e.style) {
 		case 0: case 1: case 8: break;
 		case 2: below = int(std::ceil(h * 1.05 * e.intensity)); break;
+		case 3: case 9:
+			// The perspective distance below bounds vertical travel by
+			// half a row on either side, regardless of the window width.
+			above = below = (h + 1) / 2;
+			break;
 		case 4: above = below = int(std::ceil(h * 0.32 * e.intensity)); break;
 		case 5:
 			// In dark-safe mode the spinning preset only scales down.
@@ -554,18 +560,27 @@ std::optional<Frame> Controller::messageFrame(
 	if (angle != 0.) {
 		transform.rotate(angle);
 	}
+	// Qt's default perspective distance is 1024. A wide row pivoted near
+	// one side can cross the projection plane. Keep at least twice the
+	// pivot-to-edge distance, preserving the original effect on small rows.
 	if (rotationY != 0.) {
-		transform.rotate(from(rotationY), Qt::YAxis);
+		const auto reach = std::max(pivotX, fullWidth - pivotX);
+		transform.rotate(from(rotationY), Qt::YAxis, std::max(1024., 2. * reach));
 	}
 	if (rotationX != 0.) {
-		transform.rotate(from(rotationX), Qt::XAxis);
+		transform.rotate(from(rotationX), Qt::XAxis, std::max(1024., h));
 	}
 	transform.scale(scale, scale);
 	transform.translate(-pivotX, -h / 2.);
+	// A snapshot would freeze the first frame and prevent the streaming
+	// player from receiving markFrameShown() until the reveal ends.
+	const auto media = item->media();
+	const auto document = media ? media->document() : nullptr;
 	const auto alpha0 = dsafe ? 0.05 : 0.;
 	return Frame{
 		.opacity = alpha0 + (1. - alpha0) * Clamp(Decelerate(linear), 0., 1.),
 		.transform = transform,
+		.direct = document && (document->isVideoFile() || document->isAnimation()),
 	};
 }
 

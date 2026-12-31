@@ -305,6 +305,7 @@ void Config::setWorkingDir(const QString &path) {
 	_wallpaperParticles = Seasonal::Read(_values, false);
 	_menuParticles = Seasonal::Read(_values, true);
 	refreshAppearance();
+	refreshChatTiles();
 	refreshChatHighlight();
 	_inlineHighlights = boolValue(u"inline_highlights"_q);
 	++_inlineRevision;
@@ -343,6 +344,15 @@ void Config::refreshAppearance() {
 	AyuUiSettings::setMenuStagger(boolValue(u"md3_menu_stagger"_q)
 		&& !_weakDevice
 		&& !boolValue(u"am_reduce_motion"_q));
+}
+
+void Config::refreshChatTiles() {
+	_chatTiles = {
+		.gap = std::clamp(intValue(u"md3_tile_gap"_q), 0, 5),
+		.radius = std::clamp(intValue(u"md3_tile_radius"_q), 0, 28),
+		.inner = std::clamp(intValue(u"md3_tile_inner"_q), 0, 28),
+		.background = boolValue(u"md3_tile_background"_q),
+	};
 }
 
 void Config::refreshChatHighlight() {
@@ -442,7 +452,9 @@ void Config::set(const QString &key, QJsonValue value) {
 		// Chat lists repaint their visible region from the change stream.
 		// Don't invalidate the whole window and its chat background.
 		refreshChatHighlight();
-	} else if (key.startsWith(u"md3_"_q) && !key.startsWith(u"md3_tile_"_q)) {
+	} else if (key.startsWith(u"md3_tile_"_q)) {
+		refreshChatTiles();
+	} else if (key.startsWith(u"md3_"_q)) {
 		QueueAppearanceUpdate();
 	}
 	_changes.fire_copy(key);

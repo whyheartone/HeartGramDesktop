@@ -34,6 +34,16 @@ void ContinuousSlider::setDisabled(bool disabled) {
 	}
 }
 
+void ContinuousSlider::cancelChange() {
+	if (_byWheelFinished) {
+		_byWheelFinished->cancel();
+	}
+	if (_mouseDown) {
+		_mouseDown = false;
+		update();
+	}
+}
+
 void ContinuousSlider::setMoveByWheel(bool move) {
 	if (move != moveByWheel()) {
 		if (move) {

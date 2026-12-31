@@ -1323,16 +1323,19 @@ void Fader::onTimer() {
 	};
 	auto suppressGainForMusic = ComputeVolume(AudioMsgId::Type::Song);
 	auto suppressGainForMusicChanged = volumeChangedSong || _volumeChangedSong;
-	auto suppressGainForVoice = ComputeVolume(AudioMsgId::Type::Voice);
+	const auto suppressGainForVoice = ComputeVolume(AudioMsgId::Type::Voice);
+	const auto suppressGainForVoiceChanged = volumeChangedAll
+		|| _volumeChangedVoice
+		|| (_volumeChangedSong && !mixer()->separateVoice());
 	for (auto i = 0; i != kTogetherLimit; ++i) {
-		updatePlayback(AudioMsgId::Type::Voice, i, suppressGainForVoice, suppressGainForMusicChanged);
+		updatePlayback(AudioMsgId::Type::Voice, i, suppressGainForVoice, suppressGainForVoiceChanged);
 		updatePlayback(AudioMsgId::Type::Song, i, suppressGainForMusic, suppressGainForMusicChanged);
 	}
 	auto suppressGainForVideo = ComputeVolume(AudioMsgId::Type::Video);
 	auto suppressGainForVideoChanged = volumeChangedAll || _volumeChangedVideo;
 	updatePlayback(AudioMsgId::Type::Video, 0, suppressGainForVideo, suppressGainForVideoChanged);
 
-	_volumeChangedSong = _volumeChangedVideo = false;
+	_volumeChangedSong = _volumeChangedVoice = _volumeChangedVideo = false;
 
 	if (hasFading) {
 		_timer.start(kCheckFadingTimeout);
@@ -1525,7 +1528,7 @@ void Fader::songVolumeChanged() {
 }
 
 void Fader::voiceVolumeChanged() {
-	_volumeChangedSong = true;
+	_volumeChangedVoice = true;
 	onTimer();
 }
 

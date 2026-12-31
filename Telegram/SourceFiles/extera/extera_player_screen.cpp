@@ -15,6 +15,7 @@
 #include "data/data_session.h"
 #include "extera/extera_config.h"
 #include "extera/extera_player.h"
+#include "extera/extera_player_queue.h"
 #include "extera/extera_rhythm.h"
 #include "extera/extera_text.h"
 #include "history/history.h"
@@ -38,6 +39,7 @@
 #include "ui/rhi/rhi_renderer.h"
 #include "ui/rhi/rhi_shader.h"
 #include "ui/effects/animation_value.h"
+#include "ui/effects/animations.h"
 #include "ui/rp_widget.h"
 #include "ui/widgets/rp_window.h"
 #include "ui/layers/layer_manager.h"
@@ -703,7 +705,6 @@ void SpeedPanel::toggleRow(int index) {
 		anim::easeOutCirc);
 	if (index == 0) {
 		Extera::Config::Instance().setBool(u"player_change_pitch"_q, now);
-		Media::Player::instance()->updatePlaybackSpeed();
 	} else {
 		Extera::Config::Instance().setBool(u"player_rhythm"_q, now);
 	}
@@ -1505,6 +1506,8 @@ private:
 	QRectF _equalizerRect;
 	QColor _equalizerInk;
 	QPixmap _queueLayer;
+	PlayerQueueRows _queueTiles;
+	bool _queueDirectScroll = false;
 	std::vector<std::shared_ptr<Data::DocumentMedia>> _waitingForThumbs;
 
 	base::unique_qptr<Ui::PopupMenu> _menu;
@@ -1604,7 +1607,7 @@ Screen::Screen(
 	) | rpl::on_next([=] {
 		// File downloads do not change the playlist's searchable metadata.
 		// Only invalidate a cached page if one of its missing covers arrived.
-		if (_modeValue != 2 || _queueLayer.isNull()) {
+		if (_modeValue != 2 || _waitingForThumbs.empty()) {
 			return;
 		}
 		for (const auto &media : _waitingForThumbs) {
@@ -1642,6 +1645,7 @@ Screen::Screen(
 			update();
 		}
 		if (key == u"player_google_sans"_q || key == u"player_font"_q) {
+			_queueTiles.clear();
 			_queueLayer = QPixmap();
 			_layoutWidth = 0;
 			_lyricRowsIndex = -1;
@@ -2021,6 +2025,7 @@ void Screen::switchWindow() {
 	}
 	const auto parent = _detached ? _detached->body().get() : _mainParent.data();
 	bindParent(parent);
+	_queueTiles.clear();
 	_queueLayer = _coverScaled = _coverRounded = QPixmap();
 	_layoutWidth = 0;
 	_backgroundDirty = _baseDirty = true;
@@ -2583,6 +2588,7 @@ void Screen::computeGeometry() {
 		if (_modeValue == 2) {
 			clampQueueScroll();
 		}
+		_queueTiles.clear();
 		_queueLayer = QPixmap();
 	} else if (!_equalizerRect.isEmpty()) {
 		_equalizerRect.translate(stage.topLeft() - oldStage.topLeft());
@@ -2619,6 +2625,11 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 			return;
 		}
 		loadTrack(state.id);
+	} else if (_id.externalPlayId() != state.id.externalPlayId()) {
+		// Initialization and seeks can replace just the underlying stream.
+		_id = state.id;
+		_rhythmState = Rhythm::State();
+		_pulse = _impact = _drop = _surge = _bloom = 0.;
 	}
 	const auto wasPlaying = _playing;
 	const auto wasLoading = _loading;
@@ -2754,6 +2765,7 @@ void Screen::updateCoverColors() {
 	_colorAnimation.stop();
 	_to = next;
 	const auto refresh = [=] {
+		_queueTiles.clear();
 		_queueLayer = QPixmap();
 		updateBackdrop();
 #ifdef Q_OS_WIN
@@ -2779,6 +2791,7 @@ void Screen::refreshQueue() {
 		return;
 	}
 	_rowsSearch.reset();
+	_queueTiles.clear();
 	_queueLayer = QPixmap();
 	_queue = Media::Player::instance()->playlistView(AudioMsgId::Type::Song);
 	if (_modeValue == 2) {
@@ -2844,6 +2857,7 @@ void Screen::setMode(int mode) {
 	}
 	if (_modeValue == 2 && mode != 2) {
 		_search = QString();
+		_queueTiles.clear();
 		_queueLayer = QPixmap();
 	}
 	_modeValue = mode;
@@ -3690,7 +3704,7 @@ void Screen::click(Id id) {
 		const auto next = Media::Player::NextMusicSpeed(current);
 		settings.setAudioPlaybackSpeed(next);
 		Core::App().saveSettingsDelayed();
-		instance->updatePlaybackSpeed();
+		instance->setPlaybackSpeed(type, std::nullopt);
 		applyState(instance->getState(type));
 	} break;
 	case Id::Lyrics: setMode(1); break;
@@ -3849,7 +3863,9 @@ void Screen::showSpeedMenu() {
 		[=](float64 speed) {
 			Core::App().settings().setAudioPlaybackSpeed(speed);
 			Core::App().saveSettingsDelayed();
-			Media::Player::instance()->updatePlaybackSpeed();
+			Media::Player::instance()->setPlaybackSpeed(
+				AudioMsgId::Type::Song,
+				std::nullopt);
 			if (weak) {
 				weak->applyState(Media::Player::instance()->getState(
 					AudioMsgId::Type::Song));
@@ -3871,6 +3887,10 @@ void Screen::wheelEvent(QWheelEvent *e) {
 			float64(rows * S(56)) - rectOf(Id::QueueRow).height());
 		const auto target = std::clamp(_queueScroll.target - distance, 0., max);
 		if (anim::Disabled() || !e->pixelDelta().isNull()) {
+			if (!_queueScroll.running && _queueScroll.value == target) {
+				return;
+			}
+			_queueDirectScroll = true;
 			_queueScroll.jump(target);
 			_queueLayer = QPixmap();
 			update(stageRect().toAlignedRect());
@@ -3885,11 +3905,17 @@ void Screen::wheelEvent(QWheelEvent *e) {
 			}
 			_manualScrollHold.callOnce(kManualScrollHold);
 		}
-		_lyricScroll.to(std::clamp(
+		const auto target = std::clamp(
 			_lyricScroll.target - distance,
 			0.,
-			std::max(0., _lyricsContentHeight)));
-		ensureFrames();
+			std::max(0., _lyricsContentHeight));
+		if (anim::Disabled() || !e->pixelDelta().isNull()) {
+			_lyricScroll.jump(target);
+			update(stageRect().toAlignedRect());
+		} else {
+			_lyricScroll.to(target);
+			ensureFrames();
+		}
 	}
 }
 
@@ -4315,11 +4341,8 @@ void Screen::stepRhythm() {
 	auto mid = 0.;
 	auto high = 0.;
 	if (animating) {
-		const auto speed = Core::App().settings().audioPlaybackSpeed(false);
-		const auto position = _position
-			+ crl::time((now - _positionAt) * speed);
 		_rhythmState.clearEvents();
-		Rhythm::Read(position, _rhythmState);
+		Rhythm::Read(_id.externalPlayId(), shownPosition(), _rhythmState);
 		const auto &state = _rhythmState;
 		// Respond to transients even before the tempo tracker locks on.
 		const auto attack = std::clamp(std::max({
@@ -4820,6 +4843,7 @@ void Screen::paintLyrics(
 	const auto side = S(20);
 	const auto width = int(stage.width()) - side * 2;
 	const auto initial = _layouts.empty();
+	const auto oldScroll = _lyricScroll.value;
 	layoutLyrics(width);
 	const auto padding = D(11.);
 	const auto current = std::max(_lyricIndex, 0);
@@ -4832,6 +4856,8 @@ void Screen::paintLyrics(
 		? _g.coverTop + _g.coverSize * 0.5 - stage.top()
 		: stage.height() * 0.5;
 	const auto inset = plain ? D(48.) : focusY;
+	const auto atEnd = plain && !_lyricScroll.running && _lyricsContentHeight > 0.
+		&& std::abs(oldScroll - _lyricsContentHeight) < 0.5;
 	_lyricsContentHeight = plain
 		? std::max(0., _layoutTotal + 2. * inset + D(36.) - stage.height())
 		: _layoutTotal;
@@ -4843,6 +4869,11 @@ void Screen::paintLyrics(
 			_lyricScroll.to(target);
 			ensureFrames();
 		}
+	} else if (atEnd) {
+		_lyricScroll.jump(_lyricsContentHeight);
+	} else if (_lyricScroll.value > _lyricsContentHeight
+			|| _lyricScroll.target > _lyricsContentHeight) {
+		_lyricScroll.jump(std::min(_lyricScroll.target, _lyricsContentHeight));
 	}
 	const auto scroll = _lyricScroll.value;
 
@@ -4882,16 +4913,19 @@ void Screen::paintLyrics(
 		if (top + height < stage.top()) {
 			continue;
 		}
+		// A wrapped paragraph can be taller than the viewport. Fade only at
+		// its outer edges and never leave an invisible seek target.
+		const auto fadeInset = std::min(height / 2., fade);
+		const auto edgeDistance = std::min(
+			top + height - fadeInset - stage.top(),
+			stage.bottom() - top - fadeInset);
+		const auto edgeAlpha = Clamp01(edgeDistance / fade);
+		if (edgeAlpha <= 0.) {
+			continue;
+		}
 		_lineRects.emplace_back(i, QRectF(stage.left() + side, top, width, height));
 		if (cullLines && !dirty.intersects(QRectF(
 				stage.left(), top - D(16.), stage.width(), height + D(32.)).toAlignedRect())) {
-			continue;
-		}
-		const auto edgeDistance = std::min(
-			(top + height / 2.) - stage.top(),
-			stage.bottom() - (top + height / 2.));
-		const auto edgeAlpha = Clamp01(edgeDistance / fade);
-		if (edgeAlpha <= 0.) {
 			continue;
 		}
 		const auto active = (i == _lyricIndex);
@@ -4995,8 +5029,9 @@ void Screen::layoutLyrics(int width) {
 		&& _layoutGoogleSans == googleSans) {
 		return;
 	}
-	const auto preserveAnchor = (_layoutGoogleSans != googleSans)
-		&& !_layoutTop.empty() && _layouts.size() == _lyrics.size();
+	// Preserve the line being read when a resize or font change rewraps it.
+	const auto preserveAnchor = !_layoutTop.empty()
+		&& _layouts.size() == _lyrics.size();
 	const auto plainPadding = (!_lyrics.empty() && _lyrics.front().at == kPlainLine)
 		? D(48.)
 		: 0.;
@@ -5076,7 +5111,7 @@ Image *Screen::thumbnailFor(not_null<DocumentData*> document, FullMsgId id) {
 		media->thumbnailWanted(Data::FileOrigin(id));
 	}
 	const auto result = media->thumbnail();
-	if (!result && !_queueLayer.isNull()) {
+	if (!result) {
 		_waitingForThumbs.push_back(media);
 	}
 	return result;
@@ -5101,8 +5136,9 @@ void Screen::paintQueue(
 		|| _queueLayer.devicePixelRatioF() != dpr)) {
 		_queueLayer = QPixmap();
 	}
+	const auto directScroll = std::exchange(_queueDirectScroll, false);
 	if (_queueLayer.isNull() && _queueGrab < 0. && !_queueScroll.running
-		&& !_colorAnimation.animating()
+		&& !directScroll && !_colorAnimation.animating()
 		&& !stage.isEmpty()) {
 		_queueLayer = QPixmap(pixels);
 		if (!_queueLayer.isNull()) {
@@ -5111,8 +5147,8 @@ void Screen::paintQueue(
 			auto q = QPainter(&_queueLayer);
 			auto hq = PainterHighQualityEnabler(q);
 			q.translate(-stage.topLeft());
-			_waitingForThumbs.clear();
 			paintQueueRows(q, c, QRegion(stage));
+			_queueTiles.clear();
 		}
 	}
 	if (_queueLayer.isNull()) {
@@ -5139,6 +5175,7 @@ void Screen::paintQueueRows(
 		QPainter &p,
 		const PlayerPalette &c,
 		const QRegion &dirty) {
+	_waitingForThumbs.clear();
 	const auto field = queueRectOf(Id::QueueSearch);
 	p.setPen(Qt::NoPen);
 	p.setBrush(c.surface);
@@ -5174,14 +5211,15 @@ void Screen::paintQueueRows(
 	const auto rowHeight = S(56);
 	const auto origin = queueOrigin(area, int(rows.size()));
 	const auto side = int(area.left()) + S(20);
-	const auto titleFont = Font(15, true);
-	const auto subFont = Font(13, false);
-	const auto ratio = p.device()->devicePixelRatioF();
-	const auto baseline = [=](int offset) {
-		return std::round(offset * ratio) / ratio;
+	const auto layout = PlayerQueueRows::Layout{
+		.palette = c,
+		.area = area,
+		.height = rowHeight,
+		.title = Font(15, true),
+		.artist = Font(13, false),
+		.stableColors = !_colorAnimation.animating(),
+		.scrolling = _queueLayer.isNull(),
 	};
-	const auto titleY = baseline(S(9) + titleFont->ascent);
-	const auto artistY = baseline(S(29) + subFont->ascent);
 	_equalizerRect = QRectF();
 	const auto first = std::max(0, int((area.top() - origin) / rowHeight) - 1);
 	for (auto k = first; k < int(rows.size()); ++k) {
@@ -5203,65 +5241,20 @@ void Screen::paintQueueRows(
 				area.left(), top - 2., area.width(), rowHeight + 4.).toAlignedRect())) {
 			continue;
 		}
-		if (current) {
-			p.setPen(Qt::NoPen);
-			p.setBrush(c.surface);
-			p.drawRoundedRect(QRectF(side - S(8), top + S(2), area.width() - S(12) * 2, rowHeight - S(4)), D(16.), D(16.));
-		}
-		const auto radius = current ? D(12.) : cover.width() / 2.;
 		const auto item = owner ? owner->message(_queue.items[index]) : nullptr;
 		const auto media = item ? item->media() : nullptr;
 		const auto document = media ? media->document() : nullptr;
 		const auto thumb = document
 			? thumbnailFor(document, _queue.items[index])
 			: nullptr;
-		p.setPen(Qt::NoPen);
-		auto clip = QPainterPath();
-		clip.addRoundedRect(cover, radius, radius);
-		if (thumb) {
-			p.save();
-			p.setClipPath(clip, Qt::IntersectClip);
-			const auto &pix = thumb->pix(S(44), S(44));
-			p.drawPixmap(cover, pix, QRectF(pix.rect()));
-			p.restore();
-			p.setBrush(QColor(0, 0, 0, 90));
-			p.drawPath(clip);
-		} else {
-			p.setBrush(current ? c.accent : c.tonal);
-			p.drawPath(clip);
-		}
-		p.setBrush(thumb ? QColor(Qt::white) : (current ? c.onAccent : c.onTonal));
-		const auto center = cover.center();
-		if (current && _playing) {
-			_equalizerInk = p.brush().color();
-		} else {
-			const auto h = D(6.);
-			auto tri = QPainterPath();
-			tri.moveTo(center.x() + h, center.y());
-			tri.lineTo(center.x() - h * 0.7, center.y() - h);
-			tri.lineTo(center.x() - h * 0.7, center.y() + h);
-			tri.closeSubpath();
-			p.drawPath(tri);
-		}
-		auto title = QString();
-		auto subtitle = QString();
-		if (document) {
-			if (const auto song = document->song()) {
-				title = song->title;
-				subtitle = song->performer;
-			}
-			if (title.isEmpty()) {
-				title = document->filename();
-			}
-		}
-		const auto textLeft = side + S(60);
-		const auto textWidth = int(area.right()) - textLeft - S(20);
-		p.setPen(current ? c.accent : c.text);
-		p.setFont(titleFont->f);
-		p.drawText(QPointF(textLeft, top + titleY), titleFont->elided(title, textWidth));
-		p.setPen(c.textSecondary);
-		p.setFont(subFont->f);
-		p.drawText(QPointF(textLeft, top + artistY), subFont->elided(subtitle, textWidth));
+		_queueTiles.paint(p, layout, {
+			.top = top,
+			.cover = cover,
+			.document = document,
+			.thumb = thumb,
+			.current = current,
+			.equalizerInk = (current && _playing) ? &_equalizerInk : nullptr,
+		});
 	}
 	if (const auto thumb = queueThumb(); !thumb.isEmpty()) {
 		const auto margin = (_queueGrab >= 0.) ? D(4.) : D(5.5);

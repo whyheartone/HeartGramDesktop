@@ -14,6 +14,13 @@ struct BubbleAppearance {
 	int dim = 0;
 };
 
+struct ChatTileAppearance {
+	int gap = 1;
+	int radius = 20;
+	int inner = 6;
+	bool background = true;
+};
+
 struct ChatHighlightAppearance {
 	QColor tint; // Invalid = the theme's own hue.
 	int brightness = 0;
@@ -49,6 +56,9 @@ public:
 	}
 	[[nodiscard]] int wallpaperDim() const { return _wallpaperDim; }
 	[[nodiscard]] int wallpaperTint() const { return _wallpaperTint; }
+	[[nodiscard]] const ChatTileAppearance &chatTiles() const {
+		return _chatTiles;
+	}
 	[[nodiscard]] const ChatHighlightAppearance &chatHighlight() const {
 		return _chatHighlight;
 	}
@@ -84,6 +94,7 @@ private:
 	void set(const QString &key, QJsonValue value);
 	void load();
 	void refreshAppearance();
+	void refreshChatTiles();
 	void refreshChatHighlight();
 	[[nodiscard]] QString path() const;
 
@@ -93,6 +104,7 @@ private:
 	base::Timer _saveTimer;
 	BubbleAppearance _incoming;
 	BubbleAppearance _outgoing;
+	ChatTileAppearance _chatTiles;
 	ChatHighlightAppearance _chatHighlight;
 	bool _bubbleOtherThemes = false;
 	bool _weakDevice = false;

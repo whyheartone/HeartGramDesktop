@@ -53,12 +53,13 @@ constexpr auto kDefaultIdsLimit = 32;
 // Preload next messages if we went further from current than that.
 constexpr auto kDefaultIdsPreloadAfter = 28;
 
-[[nodiscard]] int IdsLimit() {
-	return 400;
+[[nodiscard]] int IdsLimit(AudioMsgId::Type type) {
+	// Only music has a browsable queue. Keep voice and round video slices small.
+	return (type == AudioMsgId::Type::Song) ? 400 : kDefaultIdsLimit;
 }
 
-[[nodiscard]] int IdsPreloadAfter() {
-	return IdsLimit() - (kDefaultIdsLimit - kDefaultIdsPreloadAfter);
+[[nodiscard]] int IdsPreloadAfter(AudioMsgId::Type type) {
+	return IdsLimit(type) - (kDefaultIdsLimit - kDefaultIdsPreloadAfter);
 }
 
 constexpr auto kShufflePlaylistLimit = 10'000;
@@ -216,6 +217,13 @@ Instance::Instance()
 		handleSongUpdate(audioId);
 	}, _lifetime);
 
+	Extera::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"player_change_pitch"_q) {
+			setPlaybackSpeed(AudioMsgId::Type::Song, std::nullopt);
+		}
+	}, _lifetime);
+
 	repeatChanges(
 		&_songData
 	) | rpl::on_next([=](RepeatMode mode) {
@@ -289,6 +297,10 @@ void Instance::setCurrent(const AudioMsgId &audioId) {
 			&& data->streamed
 			&& changed(data->streamed->id)) {
 			clearStreamed(data);
+		}
+		if (data->seeking) {
+			// Restarting the decoder during a seek can change just its play id.
+			data->seeking = changed(data->current) ? AudioMsgId() : audioId;
 		}
 		data->current = audioId;
 		data->isPlaying = false;
@@ -406,11 +418,9 @@ void Instance::clearStreamed(not_null<Data*> data, bool savePosition) {
 	emitUpdate(data->type);
 	data->streamed = nullptr;
 
-	_roundPlaying = false;
-	Core::App().floatPlayerToggleGifsPaused(false);
 	if (data->type == AudioMsgId::Type::Voice
-		&& std::exchange(_songPausedByRound, false)) {
-		play(AudioMsgId::Type::Song);
+		&& std::exchange(_roundPlaying, false)) {
+		Core::App().floatPlayerToggleGifsPaused(false);
 	}
 }
 
@@ -474,7 +484,7 @@ bool Instance::validPlaylist(not_null<const Data*> data) const {
 			| countDistanceInData(*key, *data->playlistRequestedKey)
 			| func::abs;
 		if (distance) {
-			return (*distance < IdsPreloadAfter());
+			return (*distance < IdsPreloadAfter(data->type));
 		}
 	}
 	return !data->playlistSlice;
@@ -494,8 +504,8 @@ void Instance::validatePlaylist(not_null<Data*> data) {
 		sharedMediaViewer(
 			&data->history->session(),
 			SharedMediaMergedKey(*key, data->overview),
-			IdsLimit(),
-			IdsLimit()
+			IdsLimit(data->type),
+			IdsLimit(data->type)
 		) | rpl::on_next([=](SparseIdsMergedSlice &&update) {
 			data->playlistSlice = std::move(update);
 			data->playlistSliceKey = key;
@@ -551,8 +561,8 @@ void Instance::validateOtherPlaylist(not_null<Data*> data) {
 		SharedMediaMergedViewer(
 			&data->history->session(),
 			SharedMediaMergedKey(*key, data->overview),
-			IdsLimit(),
-			IdsLimit()
+			IdsLimit(data->type),
+			IdsLimit(data->type)
 		) | rpl::on_next([=](SparseIdsMergedSlice &&update) {
 			data->playlistOtherSlice = std::move(update);
 			playlistUpdated(data);
@@ -1068,6 +1078,7 @@ void Instance::stop(AudioMsgId::Type type, bool asFinished) {
 		if (type == AudioMsgId::Type::Song) {
 			_listenTracker->finalize();
 		}
+		data->seeking = AudioMsgId();
 		data->resumeOnCallEnd = false;
 		data->resumeOnVoiceEnd = false;
 		_playerStopped.fire_copy({type});
@@ -1171,8 +1182,8 @@ void Instance::validateShuffleData(not_null<Data*> data) {
 				raw->migrated ? raw->migrated->peer->id : 0,
 				last),
 			data->overview),
-		IdsLimit(),
-		IdsLimit()
+		IdsLimit(data->type),
+		IdsLimit(data->type)
 	) | rpl::on_next([=](SparseIdsMergedSlice &&update) {
 		raw->nextSliceLifetime.destroy();
 
@@ -1545,20 +1556,15 @@ void Instance::emitUpdate(AudioMsgId::Type type, CheckCallback check) {
 			&& !IsStoppedOrStopping(state.state)
 			&& data->current.audio()
 			&& data->current.audio()->isVideoMessage();
-		if (_roundPlaying != activelyPlayingRound) {
+		if (type == AudioMsgId::Type::Voice
+			&& _roundPlaying != activelyPlayingRound) {
 			_roundPlaying = activelyPlayingRound;
 			requestRoundVideoRepaint();
 			Core::App().floatPlayerToggleGifsPaused(activelyPlayingRound);
-			// WHY: the mixer only mutes the song under a round video, so it
-			// kept advancing silently and the position jumped afterwards.
-			const auto song = AudioMsgId::Type::Song;
+			// A paused round can resume without going through play(audioId).
+			// Keep one resume flag for end, stop, errors and calls.
 			if (activelyPlayingRound) {
-				if (ShowPauseIcon(getState(song).state)) {
-					_songPausedByRound = true;
-					pause(song);
-				}
-			} else if (std::exchange(_songPausedByRound, false)) {
-				play(song);
+				pauseSongForVoice();
 			}
 		}
 		if (type == AudioMsgId::Type::Song) {

@@ -886,13 +886,17 @@ void Gif::draw(QPainter &p, const PaintContext &context) const {
 				activeOwnPlaying->frozenStatusText = QString();
 			}
 
-			auto info = VideoMessageFrameInfo();
-			const auto image = shapes
-				? TakeShapedFrame(*streamed, request, info)
-				: streamed->frameWithInfo(request).image;
+			// A particle elsewhere in the chat can put this item inside the
+			// paint event's bounding box without touching the actual video.
 			const auto damage = (isRound && !_seeking)
 				? ClassifyVideoPaint(p, rshaped)
 				: VideoDamage::Normal;
+			auto info = VideoMessageFrameInfo();
+			const auto image = (damage == VideoDamage::Outside)
+				? QImage()
+				: shapes
+				? TakeShapedFrame(*streamed, request, info)
+				: streamed->frameWithInfo(request).image;
 			if (damage == VideoDamage::Partial) {
 				// Reuse the last complete frame until the normal video repaint.
 				// Never acknowledge a new frame on a particle-only paint.
