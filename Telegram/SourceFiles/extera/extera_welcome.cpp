@@ -1,6 +1,5 @@
 #include "core/launcher.h"
 #include "extera/extera_welcome.h"
-#include "ayu/features/heartgram_lite.h"
 
 #include "base/call_delayed.h"
 #include "core/application.h"
@@ -67,47 +66,24 @@ void AddLinkButton(
 } // namespace
 
 void FillUnofficialInfo(not_null<Ui::VerticalLayout*> container) {
-	const auto lite = HeartGram::IsLite();
-	AddPoint(container, rpl::single(lite
-		? Text(
-			u"HeartGram — клиент Telegram с плагинами и функциями exteraGram для Windows. Он неофициальный: командами Telegram и exteraGram не разрабатывается и не поддерживается."_q,
-			u"HeartGram is a Telegram client with plugins and exteraGram features for Windows. It is unofficial and is not developed or supported by the Telegram or exteraGram teams."_q)
-		: Text(
-			u"HeartGram — неофициальная сборка AyuGram Desktop с функциями exteraGram для Windows. Командами AyuGram и exteraGram она не разрабатывается и не поддерживается."_q,
-			u"HeartGram is an unofficial AyuGram Desktop build with exteraGram features for Windows. It is not developed or supported by the AyuGram or exteraGram teams."_q)));
-	AddPoint(container, rpl::single(lite
-		? Text(
-			u"Открытый исходный код, лицензия GPL-3.0, порт exteraDesktop (@metawka). Сборка и изменения: @whyheartone."_q,
-			u"Open source, GPL-3.0, based on the exteraDesktop port (@metawka). Build and changes: @whyheartone."_q)
-		: Text(
-			u"Основа: AyuGram Desktop (Radolyn Labs) и порт exteraDesktop (@metawka), лицензия GPL-3.0. Сборка и изменения: @whyheartone."_q,
-			u"Based on AyuGram Desktop (Radolyn Labs) and the exteraDesktop port (@metawka), GPL-3.0. Build and changes: @whyheartone."_q)));
+	AddPoint(container, rpl::single(Text(
+		u"HeartGram — неофициальный клиент, использующий Telegram API."_q,
+		u"HeartGram is an unofficial client using the Telegram API."_q)));
+	AddPoint(container, rpl::single(Text(
+		u"Исходный код и лицензия GNU GPL v3 доступны на GitHub."_q,
+		u"The source code and GNU GPL v3 license are available on GitHub."_q)));
 	Ui::AddSkip(container);
 	AddLinkButton(
 		container,
-		rpl::single(Text(u"Канал HeartGram"_q, u"HeartGram channel"_q)),
-		u"@heartgramclient"_q,
-		u"https://t.me/heartgramclient"_q,
-		&st::exteraIconChannel);
+		rpl::single(Text(u"Репозиторий"_q, u"Repository"_q)),
+		u"GitHub"_q,
+		u"https://github.com/whyheartone/HeartGramDesktop"_q,
+		&st::menuIconGithub);
 	AddLinkButton(
 		container,
 		rpl::single(Text(u"Разработчик"_q, u"Developer"_q)),
 		u"@whyheartone"_q,
 		u"https://t.me/whyheartone"_q,
-		&st::exteraIconDeveloper);
-	if (!lite) {
-		AddLinkButton(
-			container,
-			rpl::single(Text(u"Основа: AyuGram"_q, u"Based on AyuGram"_q)),
-			u"@ayugram"_q,
-			u"https://t.me/ayugram"_q,
-			&st::exteraIconChannel);
-	}
-	AddLinkButton(
-		container,
-		rpl::single(Text(u"Порт exteraGram"_q, u"exteraGram port"_q)),
-		u"@metawka"_q,
-		u"https://t.me/metawka"_q,
 		&st::exteraIconDeveloper);
 }
 

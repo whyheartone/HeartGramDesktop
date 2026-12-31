@@ -5,7 +5,6 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-#include "ayu/features/heartgram_lite.h"
 #include "lang/lang_instance.h"
 
 #include "extera/extera_lang.h"
@@ -213,12 +212,8 @@ QString PluralCodeForCustom(
 [[nodiscard]] QString Rebrand(ushort index, QString value) {
 	if (index == tr::lng_intro_about.base) {
 		return IsCyrillic(value)
-			? (HeartGram::IsLite()
-				? QString::fromUtf8("Неофициальный клиент HeartGram для Windows.\nС функциями exteraGram.")
-				: QString::fromUtf8("Неофициальная сборка HeartGram для Windows.\nНа базе AyuGram и exteraGram."))
-			: (HeartGram::IsLite()
-				? QString("Unofficial HeartGram client for Windows.\nWith exteraGram features.")
-				: QString("Unofficial HeartGram build for Windows.\nBased on AyuGram and exteraGram."));
+			? u"HeartGram — неофициальный клиент,\nиспользующий Telegram API."_q
+			: u"HeartGram is an unofficial client\nusing the Telegram API."_q;
 	} else if (index == tr::lng_about_text1.base) {
 		return GetOriginalValue(index);
 	}

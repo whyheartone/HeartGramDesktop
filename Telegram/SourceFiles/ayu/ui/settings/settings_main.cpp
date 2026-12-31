@@ -220,23 +220,17 @@ void BuildLinks(SectionBuilder &builder) {
 		},
 	});
 
-	if (!HeartGram::IsLite()) {
-		builder.addSkip();
-		builder.addSubsectionTitle(rpl::single(Extera::Text(
-			u"Основано на AyuGram"_q,
-			u"Based on AyuGram"_q)));
-		builder.addButton({
-			.id = u"ayu/channel"_q,
-			.title = tr::ayu_LinksChannel(),
-			.icon = { &st::menuIconChannel },
-			.label = rpl::single(QString("@ayugram")),
-			.onClick = [=] {
-				controller->showPeerByLink(Window::PeerByLinkInfo{
-					.usernameOrId = QString("ayugram"),
-				});
-			},
-		});
-	}
+	builder.addButton({
+		.id = u"heartgram/developer"_q,
+		.title = rpl::single(Extera::Text(u"Разработчик"_q, u"Developer"_q)),
+		.icon = { &st::menuIconProfile },
+		.label = rpl::single(u"@whyheartone"_q),
+		.onClick = [=] {
+			controller->showPeerByLink(Window::PeerByLinkInfo{
+				.usernameOrId = u"whyheartone"_q,
+			});
+		},
+	});
 
 	builder.addSkip();
 }

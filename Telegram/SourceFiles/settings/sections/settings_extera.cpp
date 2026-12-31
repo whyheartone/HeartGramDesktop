@@ -3225,8 +3225,6 @@ void BuildNavigation(SectionBuilder &builder) {
 
 // Other
 
-[[nodiscard]] Type SourcesId();
-
 void BuildOther(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 
@@ -3237,27 +3235,18 @@ void BuildOther(SectionBuilder &builder) {
 	builder.card([&] {
 		AddLink(
 			builder,
-			u"project_channel"_q,
-			rpl::single(Extera::Text(
-				u"Канал HeartGram"_q,
-				u"HeartGram channel"_q)),
-			u"@heartgramclient"_q,
-			u"https://t.me/heartgramclient"_q,
-			{ &st::exteraIconChannel });
+			u"project_repository"_q,
+			rpl::single(Extera::Text(u"Репозиторий"_q, u"Repository"_q)),
+			u"GitHub"_q,
+			u"https://github.com/whyheartone/HeartGramDesktop"_q,
+			{ &st::menuIconGithub });
 		AddLink(
 			builder,
 			u"build_author"_q,
-			rpl::single(Extera::Text(
-				u"Сборка и изменения"_q,
-				u"Build and changes"_q)),
+			rpl::single(Extera::Text(u"Разработчик"_q, u"Developer"_q)),
 			u"@whyheartone"_q,
 			u"https://t.me/whyheartone"_q,
 			{ &st::exteraIconDeveloper });
-		builder.addSectionButton({
-			.title = tr::lng_extera_sources(),
-			.targetSection = SourcesId(),
-			.icon = { &st::menuIconChannel },
-		});
 		builder.addButton({
 			.id = u"extera/show_welcome"_q,
 			.title = rpl::single(Extera::Text(
@@ -3383,20 +3372,6 @@ void BuildOther(SectionBuilder &builder) {
 		u"The AI key, proxy secret and chat lists for the feed and streamer mode stay on this device."_q)));
 }
 
-// Keep the original project links addressable without indexing a second
-// settings hierarchy alongside HeartGram's merged pages.
-void BuildSources(SectionBuilder &builder) {
-	builder.addSkip();
-	builder.addSubsectionTitle(tr::lng_extera_unofficial_title());
-	builder.card([&] {
-		builder.add([=](const WidgetContext &ctx) {
-			auto info = object_ptr<Ui::VerticalLayout>(ctx.container);
-			Extera::FillUnofficialInfo(info.data());
-			return SectionBuilder::WidgetToAdd{ .widget = std::move(info) };
-		});
-	});
-}
-
 template <int Index>
 class ExteraSection : public Section<ExteraSection<Index>> {
 public:
@@ -3408,7 +3383,6 @@ public:
 
 };
 
-using HeartGramSources = ExteraSection<0>;
 using ExteraPlugins = ExteraSection<4>;
 using ExteraPluginsEngine = ExteraSection<6>;
 using ExteraNavigation = ExteraSection<7>;
@@ -3420,17 +3394,6 @@ using HeartGramChatMenu = ExteraSection<12>;
 using HeartGramChatMedia = ExteraSection<13>;
 using HeartGramChatList = ExteraSection<14>;
 using HeartGramTranslation = ExteraSection<15>;
-
-Type SourcesId() {
-	return HeartGramSources::Id();
-}
-
-const auto kSourcesMeta = BuildHelper({
-	.id = SourcesId(),
-	.parentId = AyuOtherId(),
-	.title = &tr::lng_extera_sources,
-	.icon = &st::menuIconChannel,
-}, BuildSources);
 
 const auto kPluginsMeta = BuildHelper({
 	.id = ExteraPlugins::Id(),
@@ -3546,7 +3509,6 @@ void AddChatGroups(SectionBuilder &builder) {
 
 [[nodiscard]] const BuildHelper &Meta(int index) {
 	switch (index) {
-	case 0: return kSourcesMeta;
 	case 4: return kPluginsMeta;
 	case 6: return kPluginsEngineMeta;
 	case 7: return kNavigationMeta;
@@ -3564,7 +3526,6 @@ void AddChatGroups(SectionBuilder &builder) {
 
 [[nodiscard]] rpl::producer<QString> Title(int index) {
 	switch (index) {
-	case 0: return tr::lng_extera_sources();
 	case 4: return tr::lng_extera_plugins();
 	case 6: return tr::lng_extera_plugins_engine_title();
 	case 7: return tr::lng_extera_nav_title();

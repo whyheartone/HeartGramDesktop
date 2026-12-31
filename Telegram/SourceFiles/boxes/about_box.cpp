@@ -5,8 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-#include "ayu/features/heartgram_lite.h"
-#include "extera/extera_welcome.h"
+#include "extera/extera_text.h"
 #include "extera/extera_version.h"
 #include "boxes/about_box.h"
 
@@ -46,14 +45,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace {
 
 rpl::producer<TextWithEntities> Text() {
-	if (HeartGram::IsLite()) {
-		return rpl::single(TextWithEntities{ Extera::Text(
-			u"HeartGram — клиент Telegram с плагинами и функциями exteraGram. Открытый исходный код под лицензией GNU GPL v3, порт exteraDesktop (@metawka). Сборка и изменения: @whyheartone."_q,
-			u"HeartGram is a Telegram client with plugins and exteraGram features. Open source under GNU GPL v3, based on the exteraDesktop port (@metawka). Build and changes: @whyheartone."_q) });
-	}
 	return rpl::single(TextWithEntities{ Extera::Text(
-		u"HeartGram — неофициальная сборка AyuGram Desktop с функциями exteraGram. Основа: AyuGram Desktop (Radolyn Labs) и порт exteraDesktop (@metawka), открытый исходный код под лицензией GNU GPL v3. Сборка и изменения: @whyheartone."_q,
-		u"HeartGram is an unofficial AyuGram Desktop build with exteraGram features. Based on AyuGram Desktop (Radolyn Labs) and the exteraDesktop port (@metawka), open source under GNU GPL v3. Build and changes: @whyheartone."_q) });
+		u"HeartGram — неофициальный клиент, использующий Telegram API. Распространяется по лицензии GNU GPL v3 без гарантий. Исходный код и лицензия доступны на GitHub."_q,
+		u"HeartGram is an unofficial client using the Telegram API. Distributed under GNU GPL v3 without warranty. Source code and license are available on GitHub."_q) });
 }
 
 } // namespace
@@ -93,23 +87,19 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controll
 	addText(Text());
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	if (controller) {
-		box->addButton(
-			rpl::single(Extera::Text(u"Подробнее"_q, u"More"_q)),
-			[=] {
-				box->closeBox();
-				Extera::ShowWelcomeBox(controller);
-			});
-	}
-	box->addLeftButton(
-		rpl::single(QString("@whyheartone")),
-		[box, controller]
-		{
-			box->closeBox();
+	box->addButton(rpl::single(u"GitHub"_q), [] {
+		File::OpenUrl(u"https://github.com/whyheartone/HeartGramDesktop"_q);
+	});
+	box->addLeftButton(rpl::single(u"@whyheartone"_q), [=] {
+		box->closeBox();
+		if (controller) {
 			controller->showPeerByLink(Window::PeerByLinkInfo{
-				.usernameOrId = QString("whyheartone"),
+				.usernameOrId = u"whyheartone"_q,
 			});
-		});
+		} else {
+			File::OpenUrl(u"https://t.me/whyheartone"_q);
+		}
+	});
 
 	box->setWidth(st::aboutWidth);
 }
