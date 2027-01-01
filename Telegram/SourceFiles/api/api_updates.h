@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "api/api_bot_inbox.h"
+#include "api/api_bot_update_queue.h"
 #include "base/timer.h"
 #include "data/data_pts_waiter.h"
 
@@ -143,6 +144,8 @@ private:
 	void mtpUpdateReceived(const MTPUpdates &updates);
 	void mtpNewSessionCreated();
 	void setupBotInbox();
+	void queueBotUpdates(const MTPUpdates &updates);
+	void finishBotSync();
 	void requestState();
 	void repeatStart();
 	void requestSimBindState();
@@ -191,6 +194,7 @@ private:
 	const not_null<Main::Session*> _session;
 
 	std::unique_ptr<BotInbox> _botInbox;
+	BotUpdateQueue<MTPUpdates> _pendingBotUpdates;
 	bool _botCatchUpPending = false;
 	int32 _updatesDate = 0;
 	int32 _updatesQts = -1;

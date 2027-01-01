@@ -317,7 +317,11 @@ void Updates::setupBotInbox() {
 	_session->account().domain().activeSessionChanges(
 	) | rpl::on_next([=](Main::Session *active) {
 		if (active == _session && _ptsWaiter.inited()) {
-			getDifference();
+			if (requestingDifference()) {
+				_botCatchUpPending = true;
+			} else {
+				getDifference();
+			}
 		}
 	}, _lifetime);
 }
@@ -620,9 +624,7 @@ void Updates::stateDone(const MTPupdates_State &state) {
 
 	if (_botInbox) {
 		_droppedBeforeState.reset();
-		if (base::take(_botCatchUpPending)) {
-			getDifference();
-		}
+		finishBotSync();
 		return;
 	}
 
@@ -662,8 +664,8 @@ void Updates::differenceDone(const MTPupdates_Difference &result) {
 		if (_repeatStartPending && !simRestricted()) {
 			repeatStart();
 		}
-		if (_botInbox && base::take(_botCatchUpPending)) {
-			getDifference();
+		if (_botInbox) {
+			finishBotSync();
 		}
 	} break;
 	case mtpc_updates_differenceSlice: {
@@ -1162,6 +1164,48 @@ void Updates::feedSimBindState(const MTPUpdates &updates) {
 	});
 }
 
+// Bot API replies may arrive while getDifference is in flight. Retain
+// only message events on the account pts timeline. Channels have their own.
+void Updates::queueBotUpdates(const MTPUpdates &updates) {
+	const auto keep = [&](const auto &data, const MTPUpdates &packet) {
+		_pendingBotUpdates.push(_ptsWaiter.current(), data.vpts().v,
+			data.vpts_count().v, packet);
+	};
+	if (updates.type() == mtpc_updateShortMessage) {
+		keep(updates.c_updateShortMessage(), updates);
+	} else if (updates.type() == mtpc_updateShortChatMessage) {
+		keep(updates.c_updateShortChatMessage(), updates);
+	} else {
+		ForEachUpdate(updates, [&](const MTPUpdate &update) {
+			switch (update.type()) {
+			case mtpc_updateNewMessage:
+				keep(update.c_updateNewMessage(), MTP_updateShort(update, MTP_int(0)));
+				break;
+			case mtpc_updateEditMessage:
+				keep(update.c_updateEditMessage(), MTP_updateShort(update, MTP_int(0)));
+				break;
+			case mtpc_updateDeleteMessages:
+				keep(update.c_updateDeleteMessages(), MTP_updateShort(update, MTP_int(0)));
+				break;
+			}
+		});
+	}
+}
+
+void Updates::finishBotSync() {
+	if (requestingDifference() || !base::take(_botCatchUpPending)) {
+		return;
+	}
+	const auto apply = [&](const MTPUpdates &updates) {
+		applyUpdates(updates);
+		return !requestingDifference();
+	};
+	if (_pendingBotUpdates.replay(_ptsWaiter.current(), apply)) {
+		session().data().sendHistoryChangeNotifications();
+	}
+	getDifference();
+}
+
 void Updates::mtpUpdateReceived(const MTPUpdates &updates) {
 	Core::App().checkAutoLock();
 	_lastUpdateTime = crl::now();
@@ -1172,7 +1216,18 @@ void Updates::mtpUpdateReceived(const MTPUpdates &updates) {
 	} else {
 		applyGroupCallParticipantUpdates(updates);
 		if (_botInbox) {
+			// A bot cannot fetch the missing user via a dialog list later.
+			const auto peers = [&](const auto &data) {
+				session().data().processUsers(data.vusers());
+				session().data().processChats(data.vchats());
+			};
+			if (updates.type() == mtpc_updates) {
+				peers(updates.c_updates());
+			} else if (updates.type() == mtpc_updatesCombined) {
+				peers(updates.c_updatesCombined());
+			}
 			if (_ptsWaiter.inited()) {
+				queueBotUpdates(updates);
 				_botCatchUpPending = true;
 			} else {
 				// The initial getState can already include these messages.
