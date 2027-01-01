@@ -1572,6 +1572,15 @@ void Instance::emitUpdate(AudioMsgId::Type type, CheckCallback check) {
 			}
 		}
 		if (type == AudioMsgId::Type::Song) {
+			if (_roundPlaying && state.state == State::Playing && _voiceData.streamed) {
+				// Stopping a round must not restart the song it interrupted.
+				data->resumeOnVoiceEnd = false;
+				if (IsViewOnceRound(_voiceData.streamed->id)) {
+					pause(AudioMsgId::Type::Voice);
+				} else {
+					stop(AudioMsgId::Type::Voice);
+				}
+			}
 			_listenTracker->update(state);
 		}
 

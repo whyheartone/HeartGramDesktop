@@ -1014,12 +1014,6 @@ void SpeedController::setQuality(VideoQuality quality) {
 }
 
 void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
-	if (_subtitles) {
-		menu->addAction(tr::lng_extera_subtitles(tr::now), _subtitles);
-		if (_lookup || !_qualities.empty()) {
-			menu->addSeparator(&_st.menu.dropdown.menu.separator);
-		}
-	}
 	if (_lookup) {
 		const auto generation = _menuGeneration;
 		FillSpeedMenu(

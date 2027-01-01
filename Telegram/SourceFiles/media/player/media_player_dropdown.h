@@ -169,9 +169,6 @@ public:
 	void setApplySpeed(Fn<void(float64)> apply);
 	void stopSpeedBoost();
 	void resetForTrackType();
-	void setSubtitlesCallback(Fn<void()> callback) {
-		_subtitles = std::move(callback);
-	}
 	void setMusicCheck(Fn<bool()> check) { _isMusic = std::move(check); }
 
 private:
@@ -194,7 +191,6 @@ private:
 	Fn<void(float64)> _change;
 	Fn<void(float64)> _applySpeed;
 	Fn<bool()> _isMusic;
-	Fn<void()> _subtitles;
 	uint64 _menuGeneration = 0;
 	base::Timer _speedBoostTimer;
 	base::Timer _speedBoostSettleTimer;
