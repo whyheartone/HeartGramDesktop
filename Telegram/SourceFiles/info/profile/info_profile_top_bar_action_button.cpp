@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rect.h"
 #include "ui/ui_utility.h"
 
+#include <QtGui/QPainterPath>
+
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 
@@ -156,6 +158,16 @@ void TopBarActionButton::setDragHover(bool hover) {
 		st::universalDuration);
 }
 
+QPainterPath TopBarActionButton::actionShape(int inset) const {
+	// Transpose the vertical list shape so the end caps face left and right.
+	const auto area = rect().adjusted(inset, inset, -inset, -inset);
+	const auto path = Ui::SettingsButton::SegmentPath(
+		QRectF(area.transposed()),
+		x() == 0,
+		x() + width() == parentWidget()->width());
+	return QTransform(0, 1, 1, 0, 0, 0).map(path);
+}
+
 void TopBarActionButton::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
 
@@ -170,7 +182,16 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 	p.setBrush(_bgColor);
 	{
 		auto hq = PainterHighQualityEnabler(p);
-		p.drawRoundedRect(rect(), radius, radius);
+		const auto material = AyuUiSettings::isMaterialSettings();
+		const auto shape = material ? actionShape() : QPainterPath();
+		const auto paint = [&] {
+			if (material) {
+				p.drawPath(shape);
+			} else {
+				p.drawRoundedRect(rect(), radius, radius);
+			}
+		};
+		paint();
 
 		const auto hovered = _rippleColor
 			? _overAnimation.value((isOver() || _dragHover) ? 1. : 0.)
@@ -178,7 +199,7 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 		if (hovered > 0.) {
 			p.setOpacity(progress * hovered);
 			p.setBrush(*_rippleColor);
-			p.drawRoundedRect(rect(), radius, radius);
+			paint();
 			p.setOpacity(progress);
 		}
 		if (_dragHover) {
@@ -188,11 +209,15 @@ void TopBarActionButton::paintEvent(QPaintEvent *e) {
 				_fgColor ? *_fgColor : st::windowBoldFg->c,
 				border));
 			p.setBrush(Qt::NoBrush);
-			p.drawRoundedRect(
-				QRectF(rect()).marginsRemoved(
-					{ half, half, half, half }),
-				st::boxRadius - half,
-				st::boxRadius - half);
+			if (material) {
+				p.drawPath(actionShape(qCeil(half)));
+			} else {
+				p.drawRoundedRect(
+					QRectF(rect()).marginsRemoved(
+						{ half, half, half, half }),
+					st::boxRadius - half,
+					st::boxRadius - half);
+			}
 		}
 	}
 
@@ -272,6 +297,11 @@ void TopBarActionButton::onStateChanged(
 }
 
 QImage TopBarActionButton::prepareRippleMask() const {
+	if (AyuUiSettings::isMaterialSettings()) {
+		return Ui::RippleAnimation::MaskByDrawer(size(), false, [&](QPainter &p) {
+			p.drawPath(actionShape());
+		});
+	}
 	return Ui::RippleAnimation::RoundRectMask(
 		size(),
 		AyuUiSettings::isMaterialDialogs()

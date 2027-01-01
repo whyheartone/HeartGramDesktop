@@ -3669,7 +3669,7 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 			{
 				u"md3_settings"_q,
 				nullptr,
-				Extera::Text(u"Настройки карточками"_q, u"Settings cards"_q),
+				Extera::Text(u"Карточки в профиле и настройках"_q, u"Profile and settings cards"_q),
 			},
 			{
 				u"md3_dialogs"_q,

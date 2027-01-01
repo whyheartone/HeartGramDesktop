@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_top_bar.h"
 #include "info/profile/info_profile_top_bar_action_button.h"
+#include "ayu/ayu_ui_settings.h"
 #include "lang/lang_keys.h"
 #include "media/stories/media_stories_post.h"
 #include "settings/sections/settings_information.h"
@@ -22,7 +23,9 @@ void TopBar::setupMyProfileActions(
 		Fn<void()> choosePhoto) {
 	_actions = base::make_unique_q<Ui::HorizontalFitContainer>(
 		this,
-		st::infoProfileTopBarActionButtonsSpace);
+		AyuUiSettings::isMaterialSettings()
+			? style::ConvertScale(2)
+			: st::infoProfileTopBarActionButtonsSpace);
 	auto buttons = std::vector<not_null<TopBarActionButton*>>();
 	const auto add = [&](
 		rpl::producer<QString> text,

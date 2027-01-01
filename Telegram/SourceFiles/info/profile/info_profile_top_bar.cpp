@@ -1172,7 +1172,7 @@ void TopBar::setupActions(not_null<Window::SessionController*> controller) {
 	if (_source == Source::Community) {
 		_actions = base::make_unique_q<Ui::HorizontalFitContainer>(
 			this,
-			AyuUiSettings::isMaterialSettings() ? style::ConvertScale(6) : st::infoProfileTopBarActionButtonsSpace);
+			AyuUiSettings::isMaterialSettings() ? style::ConvertScale(2) : st::infoProfileTopBarActionButtonsSpace);
 		auto buttons = std::vector<not_null<TopBarActionButton*>>();
 		if (channel && channel->canEditInformation()) {
 			const auto manage = Ui::CreateChild<TopBarActionButton>(
@@ -1206,7 +1206,7 @@ void TopBar::setupActions(not_null<Window::SessionController*> controller) {
 	auto buttons = std::vector<not_null<TopBarActionButton*>>();
 	_actions = base::make_unique_q<Ui::HorizontalFitContainer>(
 		this,
-		AyuUiSettings::isMaterialSettings() ? style::ConvertScale(6) : st::infoProfileTopBarActionButtonsSpace);
+		AyuUiSettings::isMaterialSettings() ? style::ConvertScale(2) : st::infoProfileTopBarActionButtonsSpace);
 	const auto chechMax = [&, max = 3] {
 		return buttons.size() >= max;
 	};
@@ -4290,7 +4290,10 @@ TopBarActionButtonStyle TopBar::mapActionStyle(
 		const auto base = c.value_or(st::boxBg->c);
 		const auto fg = ContentColorOverBackground(base);
 		return TopBarActionButtonStyle{
-			.bgColor = Ui::BlendColors(base, fg, 0.085),
+			.bgColor = Ui::BlendColors(
+				Ui::BlendColors(base, fg, 0.075),
+				st::windowBgActive->c,
+				0.09),
 			.fgColor = fg,
 			.shadowColor = std::nullopt,
 		};

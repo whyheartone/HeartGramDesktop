@@ -53,6 +53,7 @@ protected:
 	QPoint prepareRippleStartPosition() const override;
 
 private:
+	[[nodiscard]] QPainterPath actionShape(int inset = 0) const;
 	void setupLottie(const QString &lottieName);
 	void finishAnimating();
 

@@ -1605,23 +1605,36 @@ void AddRegistrationOrCreationButton(
 	});
 }
 
-void PaintProfileCard(not_null<Ui::VerticalLayout*> layout) {
+void PaintProfileCard(not_null<Ui::VerticalLayout*> layout, bool segmented) {
 	layout->paintRequest() | rpl::on_next([=] {
 		if (!AyuUiSettings::isMaterialSettings()) {
 			return;
 		}
-		const auto side = style::ConvertScale(8);
-		const auto gap = style::ConvertScale(3);
-		const auto rect = layout->rect().adjusted(side, gap, -side, -gap);
-		if (rect.isEmpty()) {
+		auto p = QPainter(layout.get());
+		const auto paint = [&](QRect rect, bool first, bool last) {
+			Ui::SettingsButton::PaintTile(p, rect, first, last, st::boxBg->c);
+		};
+		if (!segmented) {
+			paint(layout->rect(), true, true);
 			return;
 		}
-		auto p = QPainter(layout.get());
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(anim::color(st::boxBg->c, st::windowFg->c, 0.045));
-		const auto radius = std::min(style::ConvertScale(20), rect.height() / 2);
-		p.drawRoundedRect(rect, radius, radius);
+		// Collapsed fields stay in the layout. Only visible rows determine the corners.
+		auto previous = QRect();
+		auto first = true;
+		for (auto i = 0; i < layout->count(); ++i) {
+			const auto row = layout->widgetAt(i);
+			if (row->isHidden() || row->height() <= 0) {
+				continue;
+			}
+			if (!previous.isEmpty()) {
+				paint(previous, first, false);
+				first = false;
+			}
+			previous = QRect(0, row->y(), layout->width(), row->height());
+		}
+		if (!previous.isEmpty()) {
+			paint(previous, first, true);
+		}
 	}, layout->lifetime());
 }
 
@@ -1632,7 +1645,7 @@ BlockPart DetailsFiller::makeInfo() {
 		object_ptr<Ui::VerticalLayout>(parent));
 	const auto raw = wrap.data();
 	const auto result = raw->entity();
-	PaintProfileCard(result);
+	PaintProfileCard(result, true);
 	auto tracker = Ui::MultiSlideTracker();
 
 	// Fill context for a mention / hashtag / bot command link.
@@ -1759,13 +1772,18 @@ BlockPart DetailsFiller::makeInfo() {
 			const style::FlatLabel &textSt = st::infoLabeled,
 			const style::margins &padding = st::infoProfileLabeledPadding,
 			const style::PopupMenu &stMenu = st::defaultPopupMenu) {
+		auto inset = padding;
+		if (AyuUiSettings::isMaterialSettings()) {
+			inset.setTop(inset.top() + style::ConvertScale(3));
+			inset.setBottom(inset.bottom() + style::ConvertScale(3));
+		}
 		auto line = CreateTextWithLabel(
 			result,
 			v::text::take_marked(std::move(label)),
 			std::move(text),
 			st::infoLabel,
 			textSt,
-			padding,
+			inset,
 			stMenu);
 		tracker.track(result->add(std::move(line.wrap)));
 
@@ -2217,7 +2235,7 @@ BlockPart DetailsFiller::makePersonalChannel(not_null<UserData*> user) {
 		parent,
 		object_ptr<Ui::VerticalLayout>(parent));
 	const auto container = result->entity();
-	PaintProfileCard(container);
+	PaintProfileCard(container, false);
 	const auto window = _controller->parentController();
 	const auto duration = st::slideWrapDuration;
 
