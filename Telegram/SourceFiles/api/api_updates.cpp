@@ -316,8 +316,8 @@ void Updates::setupBotInbox() {
 	});
 	_session->account().domain().activeSessionChanges(
 	) | rpl::on_next([=](Main::Session *active) {
-		if (active == _session && _ptsWaiter.inited()) {
-			if (requestingDifference()) {
+		if (active == _session) {
+			if (requestingDifference() || !_ptsWaiter.inited()) {
 				_botCatchUpPending = true;
 			} else {
 				getDifference();
@@ -342,9 +342,14 @@ void Updates::start() {
 				_lastWasOnline = false;
 				if (_ptsWaiter.inited()) {
 					_botInbox->saveSoon();
-					crl::on_main(_session, [=] { api().requestDialogs(); });
+					crl::on_main(_session, [=] {
+						api().requestDialogs();
+						refreshBotInbox();
+					});
 				} else if (_stateRefused) {
 					requestState();
+				} else {
+					_botCatchUpPending = true;
 				}
 			}, _lifetime);
 		}
@@ -888,6 +893,16 @@ void Updates::getDifferenceAfterFail() {
 	}
 }
 
+rpl::producer<bool> Updates::botSyncingValue() const {
+	return _botSyncing.value();
+}
+
+void Updates::refreshBotInbox() {
+	if (_botInbox && _ptsWaiter.inited() && !requestingDifference()) {
+		getDifference();
+	}
+}
+
 void Updates::getDifference() {
 	_getDifferenceTimeByPts = 0;
 
@@ -902,6 +917,9 @@ void Updates::getDifference() {
 	_getDifferenceTimeAfterFail = 0;
 
 	_ptsWaiter.setRequesting(true);
+	if (_botInbox) {
+		_botSyncing = true;
+	}
 
 	api().request(MTPupdates_GetDifference(
 		MTP_flags(0),
@@ -1096,6 +1114,12 @@ void Updates::mtpNewSessionCreated() {
 }
 
 void Updates::requestState() {
+	if (_botInbox) {
+		// Check once from the first valid cursor, even when the account
+		// was already active before the first state response arrived.
+		_botCatchUpPending = true;
+		_botSyncing = true;
+	}
 	const auto repeated = base::take(_stateRefused);
 	api().request(MTPupdates_GetState(
 	)).done([=](const MTPupdates_State &result) {
@@ -1193,7 +1217,11 @@ void Updates::queueBotUpdates(const MTPUpdates &updates) {
 }
 
 void Updates::finishBotSync() {
-	if (requestingDifference() || !base::take(_botCatchUpPending)) {
+	if (requestingDifference()) {
+		return;
+	}
+	if (!base::take(_botCatchUpPending)) {
+		_botSyncing = false;
 		return;
 	}
 	const auto apply = [&](const MTPUpdates &updates) {

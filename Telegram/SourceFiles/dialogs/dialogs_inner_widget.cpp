@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_chat_filters.h"
 #include "api/api_feed_events.h"
 #include "api/api_read_metrics.h"
+#include "api/api_updates.h"
 #include "apiwrap.h"
 #include "base/platform/base_platform_info.h"
 #include "base/call_delayed.h"
@@ -5930,26 +5931,36 @@ void InnerWidget::refreshEmpty() {
 		: (state == EmptyState::EmptySavedSublists)
 		? tr::lng_no_saved_sublists()
 		: tr::lng_contacts_loading();
-	auto link = (state == EmptyState::NoContacts)
+	rpl::producer<QString> link = (state == EmptyState::NoContacts)
 		? tr::lng_add_contact_button()
 		: (state == EmptyState::EmptyFolder)
 		? tr::lng_filters_context_edit()
 		: (state == EmptyState::EmptyForum)
 		? tr::lng_forum_create_topic()
 		: rpl::single(QString());
+	const auto bot = (state == EmptyState::BotInbox);
+	if (bot) {
+		link = session().updates().botSyncingValue() | rpl::map([](bool busy) {
+			return busy ? QString() : tr::lng_extera_bot_check(tr::now);
+		});
+	}
 	auto full = rpl::combine(
 		std::move(phrase),
 		std::move(link)
-	) | rpl::map([](const QString &phrase, const QString &link) {
+	) | rpl::map([=](const QString &phrase, const QString &link) {
 		auto result = tr::marked(phrase);
 		if (!link.isEmpty()) {
 			result.append("\n\n").append(tr::link(link));
+		} else if (bot) {
+			result.append("\n\n").append(tr::lng_extera_bot_checking(tr::now));
 		}
 		return result;
 	});
 	_empty.create(this, std::move(full), st::dialogsEmptyLabel);
 	_empty->overrideLinkClickHandler([=] {
-		if (_emptyState == EmptyState::NoContacts) {
+		if (_emptyState == EmptyState::BotInbox) {
+			crl::on_main(this, [=] { session().updates().refreshBotInbox(); });
+		} else if (_emptyState == EmptyState::NoContacts) {
 			_controller->showAddContact();
 		} else if (_emptyState == EmptyState::EmptyFolder) {
 			editOpenedFilter();

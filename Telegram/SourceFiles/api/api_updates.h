@@ -70,6 +70,8 @@ public:
 	void ptsWaiterStartTimerFor(ChannelData *channel, crl::time ms);
 
 	void getDifference();
+	void refreshBotInbox();
+	[[nodiscard]] rpl::producer<bool> botSyncingValue() const;
 	void requestChannelRangeDifference(not_null<History*> history);
 
 	void addActiveChat(rpl::producer<PeerData*> chat);
@@ -196,6 +198,7 @@ private:
 	std::unique_ptr<BotInbox> _botInbox;
 	BotUpdateQueue<MTPUpdates> _pendingBotUpdates;
 	bool _botCatchUpPending = false;
+	rpl::variable<bool> _botSyncing = true;
 	int32 _updatesDate = 0;
 	int32 _updatesQts = -1;
 	int32 _updatesSeq = 0;

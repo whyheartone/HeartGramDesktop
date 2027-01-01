@@ -9889,7 +9889,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_extera_title" = "exDesktop Settings";
 "lng_extera_categories" = "Categories";
-"lng_extera_bot_inbox" = "Recent messages are saved on this computer from the first sign-in to this bot.";
+"lng_extera_bot_inbox" = "New messages will appear here. Earlier chats from your phone aren’t copied to this computer.";
+"lng_extera_bot_check" = "Check for new messages";
+"lng_extera_bot_checking" = "Checking for new messages…";
 "lng_extera_bot_login" = "Log in as a bot";
 "lng_extera_bot_info" = "Use the token from @BotFather. Only use your own bot. Previous chats are unavailable.";
 "lng_extera_bot_token" = "Bot token";
