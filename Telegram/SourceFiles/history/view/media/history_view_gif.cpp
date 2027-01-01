@@ -222,6 +222,39 @@ struct Gif::Streamed {
 	QString frozenStatusText;
 	std::unique_ptr<::Media::View::Subtitles::Captions> captions;
 	bool attachCaptions = false;
+	QImage presented;
+	crl::time presentedPosition = 0;
+	bool repaintPending = false;
+
+	void paintVideo(
+			QPainter &p,
+			QRect rect,
+			const ::Media::Streaming::FrameRequest &request,
+			bool paused,
+			bool subtitles,
+			const Gif *owner) {
+		const auto damage = ClassifyVideoPaint(p, rect);
+		if (damage == VideoDamage::Outside) {
+			return;
+		}
+		const auto frame = instance.frame(request);
+		if (damage == VideoDamage::Normal) {
+			presented = frame;
+			presentedPosition = instance.player().videoPosition();
+			repaintPending = false;
+		} else if (!repaintPending && presented.cacheKey() != frame.cacheKey()) {
+			repaintPending = true;
+			owner->repaint();
+		}
+		const auto reuse = !presented.isNull() && presented.size() == frame.size();
+		p.drawImage(rect, reuse ? presented : frame);
+		if (subtitles) {
+			paintSubtitles(p, rect);
+		}
+		if (!paused && damage == VideoDamage::Normal) {
+			instance.markFrameShown();
+		}
+	}
 
 	void paintSubtitles(QPainter &p, QRect video) const {
 		if (!captions || video.width() < style::ConvertScale(150)
@@ -231,7 +264,7 @@ struct Gif::Streamed {
 		const auto skip = style::ConvertScale(12);
 		const auto size = style::ConvertScale(14);
 		const auto &image = captions->image(
-			instance.player().videoPosition(),
+			presentedPosition,
 			video.width() - 2 * skip,
 			size,
 			p.device()->devicePixelRatioF());
@@ -879,7 +912,12 @@ void Gif::draw(QPainter &p, const PaintContext &context) const {
 		} else {
 			request.rounding = MediaRoundingMask(rounding);
 		}
-		if (!activeRoundPlaying && activeOwnPlaying->instance.playerLocked()) {
+		const auto locked = !activeRoundPlaying && activeOwnPlaying->instance.playerLocked();
+		if (!locked && activeOwnPlaying && !activeOwnPlaying->frozenFrame.isNull()) {
+			activeOwnPlaying->frozenFrame = QImage();
+			activeOwnPlaying->frozenStatusText = QString();
+		}
+		if (locked) {
 			const auto freeze = [&] {
 				activeOwnPlaying->frozenRequest = request;
 				activeOwnPlaying->frozenFrame = shapes
@@ -907,16 +945,11 @@ void Gif::draw(QPainter &p, const PaintContext &context) const {
 			} else {
 				p.drawImage(rthumb, activeOwnPlaying->frozenFrame);
 			}
+		} else if (!isRound) {
+			activeOwnPlaying->paintVideo(p, rthumb, request, paused,
+				revealed >= 1. && !mediaEditor, this);
 		} else {
-			if (activeOwnPlaying
-				&& !activeOwnPlaying->frozenFrame.isNull()) {
-				activeOwnPlaying->frozenFrame = QImage();
-				activeOwnPlaying->frozenStatusText = QString();
-			}
-
-			// A particle elsewhere in the chat can put this item inside the
-			// paint event's bounding box without touching the actual video.
-			const auto damage = (isRound && !_seeking)
+			const auto damage = !_seeking
 				? ClassifyVideoPaint(p, rshaped)
 				: VideoDamage::Normal;
 			auto info = VideoMessageFrameInfo();
@@ -949,21 +982,14 @@ void Gif::draw(QPainter &p, const PaintContext &context) const {
 			} else if (damage == VideoDamage::Normal) {
 				if (shapes) {
 					drawn = PaintVideoMessageFrame(p, rshaped, *shapes, image, info);
-				} else if (isRound) {
-					PaintVideoMessageCircle(p, rthumb, image);
 				} else {
-					p.drawImage(rthumb, image);
-					if (activeOwnPlaying && revealed >= 1. && !mediaEditor) {
-						activeOwnPlaying->paintSubtitles(p, rthumb);
-					}
+					PaintVideoMessageCircle(p, rthumb, image);
 				}
-				if (isRound) {
-					_roundPresented = image;
-					if (shapes) {
-						_shaped->presented = info;
-					}
-					_roundRepaintPending = false;
+				_roundPresented = image;
+				if (shapes) {
+					_shaped->presented = info;
 				}
+				_roundRepaintPending = false;
 				if (_seeking) {
 					_seekLastFrame = image;
 					if (shapes) {
@@ -2219,15 +2245,10 @@ void Gif::drawGrouped(
 				activeOwnPlaying->frozenFrame = QImage();
 				activeOwnPlaying->frozenStatusText = QString();
 			}
-			p.drawImage(geometry, streamed->frame(request));
-			if (activeOwnPlaying && revealed >= 1. && !mediaEditor) {
-				activeOwnPlaying->paintSubtitles(p, geometry);
-			}
 			const auto paused = context.paused
 				|| (autoplayUnderCursor() && !underCursor(!_smallGroupPart));
-			if (!paused) {
-				streamed->markFrameShown();
-			}
+			activeOwnPlaying->paintVideo(p, geometry, request, paused,
+				revealed >= 1. && !mediaEditor, this);
 		}
 	} else if (!fullHiddenBySpoiler) {
 		validateGroupedCache(geometry, rounding, cacheKey, cache);
