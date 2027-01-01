@@ -337,6 +337,8 @@ void Updates::start() {
 				return user == self;
 			}) | rpl::take(1) | rpl::on_next([=] {
 				setupBotInbox();
+				// Avoid entering processUsers recursively from setBotInfoVersion.
+				crl::on_main(_session, [=] { resolveEarlyMessages(); });
 				_session->local().writeSelf();
 				_onlineTimer.cancel();
 				_lastWasOnline = false;
@@ -614,6 +616,7 @@ void Updates::applyChannelTopMessageHint(
 }
 
 void Updates::stateDone(const MTPupdates_State &state) {
+	resolveEarlyMessages();
 	const auto &d = state.c_updates_state();
 	setState(d.vpts().v, d.vdate().v, d.vqts().v, d.vseq().v);
 
@@ -1234,8 +1237,64 @@ void Updates::finishBotSync() {
 	getDifference();
 }
 
+void Updates::feedBotMessagesDuringSync(
+		const MTPUpdates &updates,
+		bool duringDifference) {
+	// A bot cannot fetch the missing user via a dialog list later.
+	const auto peers = [&](const auto &data) {
+		session().data().processUsers(data.vusers());
+		session().data().processChats(data.vchats());
+	};
+	if (updates.type() == mtpc_updates) {
+		peers(updates.c_updates());
+	} else if (updates.type() == mtpc_updatesCombined) {
+		peers(updates.c_updatesCombined());
+	}
+	if (duringDifference) {
+		queueBotUpdates(updates);
+		_botCatchUpPending = true;
+		return;
+	}
+
+	// The initial getState can already include these messages.
+	if (updates.type() == mtpc_updateShortMessage
+		|| updates.type() == mtpc_updateShortChatMessage) {
+		applyUpdatesNoPtsCheck(updates);
+	}
+	ForEachUpdate(updates, [&](const MTPUpdate &update) {
+		switch (update.type()) {
+		case mtpc_updateNewMessage:
+		case mtpc_updateNewChannelMessage:
+		case mtpc_updateEditMessage:
+		case mtpc_updateEditChannelMessage:
+		case mtpc_updateDeleteMessages:
+		case mtpc_updateDeleteChannelMessages:
+			applyUpdateNoPtsCheck(update);
+			break;
+		}
+	});
+}
+
+void Updates::resolveEarlyMessages() {
+	if (_earlyMessages.empty()) {
+		return;
+	}
+	if (_botInbox) {
+		// getState may already cover these events even if the owner was
+		// identified later. Apply message changes in their arrival order.
+		const auto pending = base::take(_earlyMessages);
+		for (const auto &packet : pending) {
+			feedBotMessagesDuringSync(packet, false);
+		}
+		session().data().sendHistoryChangeNotifications();
+	} else if (!_session->user()->phone().isEmpty()) {
+		_earlyMessages.clear();
+	}
+}
+
 void Updates::mtpUpdateReceived(const MTPUpdates &updates) {
 	Core::App().checkAutoLock();
+	resolveEarlyMessages();
 	_lastUpdateTime = crl::now();
 	_noUpdatesTimer.callOnce(kNoUpdatesTimeout);
 	if (!requestingDifference()
@@ -1244,39 +1303,13 @@ void Updates::mtpUpdateReceived(const MTPUpdates &updates) {
 	} else {
 		applyGroupCallParticipantUpdates(updates);
 		if (_botInbox) {
-			// A bot cannot fetch the missing user via a dialog list later.
-			const auto peers = [&](const auto &data) {
-				session().data().processUsers(data.vusers());
-				session().data().processChats(data.vchats());
-			};
-			if (updates.type() == mtpc_updates) {
-				peers(updates.c_updates());
-			} else if (updates.type() == mtpc_updatesCombined) {
-				peers(updates.c_updatesCombined());
-			}
-			if (_ptsWaiter.inited()) {
-				queueBotUpdates(updates);
-				_botCatchUpPending = true;
-			} else {
-				// The initial getState can already include these messages.
-				if (updates.type() == mtpc_updateShortMessage
-					|| updates.type() == mtpc_updateShortChatMessage) {
-					applyUpdatesNoPtsCheck(updates);
-				}
-				ForEachUpdate(updates, [&](const MTPUpdate &update) {
-					switch (update.type()) {
-					case mtpc_updateNewMessage:
-					case mtpc_updateNewChannelMessage:
-					case mtpc_updateEditMessage:
-					case mtpc_updateEditChannelMessage:
-					case mtpc_updateDeleteMessages:
-					case mtpc_updateDeleteChannelMessages:
-						applyUpdateNoPtsCheck(update);
-						break;
-					}
-				});
-			}
+			feedBotMessagesDuringSync(updates, _ptsWaiter.inited());
 		} else if (_droppedBeforeState) {
+			// A legacy phone-less session may still turn out to be a bot.
+			// A list of peer IDs alone cannot recover its message bodies.
+			if (_session->user()->phone().isEmpty() && _earlyMessages.size() < 128) {
+				_earlyMessages.push_back(updates);
+			}
 			rememberDroppedMessages(updates);
 		}
 		feedSimBindState(updates);

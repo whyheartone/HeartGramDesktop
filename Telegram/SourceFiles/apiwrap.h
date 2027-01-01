@@ -598,9 +598,10 @@ private:
 		const QVector<MTPDialog> &dialogs,
 		const QVector<MTPMessage> &messages);
 	void requestMoreDialogs(Data::Folder *folder);
+	void resumeDialogsAfterSelf();
 	mtpRequestId sendPinnedDialogsRequest(
 		Data::Folder *folder,
-		Fn<void()> finish);
+		Fn<bool(mtpRequestId)> finish);
 	DialogsLoadState *dialogsLoadState(Data::Folder *folder);
 	void dialogsLoadFinish(Data::Folder *folder);
 
@@ -862,6 +863,7 @@ private:
 	base::flat_map<
 		not_null<Data::Folder*>,
 		DialogsLoadState> _foldersLoadState;
+	base::flat_set<Data::Folder*> _dialogsWaitingForSelf;
 	base::flat_set<Data::Folder*> _pinnedDialogsReloads;
 
 	rpl::event_stream<SendAction> _sendActions;

@@ -1093,8 +1093,21 @@ void ApiWrap::requestDialogs(Data::Folder *folder) {
 
 void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	const auto state = dialogsLoadState(folder);
-	// Bots receive live updates but cannot fetch the user's dialog list.
-	if (state && _session->user()->isBot()) {
+	if (!state) {
+		return;
+	}
+	const auto self = _session->user();
+	if (self->isBot()) {
+		// A legacy session can be identified as a bot after a user-only
+		// request was sent. Detach both requests before retiring the page.
+		const auto dialogs = base::take(state->requestId);
+		const auto pinned = base::take(state->pinnedRequestId);
+		if (dialogs) {
+			request(dialogs).cancel();
+		}
+		if (pinned) {
+			request(pinned).cancel();
+		}
 		state->listReceived = state->pinnedReceived = true;
 		dialogsLoadFinish(folder);
 		if (!folder) {
@@ -1102,11 +1115,12 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		}
 		return;
 	}
-	if (!state) {
+	if (state->requestId || _dialogsLoadBlockedByDate.current()) {
 		return;
-	} else if (state->requestId) {
-		return;
-	} else if (_dialogsLoadBlockedByDate.current()) {
+	}
+	// Sessions saved without a phone may still be waiting for users.getFullUser.
+	if (self->phone().isEmpty() && _fullPeerRequests.contains(self)) {
+		_dialogsWaitingForSelf.emplace(folder);
 		return;
 	}
 
@@ -1125,8 +1139,11 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 			: MTP_inputPeerEmpty()),
 		MTP_int(loadCount),
 		MTP_long(hash)
-	)).done([=](const MTPmessages_Dialogs &result) {
+	)).done([=](const MTPmessages_Dialogs &result, mtpRequestId id) {
 		const auto state = dialogsLoadState(folder);
+		if (!state || state->requestId != id || _session->user()->isBot()) {
+			return;
+		}
 		const auto count = result.match([](
 				const MTPDmessages_dialogsNotModified &) {
 			LOG(("API Error: not-modified received for requested dialogs."));
@@ -1169,8 +1186,12 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		if (!folder && firstLoad) {
 			_initialDialogs = InitialDialogs::FirstPage;
 		}
-	}).fail([=] {
-		dialogsLoadState(folder)->requestId = 0;
+	}).fail([=](const MTP::Error &, mtpRequestId id) {
+		// The folder may have been finished or reopened before this reply.
+		const auto state = dialogsLoadState(folder);
+		if (state && state->requestId == id) {
+			state->requestId = 0;
+		}
 	}).send();
 
 	if (!state->pinnedReceived) {
@@ -1178,6 +1199,13 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	}
 	if (!folder) {
 		refreshDialogsLoadBlocked();
+	}
+}
+
+void ApiWrap::resumeDialogsAfterSelf() {
+	const auto waiting = base::take(_dialogsWaitingForSelf);
+	for (const auto folder : waiting) {
+		requestMoreDialogs(folder);
 	}
 }
 
@@ -1291,25 +1319,30 @@ void ApiWrap::dialogsLoadFinish(Data::Folder *folder) {
 
 void ApiWrap::requestPinnedDialogs(Data::Folder *folder) {
 	const auto state = dialogsLoadState(folder);
-	if (!state || state->pinnedReceived || state->pinnedRequestId) {
+	if (!state || state->pinnedReceived || state->pinnedRequestId
+		|| _session->user()->isBot()) {
 		return;
 	}
 
-	state->pinnedRequestId = sendPinnedDialogsRequest(folder, [=] {
-		if (const auto state = dialogsLoadState(folder)) {
-			state->pinnedRequestId = 0;
-			state->pinnedReceived = true;
-			dialogsLoadFinish(folder);
+	state->pinnedRequestId = sendPinnedDialogsRequest(folder, [=](mtpRequestId id) {
+		const auto state = dialogsLoadState(folder);
+		if (!state || state->pinnedRequestId != id) {
+			return false;
 		}
+		state->pinnedRequestId = 0;
+		state->pinnedReceived = true;
+		dialogsLoadFinish(folder);
+		return true;
 	});
 }
 
 void ApiWrap::reloadPinnedDialogs(Data::Folder *folder) {
-	if (!_pinnedDialogsReloads.emplace(folder).second) {
+	if (_session->user()->isBot() || !_pinnedDialogsReloads.emplace(folder).second) {
 		return;
 	}
-	sendPinnedDialogsRequest(folder, [=] {
+	sendPinnedDialogsRequest(folder, [=](mtpRequestId) {
 		_pinnedDialogsReloads.remove(folder);
+		return true;
 	});
 }
 
@@ -1321,11 +1354,13 @@ void ApiWrap::retryPinnedDialogsIfRefused() {
 
 mtpRequestId ApiWrap::sendPinnedDialogsRequest(
 		Data::Folder *folder,
-		Fn<void()> finish) {
+		Fn<bool(mtpRequestId)> finish) {
 	return request(MTPmessages_GetPinnedDialogs(
 		MTP_int(folder ? folder->id() : 0)
-	)).done([=](const MTPmessages_PeerDialogs &result) {
-		finish();
+	)).done([=](const MTPmessages_PeerDialogs &result, mtpRequestId id) {
+		if (!finish(id) || _session->user()->isBot()) {
+			return;
+		}
 		result.match([&](const MTPDmessages_peerDialogs &data) {
 			_session->data().processUsers(data.vusers());
 			_session->data().processChats(data.vchats());
@@ -1352,7 +1387,7 @@ mtpRequestId ApiWrap::sendPinnedDialogsRequest(
 			&& _dialogsLoadState->pinnedRequestId == requestId) {
 			_pinnedDialogsRefused = true;
 		}
-		finish();
+		finish(requestId);
 	}).send();
 }
 
@@ -1422,6 +1457,9 @@ void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
 	const auto requestId = [&] {
 		const auto failHandler = [=](const MTP::Error &error) {
 			_fullPeerRequests.remove(peer);
+			if (peer == _session->user()) {
+				resumeDialogsAfterSelf();
+			}
 			migrateFail(peer, error.type());
 		};
 		if (const auto user = peer->asUser()) {
@@ -1528,6 +1566,9 @@ void ApiWrap::gotUserFull(
 		});
 	});
 	_fullPeerRequests.remove(user);
+	if (user == _session->user()) {
+		resumeDialogsAfterSelf();
+	}
 	_session->changes().peerUpdated(
 		user,
 		Data::PeerUpdate::Flag::FullInfo);

@@ -201,8 +201,7 @@ void Account::createSession(
 	// Older builds saved bot inboxes but omitted the phone-less self record.
 	// Only a snapshot belonging to this account can identify it before login.
 	const auto self = _session->user();
-	if (serialized.isEmpty()
-		&& !self->isBot()
+	if (!self->isBot()
 		&& self->phone().isEmpty()
 		&& Api::BotInbox::HasSavedState(_session.get())) {
 		self->setBotInfoVersion(0);

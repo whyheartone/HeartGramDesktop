@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "data/data_pts_waiter.h"
 
+#include <vector>
+
 class ApiWrap;
 class History;
 
@@ -146,6 +148,8 @@ private:
 	void mtpUpdateReceived(const MTPUpdates &updates);
 	void mtpNewSessionCreated();
 	void setupBotInbox();
+	void resolveEarlyMessages();
+	void feedBotMessagesDuringSync(const MTPUpdates &updates, bool duringDifference);
 	void queueBotUpdates(const MTPUpdates &updates);
 	void finishBotSync();
 	void requestState();
@@ -196,6 +200,7 @@ private:
 	const not_null<Main::Session*> _session;
 
 	std::unique_ptr<BotInbox> _botInbox;
+	std::vector<MTPUpdates> _earlyMessages;
 	BotUpdateQueue<MTPUpdates> _pendingBotUpdates;
 	bool _botCatchUpPending = false;
 	rpl::variable<bool> _botSyncing = true;
