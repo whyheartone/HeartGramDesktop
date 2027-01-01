@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/streaming/media_streaming_file.h"
 
 #include "ffmpeg/ffmpeg_utility.h"
+#include "media/streaming/media_streaming_audio_sampler.h"
 #include "media/streaming/media_streaming_file_delegate.h"
 
 namespace Media {
@@ -389,6 +390,16 @@ void File::Context::start(StartOptions options) {
 	}
 	if (audio.codec) {
 		_queuedPackets[audio.index].reserve(kMaxQueuedPackets);
+		if (video.codec && options.audioSamples) {
+			_sampler = unlocked([&] {
+				return std::make_unique<AudioSampler>(
+					format->streams[audio.index],
+					std::move(options.audioSamples));
+			});
+			if (unroll()) {
+				return;
+			}
+		}
 	}
 
 	const auto header = _reader->headerSize();
@@ -419,6 +430,12 @@ void File::Context::readNextPacket() {
 		if (i == end(_queuedPackets)) {
 			return;
 		}
+		if (_sampler && _sampler->index() == index) {
+			unlocked([&] { _sampler->push(&packet->fields()); });
+			if (unroll()) {
+				return;
+			}
+		}
 		i->second.push_back(std::move(*packet));
 		if (i->second.size() == kMaxQueuedPackets) {
 			processQueuedPackets(SleepPolicy::Allowed);
@@ -428,6 +445,13 @@ void File::Context::readNextPacket() {
 		// Still trying to read by drain.
 		Assert(v::is<FFmpeg::AvErrorWrap>(result));
 		Assert(v::get<FFmpeg::AvErrorWrap>(result).code() == AVERROR_EOF);
+		if (_sampler) {
+			unlocked([&] { _sampler->push(nullptr); });
+			_sampler = nullptr;
+			if (unroll()) {
+				return;
+			}
+		}
 		processQueuedPackets(SleepPolicy::Allowed);
 		if (!finished()) {
 			handleEndOfFile();

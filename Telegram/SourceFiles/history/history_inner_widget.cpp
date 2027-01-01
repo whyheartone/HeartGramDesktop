@@ -3491,20 +3491,15 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			}, &st::menuIconSelect);
 			const auto collectBetween = [=](
 					not_null<HistoryItem*> from,
-					not_null<HistoryItem*> to,
-					int max) -> HistoryItemsList {
+					not_null<HistoryItem*> to) -> HistoryItemsList {
 				auto current = from;
 				auto collected = HistoryItemsList();
-				collected.reserve(max);
 				collected.push_back(from);
 				collected.push_back(to);
 				const auto toId = to->fullId();
 				while (true) {
-					if (collected.size() > max) {
-						return {};
-					}
 					const auto view = viewByItem(current);
-					const auto nextView = nextItem(view);
+					const auto nextView = view ? nextItem(view) : nullptr;
 					if (!nextView) {
 						return {};
 					}
@@ -3543,10 +3538,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				}
 				const auto start = (topToBottom ? nearestItem : toItem);
 				const auto end = (topToBottom ? toItem : nearestItem);
-				const auto left = MaxSelectedItems
-					- selectedState.count
-					+ (topToBottom ? 0 : 1);
-				if (collectBetween(start, end, left).empty()) {
+				if (start == end || collectBetween(start, end).empty()) {
 					return;
 				}
 				const auto startId = start->fullId();
@@ -3555,7 +3547,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					const auto from = session->data().message(startId);
 					const auto to = session->data().message(endId);
 					if (from && to) {
-						for (const auto &i : collectBetween(from, to, left)) {
+						for (const auto &i : collectBetween(from, to)) {
 							changeSelectionAsGroup(
 								&_selected,
 								i,
@@ -6396,20 +6388,8 @@ bool HistoryInner::isSelectedAsGroup(
 	return isSelected(toItems, item);
 }
 
-bool HistoryInner::goodForSelection(
-		not_null<SelectedItems*> toItems,
-		not_null<HistoryItem*> item,
-		int &totalCount) const {
-	if (isMessageHidden(item)) {
-		return false;
-	}
-
-	if (!item->canBeSelected()) {
-		return false;
-	} else if (toItems->find(item) == toItems->end()) {
-		++totalCount;
-	}
-	return true;
+bool HistoryInner::goodForSelection(not_null<HistoryItem*> item) const {
+	return !isMessageHidden(item) && item->canBeSelected();
 }
 
 void HistoryInner::addToSelection(
@@ -6433,11 +6413,7 @@ void HistoryInner::changeSelection(
 			? SelectAction::Deselect
 			: SelectAction::Select;
 	}
-	auto total = int(toItems->size());
-	const auto add = (action == SelectAction::Select);
-	if (add
-		&& goodForSelection(toItems, item, total)
-		&& total <= MaxSelectedItems) {
+	if (action == SelectAction::Select && goodForSelection(item)) {
 		addToSelection(toItems, item);
 	} else {
 		removeFromSelection(toItems, item);
@@ -6457,15 +6433,9 @@ void HistoryInner::changeSelectionAsGroup(
 			? SelectAction::Deselect
 			: SelectAction::Select;
 	}
-	auto total = int(toItems->size());
-	const auto canSelect = [&] {
-		for (const auto &other : group->items) {
-			if (!goodForSelection(toItems, other, total)) {
-				return false;
-			}
-		}
-		return (total <= MaxSelectedItems);
-	}();
+	const auto canSelect = std::ranges::all_of(group->items, [&](const auto &other) {
+		return goodForSelection(other);
+	});
 	if (action == SelectAction::Select && canSelect) {
 		for (const auto &other : group->items) {
 			addToSelection(toItems, other);
@@ -6732,7 +6702,6 @@ void HistoryInner::addSelectionRange(
 				auto item = block->messages[fromitem]->data();
 				changeSelectionAsGroup(toItems, item, SelectAction::Select);
 			}
-			if (toItems->size() >= MaxSelectedItems) break;
 			fromitem = 0;
 		}
 	}

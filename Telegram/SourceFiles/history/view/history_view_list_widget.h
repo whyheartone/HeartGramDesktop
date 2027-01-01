@@ -966,10 +966,6 @@ private:
 		MessageSelection selection);
 	int itemMinimalHeight() const;
 
-	bool isGoodForSelection(
-		SelectedMap &applyTo,
-		not_null<HistoryItem*> item,
-		int &totalCount) const;
 	bool addToSelection(
 		SelectedMap &applyTo,
 		not_null<HistoryItem*> item) const;
@@ -996,8 +992,7 @@ private:
 		not_null<HistoryItem*> item) const;
 	[[nodiscard]] std::vector<not_null<HistoryItem*>> collectBetween(
 		not_null<HistoryItem*> from,
-		not_null<HistoryItem*> to,
-		int max) const;
+		not_null<HistoryItem*> to) const;
 
 	SelectedMap::iterator itemUnderPressSelection();
 	SelectedMap::const_iterator itemUnderPressSelection() const;

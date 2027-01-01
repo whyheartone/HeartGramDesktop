@@ -22,6 +22,7 @@ namespace Media {
 namespace Streaming {
 
 class FileDelegate;
+class AudioSampler;
 
 struct StartOptions {
 	crl::time position = 0;
@@ -29,6 +30,7 @@ struct StartOptions {
 	bool seekable = true;
 	bool hwAllow = false;
 	std::optional<int64> videoSeekPts;
+	std::shared_ptr<AudioSamples> audioSamples;
 };
 
 class File final {
@@ -130,6 +132,7 @@ private:
 		bool _done = false;
 
 		FFmpeg::FormatPointer _format;
+		std::unique_ptr<AudioSampler> _sampler;
 
 	};
 

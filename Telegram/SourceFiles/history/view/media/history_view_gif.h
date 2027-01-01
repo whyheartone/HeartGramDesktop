@@ -194,7 +194,7 @@ private:
 
 	void createStreamedPlayer();
 	void checkStreamedIsStarted() const;
-	void startStreamedPlayer() const;
+	void startStreamedPlayer(crl::time resume = -1) const;
 	void setStreamed(std::unique_ptr<Streamed> value);
 	void handleStreamingUpdate(::Media::Streaming::Update &&update);
 	void handleStreamingError(::Media::Streaming::Error &&error);

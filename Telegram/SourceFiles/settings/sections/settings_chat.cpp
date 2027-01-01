@@ -1058,15 +1058,15 @@ void PaintChatStyleLabels(
 	const auto raw = result.data();
 	const auto plain = CreateChatStyleCard(raw, false);
 	const auto bubbles = CreateChatStyleCard(raw, true);
-	const auto footprint = size.width() + 2 * ring;
-	const auto shift = (footprint + st::settingsChatStyleSkip) / 2;
 	rpl::combine(
 		raw->widthValue(),
 		plain->widthValue(),
 		bubbles->widthValue()
 	) | rpl::on_next([=](int width, int plainWidth, int bubblesWidth) {
-		plain->moveToLeft(width / 2 - shift - plainWidth / 2, 0, width);
-		bubbles->moveToLeft(width / 2 + shift - bubblesWidth / 2, 0, width);
+		const auto gap = st::settingsChatStyleSkip;
+		const auto left = (width - plainWidth - gap - bubblesWidth) / 2;
+		plain->moveToLeft(left, 0, width);
+		bubbles->moveToLeft(left + plainWidth + gap, 0, width);
 	}, raw->lifetime());
 
 	const auto slide = raw->lifetime().make_state<Ui::Animations::Simple>();

@@ -34,7 +34,11 @@ constexpr auto kLeadSamples = 160 * kSamplesPerMs;
 constexpr auto kOnsetSamples = 20 * kSamplesPerMs;
 constexpr auto kOnsetLevel = 400;
 
-[[nodiscard]] crl::queue &Queue() {
+[[nodiscard]] crl::queue &Queue(bool video = false) {
+	if (video) {
+		static const auto captions = new crl::queue();
+		return *captions;
+	}
 	static const auto result = new crl::queue();
 	return *result;
 }
@@ -118,6 +122,21 @@ void Transcriber::start() {
 	checkLoaded();
 }
 
+void Transcriber::startVideoChunk(
+		std::vector<int16> samples,
+		bool allowDownload) {
+	_video = true;
+	_allowDownload = allowDownload;
+	_samples = std::move(samples);
+	const auto &catalog = Core::App().speechCatalog();
+	const auto lid = catalog.languageIdentifier();
+	if (!allowDownload && (!lid || !catalog.store().downloaded(lid->key))) {
+		listen(nullptr);
+	} else {
+		acquireIdentifier();
+	}
+}
+
 void Transcriber::checkLoaded() {
 	if (_media->loaded(true)) {
 		_load.destroy();
@@ -143,29 +162,36 @@ void Transcriber::acquireIdentifier() {
 }
 
 void Transcriber::listen(std::shared_ptr<const TinylidModel> identifier) {
-	const auto bytes = _media->bytes();
-	const auto location = bytes.isEmpty()
+	const auto bytes = _video ? QByteArray() : _media->bytes();
+	const auto location = (!_video && bytes.isEmpty())
 		? _document->location(true)
 		: Core::FileLocation();
-	Queue().async([=, stopped = _stopped, weak = base::make_weak(this)] {
-		Listen(location, bytes, identifier, stopped, weak);
+	Queue(_video).async([
+		=,
+		samples = base::take(_samples),
+		stopped = _stopped,
+		weak = base::make_weak(this)
+	]() mutable {
+		Listen(location, bytes, std::move(samples), identifier, stopped, weak);
 	});
 }
 
 void Transcriber::Listen(
 		const Core::FileLocation &location,
 		const QByteArray &bytes,
+		std::vector<int16> samples,
 		const std::shared_ptr<const TinylidModel> &identifier,
 		const std::shared_ptr<std::atomic<bool>> &stopped,
 		const base::weak_ptr<Transcriber> &weak) {
 	if (stopped->load()) {
 		return;
 	}
-	auto decoded = Decode(location, bytes, stopped);
-	auto result = Heard{
-		.samples = std::move(decoded.data),
-		.tooLong = decoded.tooLong,
-	};
+	auto result = Heard{ .samples = std::move(samples) };
+	if (result.samples.empty()) {
+		auto decoded = Decode(location, bytes, stopped);
+		result.samples = std::move(decoded.data);
+		result.tooLong = decoded.tooLong;
+	}
 	if (identifier && !result.samples.empty()) {
 		result.labels = LanguageLabels(identifier.get());
 		result.probabilities = Identify(
@@ -200,7 +226,8 @@ void Transcriber::heard(Heard result) {
 	if (!route) {
 		finish(TranscriptionResult::Done);
 		return;
-	} else if (!store.downloaded(route->key) && !AutoDownload(session)) {
+	} else if (!store.downloaded(route->key)
+			&& (!_allowDownload || !AutoDownload(session))) {
 		finish(TranscriptionResult::Unavailable);
 		return;
 	}
@@ -219,7 +246,7 @@ void Transcriber::recognize(
 		finish(TranscriptionResult::Failed);
 		return;
 	}
-	Queue().async([
+	Queue(_video).async([
 		=,
 		samples = base::take(_samples),
 		stopped = _stopped,

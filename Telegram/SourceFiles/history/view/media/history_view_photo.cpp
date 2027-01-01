@@ -93,7 +93,9 @@ using Data::PhotoSize;
 [[nodiscard]] double HostedInstantViewMediaPixelScale(
 		not_null<const Element*> parent) {
 	const auto runtime = parent->Get<InstantViewMediaRuntime>();
-	return runtime ? runtime->mediaPixelScale : 1.;
+	return runtime
+		? runtime->mediaPixelScale
+		: AyuFeatures::MessageShot::mediaPixelScale();
 }
 
 [[nodiscard]] QSize ScaledInstantViewMediaSize(QSize size, double scale) {
@@ -102,6 +104,28 @@ using Data::PhotoSize;
 		: QSize(
 			std::max(int(base::SafeRound(size.width() * scale)), 1),
 			std::max(int(base::SafeRound(size.height() * scale)), 1));
+}
+
+[[nodiscard]] QImage RoundPhoto(
+		QImage image,
+		std::optional<Ui::BubbleRounding> rounding) {
+	auto masks = MediaRoundingMask(rounding);
+	const auto scale = AyuFeatures::MessageShot::mediaPixelScale();
+	if (scale == 1.) {
+		return Images::Round(std::move(image), masks);
+	}
+	// The cached masks use the screen scale. Match them to the export.
+	auto corners = std::array<QImage, 4>();
+	for (auto i = 0; i != 4; ++i) {
+		if (const auto mask = masks.p[i]) {
+			corners[i] = mask->scaled(
+				mask->size() * scale,
+				Qt::IgnoreAspectRatio,
+				Qt::SmoothTransformation);
+			masks.p[i] = &corners[i];
+		}
+	}
+	return Images::Round(std::move(image), masks);
 }
 
 [[nodiscard]] QSize HostedInstantViewForcedSize(
@@ -719,9 +743,7 @@ void Photo::validateImageCache(
 		&& _imageCacheBlurred == blurredValue) {
 		return;
 	}
-	_imageCache = Images::Round(
-		prepareImageCache(scaled),
-		MediaRoundingMask(rounding));
+	_imageCache = RoundPhoto(prepareImageCache(scaled), rounding);
 	_imageCacheRounding = rounding;
 	_imageCacheBlurred = blurredValue;
 }
@@ -739,9 +761,7 @@ void Photo::validateSpoilerImageCache(
 		&& _spoiler->backgroundRounding == rounding) {
 		return;
 	}
-	_spoiler->background = Images::Round(
-		prepareImageCacheWithLarge(scaled, nullptr),
-		MediaRoundingMask(rounding));
+	_spoiler->background = RoundPhoto(prepareImageCacheWithLarge(scaled, nullptr), rounding);
 	_spoiler->backgroundRounding = rounding;
 }
 
@@ -1233,9 +1253,7 @@ void Photo::validateGroupedCache(
 		image->original(),
 		pixSize * ratio,
 		{ .options = options, .outer = { width, height } });
-	auto rounded = Images::Round(
-		std::move(prepared),
-		MediaRoundingMask(rounding));
+	auto rounded = RoundPhoto(std::move(prepared), rounding);
 	*cache = Ui::PixmapFromImage(std::move(rounded));
 }
 

@@ -31,7 +31,8 @@ constexpr auto kEps = 0.005;
 
 PlaybackControls::PlaybackControls(
 	QWidget *parent,
-	not_null<Delegate*> delegate)
+	not_null<Delegate*> delegate,
+	Fn<void()> subtitles)
 : RpWidget(parent)
 , _delegate(delegate)
 , _speedControllable(Media::Audio::SupportsSpeedControl())
@@ -41,7 +42,7 @@ PlaybackControls::PlaybackControls(
 , _playbackProgress(std::make_unique<PlaybackProgress>())
 , _volumeToggle(this, st::mediaviewVolumeToggle)
 , _volumeController(this, st::mediaviewPlayback)
-, _speedToggle((_speedControllable || !_qualitiesList.empty())
+, _speedToggle((_speedControllable || !_qualitiesList.empty() || subtitles)
 	? object_ptr<Player::SettingsButton>(this, st::mediaviewSpeedButton)
 	: nullptr)
 , _fullScreenToggle(this, st::mediaviewFullScreenButton)
@@ -75,12 +76,12 @@ PlaybackControls::PlaybackControls(
 		fadeUpdated(opacity);
 	});
 
-	_speedToggle->setSpeed(_speedControllable
-		? _delegate->playbackControlsCurrentSpeed(false)
-		: 1.);
-	updateSpeedToggleQuality();
-
 	if (const auto controller = _speedController.get()) {
+		_speedToggle->setSpeed(_speedControllable
+			? _delegate->playbackControlsCurrentSpeed(false)
+			: 1.);
+		updateSpeedToggleQuality();
+		controller->setSubtitlesCallback(std::move(subtitles));
 		controller->menuToggledValue(
 		) | rpl::on_next([=](bool toggled) {
 			_speedToggle->setActive(toggled);
@@ -230,6 +231,9 @@ void PlaybackControls::saveQuality(Media::VideoQuality quality) {
 }
 
 void PlaybackControls::updateSpeedToggleQuality() {
+	if (!_speedToggle) {
+		return;
+	}
 	const auto qualities = _delegate->playbackControlsQualities();
 	if (_qualitiesList != qualities) {
 		_qualitiesList = qualities;
@@ -241,6 +245,9 @@ void PlaybackControls::updateSpeedToggleQuality() {
 }
 
 void PlaybackControls::updatePlaybackSpeed(float64 speed) {
+	if (!_speedToggle) {
+		return;
+	}
 	DEBUG_LOG(("Media playback speed: update to %1.").arg(speed));
 	saveSpeed(speed);
 	if (_speedController) {

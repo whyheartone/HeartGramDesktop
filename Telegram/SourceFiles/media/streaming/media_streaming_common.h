@@ -11,6 +11,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/image/image_prepare.h"
 #include "ui/rect_part.h"
 
+#include <atomic>
+
 namespace Media {
 
 inline constexpr auto kTimeUnknown = std::numeric_limits<crl::time>::min();
@@ -45,6 +47,13 @@ enum class FrameSeek {
 	Backward,
 };
 
+// Optional observer of the audio packets already read for playback.
+// The file thread hands off short 16 kHz mono chunks in media time.
+struct AudioSamples {
+	Fn<void(crl::time, std::vector<int16>)> submit;
+	std::atomic<bool> active = true;
+};
+
 struct PlaybackOptions {
 	Mode mode = Mode::Both;
 	crl::time position = 0;
@@ -59,6 +68,7 @@ struct PlaybackOptions {
 	bool loop = false;
 	FrameSeek frameSeek = FrameSeek::None;
 	std::optional<int64> videoSeekPts;
+	std::shared_ptr<AudioSamples> audioSamples;
 };
 
 struct TrackState {

@@ -168,6 +168,8 @@ constexpr auto kSaveDelay = crl::time(1000);
 		{ u"md3_tile_gap"_q, 1 },
 		{ u"weak_device_mode"_q, false },
 		{ u"media_glow"_q, false },
+		{ u"video_captions"_q, false },
+		{ u"video_subtitle_files"_q, QString() },
 		{ u"glow_size"_q, 1 },
 		{ u"md3_menus"_q, false },
 		{ u"md3_menu_backing"_q, true },

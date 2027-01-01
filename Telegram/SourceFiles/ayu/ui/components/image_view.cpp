@@ -7,7 +7,7 @@
 #include "ayu/ui/components/image_view.h"
 
 #include "ayu/features/message_shot/message_shot.h"
-#include "ayu/utils/telegram_helpers.h"
+#include <QtCore/QTimer>
 #include "styles/style_ayu_styles.h"
 #include "styles/style_chat.h"
 #include "ui/painter.h"
@@ -28,6 +28,7 @@ void ImageView::setImage(const QImage &image) {
 
 		if (!this->prevImage.isNull()
 			&& !image.isNull()
+			&& image.sizeInBytes() <= 16 * 1024 * 1024
 			&& this->prevImage.size() == image.size()) {
 			computeDiffImages(this->prevImage, image);
 		} else {
@@ -36,7 +37,7 @@ void ImageView::setImage(const QImage &image) {
 			this->newDiffImage = QImage();
 		}
 
-		const auto size = image.size() / style::DevicePixelRatio();
+		const auto size = image.deviceIndependentSize().toSize();
 		setMinimumSize(size.grownBy(st::imageViewInnerPadding));
 
 		if (this->animation.animating()) {
@@ -64,7 +65,7 @@ void ImageView::setImage(const QImage &image) {
 		return;
 	}
 
-	dispatchToMainThread(set, 100);
+	QTimer::singleShot(100, this, set);
 }
 
 void ImageView::computeDiffImages(const QImage &prev, const QImage &curr) {
@@ -113,14 +114,15 @@ void ImageView::paintEvent(QPaintEvent *e) {
 
 	p.fillPath(path, brush);
 
+	const auto target = [&](const QImage &frame) {
+		const auto size = frame.deviceIndependentSize().toSize();
+		const auto inner = rect().marginsRemoved(st::imageViewInnerPadding);
+		return QRect(inner.topLeft() + QPoint(
+			(inner.width() - size.width()) / 2,
+			(inner.height() - size.height()) / 2), size);
+	};
 	if (!baseImage.isNull()) {
-		const auto realRect = rect().marginsRemoved(st::imageViewInnerPadding);
-
-		const auto resizedRect = QRect(
-			(realRect.width() - image.width() / style::DevicePixelRatio()) / 2 + st::imageViewInnerPadding.left(),
-			(realRect.height() - image.height() / style::DevicePixelRatio()) / 2 + st::imageViewInnerPadding.top(),
-			image.width() / style::DevicePixelRatio(),
-			image.height() / style::DevicePixelRatio());
+		const auto resizedRect = target(image);
 
 		p.drawImage(resizedRect, baseImage);
 
@@ -139,13 +141,7 @@ void ImageView::paintEvent(QPaintEvent *e) {
 		}
 	} else {
 		if (!prevImage.isNull()) {
-			const auto realRect = rect().marginsRemoved(st::imageViewInnerPadding);
-
-			const auto resizedRect = QRect(
-				(realRect.width() - prevImage.width() / style::DevicePixelRatio()) / 2 + st::imageViewInnerPadding.left(),
-				(realRect.height() - prevImage.height() / style::DevicePixelRatio()) / 2 + st::imageViewInnerPadding.top(),
-				prevImage.width() / style::DevicePixelRatio(),
-				prevImage.height() / style::DevicePixelRatio());
+			const auto resizedRect = target(prevImage);
 
 			const auto opacity = 1.0 - animation.value(1.0);
 			p.setOpacity(opacity);
@@ -154,13 +150,7 @@ void ImageView::paintEvent(QPaintEvent *e) {
 		}
 
 		if (!image.isNull()) {
-			const auto realRect = rect().marginsRemoved(st::imageViewInnerPadding);
-
-			const auto resizedRect = QRect(
-				(realRect.width() - image.width() / style::DevicePixelRatio()) / 2 + st::imageViewInnerPadding.left(),
-				(realRect.height() - image.height() / style::DevicePixelRatio()) / 2 + st::imageViewInnerPadding.top(),
-				image.width() / style::DevicePixelRatio(),
-				image.height() / style::DevicePixelRatio());
+			const auto resizedRect = target(image);
 
 			const auto opacity = animation.value(1.0);
 			p.setOpacity(opacity);

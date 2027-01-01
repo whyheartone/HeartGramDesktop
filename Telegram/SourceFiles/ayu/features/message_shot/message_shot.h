@@ -7,6 +7,7 @@
 #pragma once
 
 #include "ayu/features/message_shot/message_shot_theme_state.h"
+#include "data/data_types.h"
 #include "history/view/history_view_list_widget.h"
 #include "ui/chat/chat_style.h"
 #include "window/window_session_controller.h"
@@ -19,7 +20,7 @@ struct ShotConfig
 {
 	not_null<Window::SessionController*> controller;
 	std::shared_ptr<Ui::ChatStyle> st;
-	std::vector<not_null<HistoryItem*>> messages;
+	MessageIdsList ids;
 };
 
 enum RenderPart
@@ -42,7 +43,14 @@ bool setChoosingTheme(bool val);
 // util
 QColor makeDefaultBackgroundColor();
 
-void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage&,bool)>& callback);
+enum class Output { Preview, Export };
+
+[[nodiscard]] double mediaPixelScale();
+void Make(
+	not_null<QWidget*> box,
+	const ShotConfig &config,
+	Output output,
+	Fn<void(const QImage&, bool)> callback);
 
 void Wrapper(not_null<HistoryView::ListWidget*> widget, Fn<void()> clearSelected);
 void Wrapper(

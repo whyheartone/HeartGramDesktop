@@ -42,6 +42,7 @@ public:
 	~Transcriber();
 
 	void start();
+	void startVideoChunk(std::vector<int16> samples, bool allowDownload);
 
 private:
 	struct Heard;
@@ -49,6 +50,7 @@ private:
 	static void Listen(
 		const Core::FileLocation &location,
 		const QByteArray &bytes,
+		std::vector<int16> samples,
 		const std::shared_ptr<const TinylidModel> &identifier,
 		const std::shared_ptr<std::atomic<bool>> &stopped,
 		const base::weak_ptr<Transcriber> &weak);
@@ -76,6 +78,8 @@ private:
 	std::shared_ptr<Data::DocumentMedia> _media;
 	std::vector<int16> _samples;
 	rpl::lifetime _load;
+	bool _video = false;
+	bool _allowDownload = true;
 
 };
 

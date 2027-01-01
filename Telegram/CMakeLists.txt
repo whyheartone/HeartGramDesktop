@@ -2184,6 +2184,8 @@ PRIVATE
     media/stories/media_stories_undo.h
     media/stories/media_stories_view.cpp
     media/stories/media_stories_view.h
+    media/streaming/media_streaming_audio_sampler.cpp
+    media/streaming/media_streaming_audio_sampler.h
     media/streaming/media_streaming_audio_track.cpp
     media/streaming/media_streaming_audio_track.h
     media/streaming/media_streaming_common.h
@@ -2213,6 +2215,8 @@ PRIVATE
     media/streaming/media_streaming_native_frame_mac.h
     media/media_video_frames.cpp
     media/media_video_frames.h
+    media/view/media_view_captions.cpp
+    media/view/media_view_captions.h
     media/view/media_view_group_thumbs.cpp
     media/view/media_view_group_thumbs.h
     media/view/media_view_story_caption.cpp
@@ -2224,6 +2228,8 @@ PRIVATE
     media/view/media_view_overlay_raster.cpp
     media/view/media_view_overlay_raster.h
     media/view/media_view_overlay_restart.cpp
+    media/view/media_view_overlay_streamed.cpp
+    media/view/media_view_overlay_streamed.h
     media/view/media_view_overlay_rhi.cpp
     media/view/media_view_overlay_rhi.h
     media/view/media_view_metal_texture.h
@@ -2247,6 +2253,8 @@ PRIVATE
     media/view/media_view_pip_renderer.h
     media/view/media_view_playback_controls.cpp
     media/view/media_view_playback_controls.h
+    media/view/media_view_subtitle_track.cpp
+    media/view/media_view_subtitle_track.h
     media/view/media_view_playback_progress.cpp
     media/view/media_view_playback_progress.h
     media/view/media_view_playback_sponsored.cpp

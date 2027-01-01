@@ -42,6 +42,8 @@ inline void MigrateAppearance(QJsonObject &values) {
 		|| key == u"plugins_message_events"_s
 		|| key == u"player_window_geometry"_s
 		|| key == u"wallpaper_video"_s
+		|| key == u"video_subtitle_files"_s
+		|| key == u"video_captions"_s
 		|| key == u"ai_chat_key"_s
 		|| key == u"wsproxy_secret"_s
 		|| key == u"wsproxy_registered_port"_s

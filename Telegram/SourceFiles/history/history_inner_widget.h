@@ -540,10 +540,7 @@ private:
 	bool isSelectedAsGroup(
 		not_null<SelectedItems*> toItems,
 		not_null<HistoryItem*> item) const;
-	bool goodForSelection(
-		not_null<SelectedItems*> toItems,
-		not_null<HistoryItem*> item,
-		int &totalCount) const;
+	bool goodForSelection(not_null<HistoryItem*> item) const;
 	void addToSelection(
 		not_null<SelectedItems*> toItems,
 		not_null<HistoryItem*> item) const;

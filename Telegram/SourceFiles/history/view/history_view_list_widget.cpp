@@ -2159,19 +2159,6 @@ bool ListWidget::isSelectedAsGroup(
 	return applyTo.contains(item->fullId());
 }
 
-bool ListWidget::isGoodForSelection(
-		SelectedMap &applyTo,
-		not_null<HistoryItem*> item,
-		int &totalCount) const {
-	if (!_delegate->listIsItemGoodForSelection(item)) {
-		return false;
-	}
-	if (!applyTo.contains(item->fullId())) {
-		++totalCount;
-	}
-	return (totalCount <= MaxSelectedItems);
-}
-
 bool ListWidget::addToSelection(
 		SelectedMap &applyTo,
 		not_null<HistoryItem*> item) const {
@@ -2211,8 +2198,7 @@ void ListWidget::changeSelection(
 			: SelectAction::Select;
 	}
 	if (action == SelectAction::Select) {
-		auto already = int(applyTo.size());
-		if (isGoodForSelection(applyTo, item, already)) {
+		if (_delegate->listIsItemGoodForSelection(item)) {
 			addToSelection(applyTo, item);
 		}
 	} else {
@@ -2233,15 +2219,9 @@ void ListWidget::changeSelectionAsGroup(
 			? SelectAction::Deselect
 			: SelectAction::Select;
 	}
-	auto already = int(applyTo.size());
-	const auto canSelect = [&] {
-		for (const auto &other : group->items) {
-			if (!isGoodForSelection(applyTo, other, already)) {
-				return false;
-			}
-		}
-		return true;
-	}();
+	const auto canSelect = std::ranges::all_of(group->items, [&](const auto &other) {
+		return _delegate->listIsItemGoodForSelection(other);
+	});
 	if (action == SelectAction::Select && canSelect) {
 		for (const auto &other : group->items) {
 			addToSelection(applyTo, other);
@@ -2360,8 +2340,7 @@ void ListWidget::selectItemAsGroup(not_null<HistoryItem*> item) {
 
 std::vector<not_null<HistoryItem*>> ListWidget::collectBetween(
 		not_null<HistoryItem*> from,
-		not_null<HistoryItem*> to,
-		int max) const {
+		not_null<HistoryItem*> to) const {
 	const auto fromView = viewForItem(from);
 	const auto toView = viewForItem(to);
 	if (!fromView || !toView) {
@@ -2373,20 +2352,14 @@ std::vector<not_null<HistoryItem*>> ListWidget::collectBetween(
 		return {};
 	}
 	auto result = std::vector<not_null<HistoryItem*>>();
-	result.reserve(max);
+	result.reserve(toIt - fromIt + 1);
 	result.push_back(from);
 	result.push_back(to);
 	for (auto i = fromIt + 1; i != toIt; ++i) {
-		if (int(result.size()) > max) {
-			return {};
-		}
 		const auto item = (*i)->data();
 		if (_delegate->listIsItemGoodForSelection(item)) {
 			result.push_back(item);
 		}
-	}
-	if (int(result.size()) > max) {
-		return {};
 	}
 	return result;
 }
@@ -2418,10 +2391,7 @@ std::vector<not_null<HistoryItem*>> ListWidget::selectionUpTo(
 	}
 	const auto startItem = topToBottom ? nearestItem : toItem.get();
 	const auto endItem = topToBottom ? toItem.get() : nearestItem;
-	const auto left = MaxSelectedItems
-		- int(_selected.size())
-		+ (topToBottom ? 0 : 1);
-	return collectBetween(startItem, endItem, left);
+	return collectBetween(startItem, endItem);
 }
 
 bool ListWidget::canSelectItemsUpTo(not_null<HistoryItem*> item) const {
@@ -4179,15 +4149,10 @@ void ListWidget::applyDragSelection() {
 
 void ListWidget::applyDragSelection(SelectedMap &applyTo) const {
 	if (_dragSelectAction == DragSelectAction::Selecting) {
-		auto already = int(applyTo.size());
 		for (const auto &itemId : _dragSelected) {
-			if (applyTo.size() >= MaxSelectedItems) {
-				break;
-			} else if (!applyTo.contains(itemId)) {
+			if (!applyTo.contains(itemId)) {
 				if (const auto item = session().data().message(itemId)) {
-					if (isGoodForSelection(applyTo, item, already)) {
-						addToSelection(applyTo, item);
-					}
+					changeSelection(applyTo, item, SelectAction::Select);
 				}
 			}
 		}

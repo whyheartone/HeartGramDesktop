@@ -48,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/streaming/media_streaming_instance.h"
 #include "media/streaming/media_streaming_player.h"
 #include "media/streaming/media_streaming_utility.h"
+#include "media/view/media_view_captions.h"
 #include "media/view/media_view_open_common.h"
 #include "media/view/media_view_playback_progress.h"
 #include "media/media_common.h"
@@ -219,6 +220,33 @@ struct Gif::Streamed {
 	::Media::Streaming::FrameRequest frozenRequest;
 	QImage frozenFrame;
 	QString frozenStatusText;
+	std::unique_ptr<::Media::View::Subtitles::Captions> captions;
+	bool attachCaptions = false;
+
+	void paintSubtitles(QPainter &p, QRect video) const {
+		if (!captions || video.width() < style::ConvertScale(150)
+			|| video.height() < style::ConvertScale(90)) {
+			return;
+		}
+		const auto skip = style::ConvertScale(12);
+		const auto size = style::ConvertScale(14);
+		const auto &image = captions->image(
+			instance.player().videoPosition(),
+			video.width() - 2 * skip,
+			size,
+			p.device()->devicePixelRatioF());
+		if (image.isNull()) {
+			return;
+		}
+		const auto dimensions = image.deviceIndependentSize().toSize();
+		const auto top = video.bottom() + 1 - dimensions.height() - 2 * skip;
+		if (top >= video.top() + skip) {
+			p.drawImage(
+				video.x() + (video.width() - dimensions.width()) / 2,
+				top,
+				image);
+		}
+	}
 };
 
 Gif::Streamed::Streamed(
@@ -925,6 +953,9 @@ void Gif::draw(QPainter &p, const PaintContext &context) const {
 					PaintVideoMessageCircle(p, rthumb, image);
 				} else {
 					p.drawImage(rthumb, image);
+					if (activeOwnPlaying && revealed >= 1. && !mediaEditor) {
+						activeOwnPlaying->paintSubtitles(p, rthumb);
+					}
 				}
 				if (isRound) {
 					_roundPresented = image;
@@ -2189,6 +2220,9 @@ void Gif::drawGrouped(
 				activeOwnPlaying->frozenStatusText = QString();
 			}
 			p.drawImage(geometry, streamed->frame(request));
+			if (activeOwnPlaying && revealed >= 1. && !mediaEditor) {
+				activeOwnPlaying->paintSubtitles(p, geometry);
+			}
 			const auto paused = context.paused
 				|| (autoplayUnderCursor() && !underCursor(!_smallGroupPart));
 			if (!paused) {
@@ -2892,6 +2926,13 @@ void Gif::createStreamedPlayer() {
 		std::move(shared),
 		[=] { repaintStreamedContent(); }));
 
+	if (_data->isVideoFile() && !_data->isSilentVideo() && !_realParent->isSponsored()) {
+		Extera::Config::Instance().boolChanges(
+			u"video_captions"_q
+		) | rpl::on_next([=](bool enabled) {
+			_streamed->attachCaptions = enabled;
+		}, _streamed->instance.lifetime());
+	}
 	_streamed->instance.player().updates(
 	) | rpl::on_next_error([=](::Media::Streaming::Update &&update) {
 		handleStreamingUpdate(std::move(update));
@@ -2922,20 +2963,31 @@ void Gif::createStreamedPlayer() {
 	checkStreamedIsStarted();
 }
 
-void Gif::startStreamedPlayer() const {
+void Gif::startStreamedPlayer(crl::time resume) const {
 	Expects(_streamed != nullptr);
 
 	auto options = ::Media::Streaming::PlaybackOptions();
 	options.audioId = AudioMsgId(_data, _realParent->fullId());
 	options.waitForMarkAsShown = true;
-	//if (!_streamed->withSound) {
+	_streamed->attachCaptions = false;
 	options.mode = ::Media::Streaming::Mode::Video;
 	options.loop = true;
-	options.position = _videoTimestamp
+	using Captions = ::Media::View::Subtitles::Captions;
+	if (_data->isVideoFile() && Captions::Enabled()
+		&& !_realParent->isSponsored() && Captions::Available(_data)) {
+		_streamed->captions = std::make_unique<Captions>(
+			_data,
+			[=] { repaint(); });
+		options.audioSamples = _streamed->captions->begin();
+	} else {
+		_streamed->captions.reset();
+	}
+	options.position = (resume >= 0)
+		? resume
+		: _videoTimestamp
 		? (_videoTimestamp * crl::time(1000))
 		: _parent->history()->session().local().mediaLastPlaybackPosition(
 			_data->id);
-	//}
 	_streamed->instance.play(options);
 }
 
@@ -2944,6 +2996,15 @@ void Gif::checkStreamedIsStarted() const {
 		return;
 	}
 	if (_streamed->instance.active()) {
+		// The viewer may have replaced this shared stream. Attach to a
+		// fresh muted playback at the same timestamp once it releases it.
+		if (_streamed->attachCaptions && _streamed->instance.ready()) {
+			_streamed->attachCaptions = false;
+			if (::Media::View::Subtitles::Captions::Installed(_data)) {
+				startStreamedPlayer(_streamed->instance.player().videoPosition());
+				return;
+			}
+		}
 		if (_streamed->instance.paused()) {
 			_streamed->instance.resume();
 		}
@@ -3006,6 +3067,10 @@ void Gif::repaintStreamedContent() {
 void Gif::streamingReady(::Media::Streaming::Information &&info) {
 	Expects(_streamed != nullptr);
 
+	if (_streamed->instance.playerLocked() && _streamed->captions) {
+		_streamed->captions.reset();
+		_streamed->attachCaptions = ::Media::View::Subtitles::Captions::Enabled();
+	}
 	const auto chosen = _streamed->chosen;
 	const auto measured = info.video.realSize;
 	const auto video = measured.isEmpty() ? nullptr : chosen->video();

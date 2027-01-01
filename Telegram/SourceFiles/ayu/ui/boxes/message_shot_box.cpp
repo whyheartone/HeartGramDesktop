@@ -11,10 +11,10 @@
 #include "ayu/ayu_settings.h"
 #include "ayu/ui/boxes/theme_selector_box.h"
 #include "ayu/ui/components/image_view.h"
-#include "ayu/utils/telegram_helpers.h"
 #include "boxes/abstract_box.h"
 #include "data/data_chat.h"
 #include "data/data_channel.h"
+#include "data/data_session.h"
 #include "data/data_todo_list.h"
 #include "data/data_user.h"
 #include "history/history.h"
@@ -23,6 +23,7 @@
 #include "main/main_session.h"
 #include "settings/settings_common.h"
 #include "styles/style_ayu_styles.h"
+#include "styles/style_chat.h"
 #include "styles/style_layers.h"
 #include "styles/style_settings.h"
 #include "ui/vertical_list.h"
@@ -30,8 +31,10 @@
 #include "ui/wrap/vertical_layout.h"
 
 #include <memory>
+#include <QClipboard>
 #include <QFileDialog>
 #include <QGuiApplication>
+#include <QSaveFile>
 
 MessageShotBox::MessageShotBox(
 	QWidget *parent,
@@ -95,7 +98,11 @@ void MessageShotBox::setupContent() {
 	auto hasReplies = false;
 	auto hasHeaderDecorations = false;
 	auto hasSpoilers = false;
-	for (const auto &item : _config.messages) {
+	for (const auto id : _config.ids) {
+		const auto item = _config.controller->session().data().message(id);
+		if (!item) {
+			continue;
+		}
 		if (!hasReactions && !item->reactions().empty()) {
 			hasReactions = true;
 		}
@@ -204,15 +211,15 @@ void MessageShotBox::setupContent() {
 		}
 	}
 
-	const auto firstPreviewLatch = std::make_shared<TimedCountDownLatch>(1);
+	using AyuFeatures::MessageShot::Output;
 	const auto generation = content->lifetime().make_state<int>(0);
 	const auto weak = base::make_weak(this);
 
 	const auto updatePreview = [=]
 	{
 		const auto currentGeneration = ++(*generation);
-		AyuFeatures::MessageShot::Make(this, _config, [=](const QImage &image, bool final)
-		{
+		AyuFeatures::MessageShot::Make(this, _config, Output::Preview, [=](
+				const QImage &image, bool final) {
 			if (!weak || currentGeneration != *generation) {
 				return;
 			}
@@ -220,7 +227,6 @@ void MessageShotBox::setupContent() {
 			if (final || imageView->getImage().isNull()) {
 				imageView->setImage(image);
 			}
-			firstPreviewLatch->countDown();
 		});
 	};
 
@@ -397,36 +403,71 @@ void MessageShotBox::setupContent() {
 
 	AddSkip(content);
 
-	addButton(tr::ayu_MessageShotSave(),
-			  [=]
-			  {
-				  const auto image = imageView->getImage();
-				  const auto path = QFileDialog::getSaveFileName(
-					  this,
-					  tr::lng_save_file(tr::now),
-					  QString(),
-					  "*.png");
-
-				  if (!path.isEmpty()) {
-					  image.save(path);
-				  }
-
-			  	  _tookShot = true;
-				  closeBox();
-			  });
-	addButton(tr::ayu_MessageShotCopy(),
-			  [=]
-			  {
-				  QGuiApplication::clipboard()->setImage(imageView->getImage());
-
-			  	  _tookShot = true;
-				  closeBox();
-			  });
+	const auto exporting = content->lifetime().make_state<bool>(false);
+	const auto finish = [=](const QString &error) {
+		*exporting = false;
+		showLoading(false);
+		content->setEnabled(true);
+		if (!error.isEmpty()) {
+			showToast(error);
+			return;
+		}
+		_tookShot = true;
+		closeBox();
+	};
+	const auto exportShot = [=](const QString &path) {
+		*exporting = true;
+		showLoading(true);
+		content->setEnabled(false);
+		AyuFeatures::MessageShot::Make(this, _config, Output::Export, [=](
+				const QImage &image, bool final) {
+			if (!weak || !final) {
+				return;
+			}
+			if (image.isNull()) {
+				finish(tr::ayu_MessageShotRenderFailed(tr::now));
+			} else if (path.isEmpty()) {
+				QGuiApplication::clipboard()->setImage(image);
+				finish(QString());
+			} else {
+				crl::async([=] {
+					auto file = QSaveFile(path);
+					const auto saved = file.open(QIODevice::WriteOnly)
+						&& image.save(&file, "PNG")
+						&& file.commit();
+					crl::on_main(weak, [=] {
+						finish(saved
+							? QString()
+							: tr::lng_bot_languages_file_write(tr::now));
+					});
+				});
+			}
+		});
+	};
+	addButton(tr::ayu_MessageShotSave(), [=] {
+		if (*exporting) {
+			return;
+		}
+		const auto path = QFileDialog::getSaveFileName(
+			this,
+			tr::lng_save_file(tr::now),
+			QString(),
+			u"PNG (*.png)"_q);
+		if (weak && !path.isEmpty()) {
+			exportShot(path);
+		}
+	});
+	addButton(tr::ayu_MessageShotCopy(), [=] {
+		if (!*exporting) {
+			exportShot(QString());
+		}
+	});
 
 	updatePreview();
-	firstPreviewLatch->await(std::chrono::seconds(1));
-
-	const auto boxWidth = imageView->getImage().width() / style::DevicePixelRatio() + (st::boxPadding.left() + st::boxPadding.right()) * 4;
+	const auto boxWidth = std::max(
+		int(st::msgMinWidth),
+		imageView->getImage().deviceIndependentSize().toSize().width())
+		+ (st::boxPadding.left() + st::boxPadding.right()) * 4;
 
 	boxClosing() | rpl::on_next(
 		[=]

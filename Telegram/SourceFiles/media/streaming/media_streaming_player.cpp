@@ -606,6 +606,7 @@ void Player::play(const PlaybackOptions &options) {
 		.seekable = _options.seekable,
 		.hwAllow = _options.hwAllowed,
 		.videoSeekPts = seekPts,
+		.audioSamples = options.audioSamples,
 	});
 }
 

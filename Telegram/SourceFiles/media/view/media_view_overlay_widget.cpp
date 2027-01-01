@@ -81,6 +81,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/view/media_view_overlay_opengl.h"
 #include "media/view/media_view_overlay_raster.h"
 #include "media/view/media_view_overlay_rhi.h"
+#include "media/view/media_view_overlay_streamed.h"
 #include "media/view/media_view_pip.h"
 #include "media/view/media_view_playback_sponsored.h"
 #include "media/view/media_view_recognition_translation.h"
@@ -487,29 +488,6 @@ struct OverlayWidget::Collage {
 	CollageKey key;
 };
 
-struct OverlayWidget::Streamed {
-	Streamed(
-		not_null<DocumentData*> quality,
-		not_null<DocumentData*> original,
-		HistoryItem *context,
-		Data::FileOrigin origin,
-		Fn<void()> waitingCallback);
-	Streamed(
-		not_null<PhotoData*> photo,
-		Data::FileOrigin origin,
-		Fn<void()> waitingCallback);
-
-	Streaming::Instance instance;
-	std::unique_ptr<PlaybackControls> controls;
-	std::unique_ptr<PlaybackSponsored> sponsored;
-	std::unique_ptr<base::PowerSaveBlocker> powerSaveBlocker;
-
-	bool ready = false;
-	bool withSound = false;
-	bool pausedBySeek = false;
-	bool resumeOnCallEnd = false;
-};
-
 struct OverlayWidget::PipWrap {
 	PipWrap(
 		QWidget *parent,
@@ -631,22 +609,6 @@ private:
 	not_null<OverlayWidget*> _widget;
 
 };
-
-OverlayWidget::Streamed::Streamed(
-	not_null<DocumentData*> quality,
-	not_null<DocumentData*> original,
-	HistoryItem *context,
-	Data::FileOrigin origin,
-	Fn<void()> waitingCallback)
-: instance(quality, original, context, origin, std::move(waitingCallback)) {
-}
-
-OverlayWidget::Streamed::Streamed(
-	not_null<PhotoData*> photo,
-	Data::FileOrigin origin,
-	Fn<void()> waitingCallback)
-: instance(photo, origin, std::move(waitingCallback)) {
-}
 
 OverlayWidget::PipWrap::PipWrap(
 	QWidget *parent,
@@ -2374,6 +2336,13 @@ void OverlayWidget::fillContextMenuActions(
 			}, &st::mediaMenuIconRetractVote);
 		}
 	}
+	if (_streamed && _streamed->captions) {
+		addAction(tr::lng_extera_subtitles(tr::now), [=] {
+			if (_streamed && _streamed->captions) {
+				_streamed->showSubtitles();
+			}
+		}, &st::mediaMenuIconTextStyleFramed);
+	}
 	if (story && story->peer()->isSelf()) {
 		const auto inProfile = story->inProfile();
 		const auto text = inProfile
@@ -2786,6 +2755,9 @@ bool OverlayWidget::updateControlsAnimation(crl::time now) {
 		_controlsState = (_controlsState == ControlsShowing)
 			? ControlsShown
 			: ControlsHidden;
+		if (_streamed) {
+			_streamed->updateSubtitles();
+		}
 		updateCursor();
 	} else {
 		_controlsOpacity.update(dt, anim::linear);
@@ -3421,6 +3393,9 @@ void OverlayWidget::activateControls() {
 	}
 	if (_controlsState == ControlsHiding || _controlsState == ControlsHidden) {
 		_controlsState = ControlsShowing;
+		if (_streamed) {
+			_streamed->updateSubtitles();
+		}
 		_controlsAnimStarted = crl::now();
 		_controlsOpacity.start(1);
 		if (!_stateAnimation.animating()) {
@@ -5598,13 +5573,14 @@ bool OverlayWidget::createStreamingObjects() {
 	const auto video = _chosenQuality ? _chosenQuality : _document;
 	if (video) {
 		_streamed = std::make_unique<Streamed>(
+			this,
 			video,
 			_document,
 			_message,
 			origin,
 			callback);
 	} else {
-		_streamed = std::make_unique<Streamed>(_photo, origin, callback);
+		_streamed = std::make_unique<Streamed>(this, _photo, origin, callback);
 	}
 	if (!_streamed->instance.valid()) {
 		_streamed = nullptr;
@@ -5622,7 +5598,8 @@ bool OverlayWidget::createStreamingObjects() {
 	if (streamingRequiresControls()) {
 		_streamed->controls = std::make_unique<PlaybackControls>(
 			_body,
-			static_cast<PlaybackControls::Delegate*>(this));
+			static_cast<PlaybackControls::Delegate*>(this),
+			_streamed->setupSubtitles());
 		_streamed->controls->show();
 		_streamed->sponsored = PlaybackSponsored::Has(_message)
 			? std::make_unique<PlaybackSponsored>(
@@ -5863,6 +5840,7 @@ void OverlayWidget::refreshClipControllerGeometry() {
 			- _streamed->controls->height()
 			- st::mediaviewCaptionPadding.bottom()));
 	Ui::SendPendingMoveResizeEvents(_streamed->controls.get());
+	_streamed->updateSubtitles();
 }
 
 void OverlayWidget::playbackControlsPlay() {
@@ -6051,6 +6029,10 @@ void OverlayWidget::startStreamingAt(
 	}
 	if (_speedBoostActive) {
 		options.speed = _speedBoostSpeed;
+	}
+	if (const auto captions = _streamed->captions.get()) {
+		options.audioSamples = captions->begin();
+		_streamed->subtitleLayer->hide();
 	}
 	_streamed->instance.play(options);
 	if (_streamingStartPaused || frameSeek != Streaming::FrameSeek::None) {
@@ -6539,6 +6521,7 @@ void OverlayWidget::updatePlaybackState() {
 	Expects(_streamed != nullptr);
 
 	refreshSystemMediaControls();
+	_streamed->updateSubtitles();
 	if (!_streamed->controls && !_stories) {
 		return;
 	}
