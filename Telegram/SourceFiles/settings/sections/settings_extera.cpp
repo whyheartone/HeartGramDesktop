@@ -1921,8 +1921,8 @@ protected:
 		const auto pixel = !e->pixelDelta().isNull();
 		const auto delta = pixel ? e->pixelDelta() : e->angleDelta();
 		const auto d = delta.x() ? delta.x() : delta.y();
-		const auto moved = scrollBy(pixel ? -d : -qRound(d * tileWidth() / 120.));
-		e->setAccepted(moved);
+		scrollBy(pixel ? -d : -qRound(d * tileWidth() / 120.));
+		e->accept();
 	}
 
 	void keyPressEvent(QKeyEvent *e) override {
@@ -1949,14 +1949,12 @@ private:
 		update();
 	}
 
-	bool scrollBy(int d) {
+	void scrollBy(int d) {
 		const auto next = std::clamp(_offset + d, 0, limit());
-		if (next == _offset) {
-			return false;
+		if (next != _offset) {
+			_offset = next;
+			update();
 		}
-		_offset = next;
-		update();
-		return true;
 	}
 
 	void pick(int index) {
@@ -2396,39 +2394,7 @@ void BuildThemeEditor(SectionBuilder &builder) {
 					? Extera::Text(u"Выбрать видео"_q, u"Choose video"_q)
 					: st::normalFont->elided(QFileInfo(path).fileName(), style::ConvertScale(140));
 			}),
-			.onClick = [=] {
-				const auto choose = [] {
-					FileDialog::GetOpenPath(
-						Core::App().getFileDialogParent(),
-						Extera::Text(u"Выбрать видео"_q, u"Choose video"_q),
-						u"Video (*.mp4 *.m4v *.mov *.webm *.mkv *.gif)"_q,
-						[](FileDialog::OpenResult &&result) {
-							if (!result.paths.isEmpty()) {
-								Config().setString(u"wallpaper_video"_q, result.paths.front());
-							}
-						});
-				};
-				if (Extera::String(u"wallpaper_video"_q).isEmpty()) {
-					choose();
-					return;
-				}
-				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-					box->setTitle(rpl::single(Extera::Text(u"Живые обои"_q, u"Live wallpaper"_q)));
-					box->addRow(object_ptr<Ui::SettingsButton>(box,
-						rpl::single(Extera::Text(u"Заменить видео"_q, u"Replace video"_q)),
-						st::settingsButtonNoIcon))->addClickHandler([=] {
-							box->closeBox();
-							choose();
-						});
-					box->addRow(object_ptr<Ui::SettingsButton>(box,
-						rpl::single(Extera::Text(u"Вернуть обычные обои"_q, u"Restore regular wallpaper"_q)),
-						st::settingsButtonNoIcon))->addClickHandler([=] {
-							Config().resetKey(u"wallpaper_video"_q);
-							box->closeBox();
-						});
-					box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-				}));
-			},
+			.onClick = [=] { ShowLiveWallpaperPicker(controller); },
 		});
 		const auto percent = [](int v) { return QString::number(v) + u"%"_q; };
 		AddSlider(builder, u"wallpaper_intensity"_q, [] {
@@ -3592,6 +3558,40 @@ rpl::producer<QString> ExteraSection<Index>::title() {
 }
 
 } // namespace
+
+void ShowLiveWallpaperPicker(not_null<Window::SessionController*> controller) {
+	const auto choose = [] {
+		FileDialog::GetOpenPath(
+			Core::App().getFileDialogParent(),
+			Extera::Text(u"Выбрать видео"_q, u"Choose video"_q),
+			u"Video (*.mp4 *.m4v *.mov *.webm *.mkv *.gif)"_q,
+			[](FileDialog::OpenResult &&result) {
+				if (!result.paths.isEmpty()) {
+					Config().setString(u"wallpaper_video"_q, result.paths.front());
+				}
+			});
+	};
+	if (Extera::String(u"wallpaper_video"_q).isEmpty()) {
+		choose();
+		return;
+	}
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(Extera::Text(u"Живые обои"_q, u"Live wallpaper"_q)));
+		box->addRow(object_ptr<Ui::SettingsButton>(box,
+			rpl::single(Extera::Text(u"Заменить видео"_q, u"Replace video"_q)),
+			st::settingsButtonNoIcon))->addClickHandler([=] {
+				box->closeBox();
+				choose();
+			});
+		box->addRow(object_ptr<Ui::SettingsButton>(box,
+			rpl::single(Extera::Text(u"Вернуть обычные обои"_q, u"Restore regular wallpaper"_q)),
+			st::settingsButtonNoIcon))->addClickHandler([=] {
+				Config().resetKey(u"wallpaper_video"_q);
+				box->closeBox();
+			});
+		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+	}));
+}
 
 void AddHeartGramMasking(Builder::SectionBuilder &builder) {
 	AddStreamerRow(builder);

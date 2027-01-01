@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
+#include "extera/extera_config.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
@@ -827,6 +828,9 @@ void BackgroundPreviewBox::applyForEveryone() {
 	const auto install = (_paper.id() != Window::Theme::Background()->id())
 		&& Data::IsCloudWallPaper(_paper);
 	_controller->content()->setChatBackground(_paper, std::move(_full));
+	if (Extera::Config::Instance().wallpaperVideo()) {
+		Extera::Config::Instance().resetKey(u"wallpaper_video"_q);
+	}
 	if (install) {
 		_controller->session().api().request(MTPaccount_InstallWallPaper(
 			_paper.mtpInput(&_controller->session()),

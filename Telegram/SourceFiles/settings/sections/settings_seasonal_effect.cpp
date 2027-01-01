@@ -4,6 +4,7 @@
 #include "extera/extera_seasonal.h"
 #include "extera/extera_text.h"
 #include "lang/lang_keys.h"
+#include "mainwindow.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
 #include "ui/abstract_button.h"
@@ -26,6 +27,7 @@
 #include "styles/style_settings.h"
 
 #include <QtCore/QDate>
+#include <QtCore/QPointer>
 #include <QtGui/QPainterPath>
 
 namespace Settings {
@@ -221,45 +223,55 @@ void EffectBox(
 		Window::SessionController *controller,
 		const QString &key,
 		const QString &title,
-		bool menu) {
+		bool menu,
+		QSize expanded = {},
+		const Draft *initial = nullptr,
+		Fn<void(const Draft &)> apply = nullptr) {
 	box->setTitle(rpl::single(title));
-	box->setWidth(st::boxWideWidth);
+	const auto available = controller->widget()->width() - st::boxPadding.left() * 4;
+	box->setWidth(initial ? expanded.width() : std::clamp(
+		available, st::boxWidth, style::ConvertScale(464)));
 	const auto draft = box->lifetime().make_state<Draft>();
-	draft->profiles = Extera::Config::Instance().particles(menu);
+	draft->profiles = initial ? initial->profiles : Extera::Config::Instance().particles(menu);
 	const auto original = draft->profiles;
-	const auto saved = Extera::Int(key);
+	const auto saved = initial ? initial->selected : Extera::Int(key);
 	draft->selected = (saved >= 0 && saved < int(Names(menu, true).size())) ? saved : 0;
 	const auto body = box->addRow(object_ptr<Ui::VerticalLayout>(box));
 	const auto preview = body->add(object_ptr<Ui::FixedHeightWidget>(
-		body, st::exteraEffectPreviewHeight));
-	BindPreview(preview, draft, false);
-	const auto expand = Ui::CreateChild<Ui::AbstractButton>(preview);
-	expand->setPointerCursor(true);
-	expand->setAccessibleName(Text(u"Развернуть предпросмотр"_q, u"Expand preview"_q));
-	preview->sizeValue() | rpl::on_next([=](QSize size) {
-		expand->resize(size);
-	}, expand->lifetime());
-	expand->setClickedCallback([=] {
-		const auto area = preview->window()->size();
-		const auto width = std::min(st::exteraEffectPreviewWidth,
-			std::max(st::boxWidth, area.width() - st::boxPadding.left() * 4));
-		const auto height = std::clamp(area.height() * 2 / 3,
-			st::exteraEffectPreviewHeight, width * 2 / 3);
-		const auto profiles = draft->profiles;
-		const auto kind = draft->kind;
-		const auto list = draft->list;
-		controller->show(Box([=](not_null<Ui::GenericBox*> full) {
-			full->setWidth(width);
-			const auto copy = full->lifetime().make_state<Draft>();
-			copy->profiles = profiles;
-			copy->kind = kind;
-			copy->list = list;
-			BindPreview(full->addRow(object_ptr<Ui::FixedHeightWidget>(
-				full, height)), copy, true);
-			full->addButton(tr::lng_close(), [=] { full->closeBox(); });
-		}), Ui::LayerOption::KeepOther);
-	});
-	expand->show();
+		body, initial ? expanded.height() : st::exteraEffectPreviewHeight));
+	BindPreview(preview, draft, initial != nullptr);
+	if (!initial) {
+		const auto expand = Ui::CreateChild<Ui::AbstractButton>(preview);
+		expand->setPointerCursor(true);
+		expand->setAccessibleName(Text(u"Развернуть предпросмотр"_q, u"Expand preview"_q));
+		preview->sizeValue() | rpl::on_next([=](QSize size) {
+			expand->resize(size);
+		}, expand->lifetime());
+		expand->setClickedCallback([=] {
+			const auto area = preview->window()->size();
+			const auto width = std::min(st::exteraEffectPreviewWidth,
+				std::max(st::boxWidth, area.width() - st::boxPadding.left() * 4));
+			const auto height = std::max(st::exteraEffectPreviewHeight,
+				std::min(area.height() - style::ConvertScale(550), width * 2 / 3));
+			const auto weak = QPointer<Ui::GenericBox>(box.get());
+			const auto accept = [=](const Draft &edited) {
+				if (!weak) {
+					return;
+				}
+				draft->profiles = edited.profiles;
+				draft->selected = edited.selected;
+				draft->refresh();
+				draft->list = edited.list;
+			};
+			controller->show(Box([=](not_null<Ui::GenericBox*> full) {
+				if (!weak) {
+					return;
+				}
+				EffectBox(full, controller, key, title, menu, QSize(width, height), draft, accept);
+			}), Ui::LayerOption::KeepOther);
+		});
+		expand->show();
+	}
 	AddOptions(body, draft, menu);
 	const auto hint = body->add(object_ptr<Ui::FlatLabel>(body, st::boxLabel));
 	// All rows keep their slots so the selector and confirmation stay under the pointer.
@@ -299,6 +311,15 @@ void EffectBox(
 		preview->update();
 	};
 	draft->refresh();
+	if (initial) {
+		draft->list = initial->list;
+		box->addButton(tr::lng_box_done(), [=] {
+			apply(*draft);
+			box->closeBox();
+		});
+		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+		return;
+	}
 	box->addButton(tr::lng_settings_save(), [=] {
 		auto &config = Extera::Config::Instance();
 		for (const auto kind : Seasonal::kKinds) {

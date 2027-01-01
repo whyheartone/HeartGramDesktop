@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "info/info_content_widget.h"
+#include "info/info_controller.h"
 #include "info/info_memento.h"
 #include "main/main_session.h"
 #include "ui/widgets/buttons.h"
@@ -199,7 +200,11 @@ void LayerWidget::parentResized() {
 	//} else if (_controller->canShowThirdSectionWithoutResize()) {
 	//	takeToThirdSection();
 	} else {
-		resizeToWidth(MaxVisibleSize(parentSize).width());
+		const auto settings = _contentWrap->controller()->section().type() == Section::Type::Settings;
+		resizeToWidth(settings
+			? std::min(parentSize.width() - 2 * st::infoMinimalLayerMargin,
+				st::infoSettingsLayerWidth)
+			: MaxVisibleSize(parentSize).width());
 	}
 }
 

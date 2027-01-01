@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/connection_box.h"
 #include "boxes/reactions_settings_box.h"
 #include "core/application.h"
+#include "extera/extera_text.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
 #include "data/data_cloud_themes.h"
@@ -423,6 +424,10 @@ void ColorsPalette::updateInnerGeometry() {
 	inner->resize(inner->width(), y + size + st::defaultVerticalListSkip);
 }
 
+[[nodiscard]] QString LiveWallpaperTitle() {
+	return Extera::Text(u"Живые обои"_q, u"Live wallpaper"_q);
+}
+
 class BackgroundRow : public Ui::RpWidget {
 public:
 	BackgroundRow(
@@ -431,6 +436,7 @@ public:
 
 	[[nodiscard]] Ui::LinkButton *chooseFromGallery() const;
 	[[nodiscard]] Ui::LinkButton *chooseFromFile() const;
+	[[nodiscard]] Ui::LinkButton *chooseVideo() const { return _chooseVideo.data(); }
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
@@ -451,6 +457,7 @@ private:
 	QPixmap _background;
 	object_ptr<Ui::LinkButton> _chooseFromGallery;
 	object_ptr<Ui::LinkButton> _chooseFromFile;
+	object_ptr<Ui::LinkButton> _chooseVideo;
 
 	Ui::RadialAnimation _radial;
 
@@ -469,13 +476,15 @@ BackgroundRow::BackgroundRow(
 	this,
 	tr::lng_settings_bg_from_gallery(tr::now),
 	st::settingsLink)
-, _chooseFromFile(this, tr::lng_settings_bg_from_file(tr::now), st::settingsLink)
+, _chooseFromFile(this, tr::lng_choose_image(tr::now), st::settingsLink)
+, _chooseVideo(this, LiveWallpaperTitle(), st::settingsLink)
 , _radial([=](crl::time now) { radialAnimationCallback(now); }) {
 	updateImage();
 
 	_chooseFromGallery->addClickHandler([=] {
 		controller->show(Box<BackgroundBox>(controller));
 	});
+	_chooseVideo->addClickHandler([=] { ShowLiveWallpaperPicker(controller); });
 	_chooseFromFile->addClickHandler([=] {
 		ChooseFromFile(controller, this);
 	});
@@ -545,17 +554,16 @@ void BackgroundRow::paintEvent(QPaintEvent *e) {
 }
 
 int BackgroundRow::resizeGetHeight(int newWidth) {
-	auto linkTop = st::settingsFromGalleryTop;
-	auto linkLeft = st::settingsBackgroundThumb + st::settingsThumbSkip;
-	auto linkWidth = newWidth - linkLeft;
-	_chooseFromGallery->resizeToWidth(
-		std::min(linkWidth, _chooseFromGallery->naturalWidth()));
-	_chooseFromFile->resizeToWidth(
-		std::min(linkWidth, _chooseFromFile->naturalWidth()));
-	_chooseFromGallery->moveToLeft(linkLeft, linkTop, newWidth);
-	linkTop += _chooseFromGallery->height() + st::settingsFromFileTop;
-	_chooseFromFile->moveToLeft(linkLeft, linkTop, newWidth);
-	return st::settingsBackgroundThumb;
+	auto top = st::settingsFromGalleryTop;
+	const auto left = st::settingsBackgroundThumb + st::settingsThumbSkip;
+	const auto available = std::max(1, newWidth - left);
+	const auto gap = st::settingsFromFileTop / 2;
+	for (const auto link : { chooseFromGallery(), chooseFromFile(), chooseVideo() }) {
+		link->resizeToWidth(std::min(available, link->naturalWidth()));
+		link->moveToLeft(left, top, newWidth);
+		top += link->height() + gap;
+	}
+	return std::max(st::settingsBackgroundThumb, top - gap);
 }
 
 Ui::LinkButton *BackgroundRow::chooseFromGallery() const {
@@ -1141,8 +1149,16 @@ void BuildChatBackgroundSection(SectionBuilder &builder) {
 		builder.add(nullptr, [] {
 			return SearchEntry{
 				.id = u"chat/wallpapers-choose-photo"_q,
-				.title = tr::lng_settings_bg_from_file(tr::now),
+				.title = tr::lng_choose_image(tr::now),
 				.keywords = { u"file"_q, u"photo"_q, u"upload"_q },
+			};
+		});
+
+		builder.add(nullptr, [] {
+			return SearchEntry{
+				.id = u"chat/wallpapers-video"_q,
+				.title = LiveWallpaperTitle(),
+				.keywords = { u"video"_q, u"видео"_q, u"wallpaper"_q },
 			};
 		});
 
@@ -1821,7 +1837,11 @@ void SetupChatBackground(
 			PreviewAction(
 				row->chooseFromFile(),
 				SubsectionTitleHighlight(),
-				tr::lng_settings_bg_from_file(tr::now)),
+				tr::lng_choose_image(tr::now)),
+		});
+		highlights->push_back({
+			u"chat/wallpapers-video"_q,
+			PreviewAction(row->chooseVideo(), SubsectionTitleHighlight(), LiveWallpaperTitle()),
 		});
 	}
 

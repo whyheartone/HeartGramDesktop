@@ -2,6 +2,10 @@
 
 #include "settings/settings_type.h"
 
+namespace Window {
+class SessionController;
+} // namespace Window
+
 namespace Settings {
 
 namespace Builder {
@@ -25,6 +29,7 @@ void BuildInterfaceIcons(Builder::SectionBuilder &builder);
 void BuildExteraAppearance(Builder::SectionBuilder &builder);
 void AddExteraMaterialGroup(Builder::SectionBuilder &builder);
 void AddHeartGramThemeEditor(Builder::SectionBuilder &builder);
+void ShowLiveWallpaperPicker(not_null<Window::SessionController*> controller);
 void AddHeartGramWallpaperPicker(Builder::SectionBuilder &builder);
 void BuildExteraChats(Builder::SectionBuilder &builder);
 void BuildExteraOther(Builder::SectionBuilder &builder);
