@@ -289,7 +289,7 @@ void AbstractSectionWidget::setupFallingOverlay(
 			}, layer->lifetime());
 			layer->paintRequest() | rpl::on_next([=] {
 				const auto &config = Extera::Config::Instance();
-				const auto paused = _controller->isGifPausedAtLeastFor(GifPauseReason::Any)
+				const auto paused = _controller->wallpaperParticlesPaused()
 					|| config.weakDevice();
 				auto p = QPainter(layer);
 				p.setOpacity(0.7);
@@ -517,7 +517,7 @@ void SectionWidget::PaintBackground(
 			}, section->lifetime());
 		}
 		p.translate(0, -fromy);
-		snow->paint(p, paused || config.weakDevice(),
+		snow->paint(p, section->controller()->wallpaperParticlesPaused() || config.weakDevice(),
 			config.wallpaperEffect(), config.particles());
 	} else if (section && section->_wallpaperSnow) {
 		section->_wallpaperSnow->stop();

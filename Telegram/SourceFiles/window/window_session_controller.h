@@ -547,6 +547,7 @@ public:
 		_gifPauseLevelChanged.fire({});
 	}
 	bool isGifPausedAtLeastFor(GifPauseReason reason) const;
+	[[nodiscard]] bool wallpaperParticlesPaused() const;
 	void floatPlayerAreaUpdated();
 
 	struct ColumnLayout {

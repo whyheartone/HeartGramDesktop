@@ -2959,7 +2959,9 @@ void SessionController::setRoundPlayingGifsPaused(bool paused) {
 
 void SessionController::enableGifPauseReason(GifPauseReason reason) {
 	if (!(_gifPauseReasons & reason)) {
-		auto notify = (static_cast<int>(_gifPauseReasons) < static_cast<int>(reason));
+		// Lower-priority pauses still affect particles during round playback.
+		const auto notify = (_gifPauseReasons == GifPauseReason::RoundPlaying)
+			|| (static_cast<int>(_gifPauseReasons) < static_cast<int>(reason));
 		_gifPauseReasons |= reason;
 		if (notify) {
 			_gifPauseLevelChanged.fire({});
@@ -2970,10 +2972,16 @@ void SessionController::enableGifPauseReason(GifPauseReason reason) {
 void SessionController::disableGifPauseReason(GifPauseReason reason) {
 	if (_gifPauseReasons & reason) {
 		_gifPauseReasons &= ~reason;
-		if (_gifPauseReasons < reason) {
+		if (_gifPauseReasons < reason
+			|| _gifPauseReasons == GifPauseReason::RoundPlaying) {
 			_gifPauseLevelChanged.fire({});
 		}
 	}
+}
+
+bool SessionController::wallpaperParticlesPaused() const {
+	return (_gifPauseReasons != 0 && _gifPauseReasons != GifPauseReason::RoundPlaying)
+		|| !widget()->isActive();
 }
 
 bool SessionController::isGifPausedAtLeastFor(GifPauseReason reason) const {
