@@ -15,6 +15,7 @@
 #include "data/data_session.h"
 #include "extera/extera_config.h"
 #include "extera/extera_player.h"
+#include "extera/extera_player_motion.h"
 #include "extera/extera_player_queue.h"
 #include "extera/extera_rhythm.h"
 #include "extera/extera_text.h"
@@ -131,18 +132,10 @@ constexpr auto kRewindTick = crl::time(16);
 		: style::font(S(size), base->flags(), family);
 }
 
-[[nodiscard]] float64 Lerp(float64 a, float64 b, float64 t) {
-	return a + (b - a) * t;
-}
-
-[[nodiscard]] float64 Clamp01(float64 value) {
-	return std::clamp(value, 0., 1.);
-}
-
-[[nodiscard]] float64 Smooth(float64 value) {
-	const auto t = Clamp01(value);
-	return t * t * (3. - 2. * t);
-}
+using PlayerMotion::Clamp01;
+using PlayerMotion::Lerp;
+using PlayerMotion::Smooth;
+using PlayerMotion::Spring;
 
 [[nodiscard]] QColor Mix(QColor a, QColor b, float64 k) {
 	return QColor::fromRgbF(
@@ -431,55 +424,6 @@ void DrawIcon(
 	path.closeSubpath();
 	return path;
 }
-
-// Material3Tokens.createSpring: a damped spring with unit mass.
-struct Spring {
-	float64 value = 0.;
-	float64 velocity = 0.;
-	float64 target = 0.;
-	float64 damping = 1.;
-	float64 stiffness = 800.;
-	float64 epsilon = 0.001;
-	bool running = false;
-
-	void setup(float64 dampingRatio, float64 stiff, float64 eps) {
-		damping = dampingRatio;
-		stiffness = stiff;
-		epsilon = eps;
-	}
-	void to(float64 value) {
-		if (target != value || !running) {
-			target = value;
-			running = (std::abs(this->value - target) > epsilon)
-				|| (std::abs(velocity) > epsilon);
-		}
-	}
-	void jump(float64 value) {
-		this->value = target = value;
-		velocity = 0.;
-		running = false;
-	}
-	void step(crl::time elapsed) {
-		if (!running || elapsed <= 0) {
-			return;
-		}
-		// The shared ticker reports whole milliseconds. Use a fixed integration
-		// step so a 7 + 7 + 6 ms sequence follows the same spring as 10 + 10.
-		constexpr auto h = 0.001;
-		const auto c = 2. * damping * std::sqrt(stiffness);
-		for (auto i = 0; i < elapsed; ++i) {
-			const auto a = -stiffness * (value - target) - c * velocity;
-			velocity += a * h;
-			value += velocity * h;
-		}
-		if (std::abs(value - target) < epsilon
-			&& std::abs(velocity) < epsilon * 10.) {
-			value = target;
-			velocity = 0.;
-			running = false;
-		}
-	}
-};
 
 // The speed menu of the promo: a slider, presets and the two toggles
 // that matter while listening, drawn in the colours of the cover.
@@ -1303,6 +1247,8 @@ private:
 	[[nodiscard]] bool saved() const;
 	[[nodiscard]] Id hitTest(QPoint point) const;
 	[[nodiscard]] QRectF rectOf(Id id) const;
+	[[nodiscard]] float64 panelOpacity(int mode) const;
+	[[nodiscard]] float64 panelSlideOffset(int mode) const;
 	[[nodiscard]] QRectF queueRectOf(Id id) const;
 	[[nodiscard]] QRectF controlRect(int index) const;
 	[[nodiscard]] QRectF stageRect() const;
@@ -1518,6 +1464,7 @@ private:
 	float64 _dragStartX = 0.;
 	bool _dragging = false;
 	FullMsgId _downItem;
+	int _downLyric = -1;
 
 };
 
@@ -2715,6 +2662,7 @@ void Screen::loadLyrics() {
 	const auto document = _id.audio();
 	const auto song = document->song();
 	_manualScrollHold.cancel();
+	_downLyric = -1;
 	_lineRects.clear();
 	_lyricsContentHeight = 0.;
 	_lyrics.clear();
@@ -2761,6 +2709,17 @@ void Screen::updateCoverColors() {
 	const auto next = (_hasCover && Extera::Bool(u"player_cover_color"_q))
 		? MakePalette(_coverSeed, light)
 		: MakePalette(DefaultPlayerSeed(), light);
+	// A repeated album cover, a better image with the same seed or a
+	// disabled cover tint can leave the destination unchanged. Preserve
+	// the running transition and the queue cache in that case.
+	if (next == _to) {
+		updateBackdrop();
+#ifdef Q_OS_WIN
+		updateCaptionStyle();
+#endif
+		update(coverBounds());
+		return;
+	}
 	_from = pal();
 	_colorAnimation.stop();
 	_to = next;
@@ -3235,6 +3194,24 @@ QRectF Screen::controlRect(int index) const {
 	return QRectF(x, centerY - skip / 2., _widths[2].value, skip);
 }
 
+float64 Screen::panelOpacity(int mode) const {
+	const auto alpha = (mode == 1) ? _lyricsAlpha.value : _queueAlpha.value;
+	if (alpha <= 0.01 || (_g.landscape && _modeValue == mode
+			&& _panelShift.value * _panelShift.target < 0.)) {
+		return 0.;
+	}
+	return Clamp01(alpha) * (_g.landscape
+		? Smooth(std::abs(_panelShift.value))
+		: Smooth(_mode.value));
+}
+
+float64 Screen::panelSlideOffset(int mode) const {
+	return PlayerMotion::PanelOffset(
+		(mode == 1) ? _lyricsAlpha.value : _queueAlpha.value,
+		D(16.),
+		(mode == 1) ? 0. : devicePixelRatioF());
+}
+
 QRectF Screen::queueRectOf(Id id) const {
 	const auto stage = stageRect();
 	switch (id) {
@@ -3299,11 +3276,16 @@ QRectF Screen::rectOf(Id id) const {
 		return QRectF(queue.left() - D(2.) - width, modeTop, width, S(48));
 	}
 	case Id::Cover: return (_modeValue == 0) ? coverRect() : QRectF();
-	case Id::LyricsArea: return (_modeValue == 1) ? stageRect() : QRectF();
+	case Id::LyricsArea:
+		return (_modeValue == 1 && panelOpacity(1) > 0.01)
+			? stageRect().translated(0., panelSlideOffset(1))
+			: QRectF();
 	case Id::QueueSearch:
 	case Id::QueueSort:
 	case Id::QueueRow:
-		return (_modeValue == 2) ? queueRectOf(id) : QRectF();
+		return (_modeValue == 2 && panelOpacity(2) > 0.01)
+			? queueRectOf(id).translated(0., panelSlideOffset(2))
+			: QRectF();
 	case Id::None:
 	case Id::Count:
 		break;
@@ -3364,7 +3346,9 @@ void Screen::dragQueue(float64 y) {
 		return;
 	}
 	const auto area = queueRectOf(Id::QueueRow);
-	const auto ratio = Clamp01((y - area.top() - _queueGrab) / (area.height() - thumb.height()));
+	const auto ratio = Clamp01(
+		(y - panelSlideOffset(2) - area.top() - _queueGrab)
+		/ (area.height() - thumb.height()));
 	_queueLayer = QPixmap();
 	_queueScroll.jump(ratio * (float64(filteredQueue().size()) * S(56) - area.height()));
 	update(area.toAlignedRect());
@@ -3383,8 +3367,7 @@ float64 Screen::queueOrigin(QRectF area, int count) const {
 	// Snap the whole list once, so hinted glyphs and covers move together.
 	const auto limit = std::max(0., float64(count) * S(56) - area.height());
 	const auto offset = std::clamp(_queueScroll.value, 0., limit);
-	const auto ratio = devicePixelRatioF();
-	return std::round((area.top() - offset) * ratio) / ratio;
+	return PlayerMotion::Snap(area.top() - offset, devicePixelRatioF());
 }
 
 int Screen::queueRowAt(QPoint point) const {
@@ -3393,8 +3376,9 @@ int Screen::queueRowAt(QPoint point) const {
 		return -1;
 	}
 	const auto &rows = filteredQueue();
-	const auto origin = queueOrigin(area, int(rows.size()));
-	const auto index = int(std::floor((point.y() + 0.5 - origin) / S(56)));
+	const auto origin = queueOrigin(queueRectOf(Id::QueueRow), int(rows.size()))
+		+ panelSlideOffset(2);
+	const auto index = PlayerMotion::QueueRowAt(point.y(), origin, S(56));
 	return (index >= 0 && index < int(rows.size())) ? rows[index] : -1;
 }
 
@@ -3402,8 +3386,9 @@ int Screen::lyricLineAt(QPoint point) const {
 	if (_lyrics.empty() || _lyrics.front().at == kPlainLine) {
 		return -1;
 	}
+	const auto local = QPointF(point) - QPointF(0., panelSlideOffset(1));
 	for (const auto &[index, rect] : _lineRects) {
-		if (rect.contains(point)) {
+		if (rect.contains(local)) {
 			return index;
 		}
 	}
@@ -3417,7 +3402,7 @@ void Screen::mousePressEvent(QMouseEvent *e) {
 	}
 	const auto id = hitTest(e->pos());
 	if (id == Id::QueueRow && e->button() == Qt::LeftButton) {
-		const auto thumb = queueThumb();
+		const auto thumb = queueThumb().translated(0., panelSlideOffset(2));
 		if (!thumb.isEmpty() && e->position().x() >= thumb.left()) {
 			_down = Id::None;
 			_queueGrab = thumb.contains(e->position())
@@ -3450,6 +3435,7 @@ void Screen::cancelGesture() {
 		update(queueRectOf(Id::QueueRow).toAlignedRect());
 	}
 	_downItem = FullMsgId();
+	_downLyric = -1;
 	if (_down != Id::None) {
 		const auto id = std::exchange(_down, Id::None);
 		_press[int(id)].to(0.);
@@ -3461,12 +3447,31 @@ void Screen::cancelGesture() {
 }
 
 void Screen::pressed(Id id, QPoint point) {
-	if (id == Id::None) {
+	// Only buttons with a painted pressed state need a press spring.
+	if (id == Id::QueueRow) {
+		const auto row = queueRowAt(point);
+		_downItem = (row >= 0) ? _queue.items[row] : FullMsgId();
+		return;
+	} else if (id == Id::LyricsArea) {
+		_downLyric = lyricLineAt(point);
+		return;
+	} else if (id == Id::Cover) {
+		_dragging = false;
+		_dragStartX = point.x() - _drag.value;
+		return;
+	} else if (id == Id::None || id == Id::QueueSearch
+			|| id == Id::QueueSort || id == Id::Duration) {
 		return;
 	}
-	_press[int(id)].to(1.);
-	if (id == Id::Previous || id == Id::Play || id == Id::Next) {
+	if (id == Id::Seek) {
+		_seeking = true;
+		_seekValue = seekProgressAt(point.x());
+		_handle.to(D(2.));
+		_bubble.to(1.);
+	} else if (id == Id::Previous || id == Id::Play || id == Id::Next) {
 		updateControlTargets();
+	} else {
+		_press[int(id)].to(1.);
 	}
 	if (id == Id::Previous
 		|| id == Id::Next
@@ -3474,18 +3479,6 @@ void Screen::pressed(Id id, QPoint point) {
 		|| id == Id::Repeat
 		|| id == Id::Speed) {
 		_holdTimer.callOnce(kHoldDelay);
-	}
-	if (id == Id::Seek) {
-		_seeking = true;
-		_seekValue = seekProgressAt(point.x());
-		_handle.to(D(2.));
-		_bubble.to(1.);
-	} else if (id == Id::Cover) {
-		_dragging = false;
-		_dragStartX = point.x() - _drag.value;
-	} else if (id == Id::QueueRow) {
-		const auto row = queueRowAt(point);
-		_downItem = (row >= 0) ? _queue.items[row] : FullMsgId();
 	}
 	ensureFrames();
 	updateControl(id);
@@ -3603,9 +3596,11 @@ void Screen::released(Id id, QPoint point, bool inside) {
 			}
 		}
 	}
-	if (id == Id::LyricsArea && inside) {
-		const auto line = lyricLineAt(point);
-		if (line >= 0 && _length > 0) {
+	if (id == Id::LyricsArea) {
+		// Scroll or a new time stamp can move another line under the mouse.
+		const auto line = std::exchange(_downLyric, -1);
+		if (inside && line >= 0 && line < int(_lyrics.size())
+				&& line == lyricLineAt(point) && _length > 0) {
 			seekToProgress(float64(_lyrics[line].at) / _length);
 			if (!_playing) {
 				Media::Player::instance()->playPause(AudioMsgId::Type::Song);
@@ -3620,15 +3615,15 @@ void Screen::seekToProgress(float64 progress) {
 	applySeek(progress);
 }
 
-// finishSeeking restarts the stream at the position and plays it; a track
-// that was paused is paused again so seeking never changes the play state.
 void Screen::applySeek(float64 progress) {
-	const auto instance = Media::Player::instance();
-	const auto wasPlaying = _playing;
-	instance->finishSeeking(AudioMsgId::Type::Song, Clamp01(progress));
-	if (!wasPlaying) {
-		instance->pause(AudioMsgId::Type::Song);
-	}
+	// Restore pause before publishing the seek, so a paused track never
+	// flashes a playing state on the mini player or system controls.
+	const auto keepPaused = !_playing;
+	Media::Player::instance()->finishSeeking(
+		AudioMsgId::Type::Song,
+		Clamp01(progress),
+		std::nullopt,
+		keepPaused);
 	if (_length > 0) {
 		_position = crl::time(Clamp01(progress) * _length);
 		_positionAt = crl::now();
@@ -3884,7 +3879,7 @@ void Screen::wheelEvent(QWheelEvent *e) {
 		const auto rows = int(filteredQueue().size());
 		const auto max = std::max(
 			0.,
-			float64(rows * S(56)) - rectOf(Id::QueueRow).height());
+			float64(rows * S(56)) - queueRectOf(Id::QueueRow).height());
 		const auto target = std::clamp(_queueScroll.target - distance, 0., max);
 		if (anim::Disabled() || !e->pixelDelta().isNull()) {
 			if (!_queueScroll.running && _queueScroll.value == target) {
@@ -4040,15 +4035,11 @@ void Screen::paintContent(QPainter &p, const QRegion &region) {
 		}
 	}
 	if (dirty(stageRect().adjusted(0, 0, 0, S(16)))) {
-		const auto mode = _g.landscape
-			? Smooth(std::abs(_panelShift.value))
-			: Smooth(_mode.value);
-		const auto swapping = _g.landscape && _panelShift.value * _panelShift.target < 0.;
-		if (_lyricsAlpha.value > 0.01 && !(swapping && _modeValue == 1)) {
-			paintLyrics(p, c, Clamp01(_lyricsAlpha.value) * mode, region);
+		if (const auto alpha = panelOpacity(1); alpha > 0.) {
+			paintLyrics(p, c, alpha, region);
 		}
-		if (_queueAlpha.value > 0.01 && !(swapping && _modeValue == 2)) {
-			paintQueue(p, c, Clamp01(_queueAlpha.value) * mode, region);
+		if (const auto alpha = panelOpacity(2); alpha > 0.) {
+			paintQueue(p, c, alpha, region);
 		}
 	}
 	if (region.intersects(coverBounds())) {
@@ -4802,7 +4793,7 @@ void Screen::paintLyrics(
 	const auto stage = stageRect();
 	p.save();
 	p.setOpacity(p.opacity() * alpha);
-	p.translate(0, (1. - Clamp01(_lyricsAlpha.value)) * D(16.));
+	p.translate(0, panelSlideOffset(1));
 	p.setClipRect(stage);
 	_lineRects.clear();
 
@@ -5125,8 +5116,7 @@ void Screen::paintQueue(
 	const auto stage = stageRect().toAlignedRect();
 	p.save();
 	p.setOpacity(p.opacity() * alpha);
-	const auto shift = (1. - Clamp01(_queueAlpha.value)) * D(16.);
-	p.translate(0, std::round(shift * devicePixelRatioF()) / devicePixelRatioF());
+	p.translate(0, panelSlideOffset(2));
 
 	// The cache is stage-local. Slide the whole page while the panel opens
 	// and keep the live equalizer out of its pixels.

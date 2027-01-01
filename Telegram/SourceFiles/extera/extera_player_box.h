@@ -42,6 +42,8 @@ struct PlayerPalette {
 	QColor onTonal;
 	QColor track;
 	std::array<QColor, 4> glow;
+
+	friend bool operator==(const PlayerPalette &, const PlayerPalette &) = default;
 };
 
 // PlayerColors.fromSeed: Lab tones of the seed colour of the cover.

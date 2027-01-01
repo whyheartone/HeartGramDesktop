@@ -613,6 +613,21 @@ void WithDropdownController::showBack() {
 	}
 }
 
+void WithDropdownController::dismissMenu() {
+	if (!_menu) {
+		return;
+	}
+	if (_temporarilyHidden) {
+		// During a section snapshot hideFast() would be a no-op, allowing
+		// showBack() to resurrect a menu bound to the previous player.
+		_temporarilyHidden = false;
+		_menu = nullptr;
+		_menuToggled = false;
+	} else {
+		_menu->hideFast();
+	}
+}
+
 void WithDropdownController::setOtherDropdownCheck(
 		Fn<bool(QPoint globalPosition)> check) {
 	_otherDropdownCheck = std::move(check);
@@ -830,6 +845,14 @@ void SpeedController::reloadFromLookup() {
 	}
 }
 
+void SpeedController::resetForTrackType() {
+	stopSpeedBoost();
+	// The old slider can still emit a delayed update while the menu hides.
+	// Keep it out of the other playback speed preference.
+	++_menuGeneration;
+	dismissMenu();
+}
+
 void SpeedController::setQualities(std::vector<VideoQuality> qualities) {
 	_qualities = std::move(qualities);
 }
@@ -992,11 +1015,17 @@ void SpeedController::setQuality(VideoQuality quality) {
 
 void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 	if (_lookup) {
+		const auto generation = _menuGeneration;
 		FillSpeedMenu(
 			menu->menu(),
 			_st.menu,
 			_speedChanged.events_starting_with(speed()),
-			[=](float64 speed) { setSpeed(speed); save(); },
+			[=](float64 speed) {
+				if (generation == _menuGeneration) {
+					setSpeed(speed);
+					save();
+				}
+			},
 			!_qualities.empty(),
 			_isMusic && _isMusic());
 	}

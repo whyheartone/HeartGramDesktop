@@ -93,6 +93,7 @@ public:
 
 protected:
 	virtual void showMenu();
+	void dismissMenu();
 
 private:
 	virtual void fillMenu(not_null<Ui::DropdownMenu*> menu) = 0;
@@ -167,6 +168,7 @@ public:
 	void setQualities(std::vector<VideoQuality> qualities);
 	void setApplySpeed(Fn<void(float64)> apply);
 	void stopSpeedBoost();
+	void resetForTrackType();
 	void setMusicCheck(Fn<bool()> check) { _isMusic = std::move(check); }
 
 private:
@@ -189,6 +191,7 @@ private:
 	Fn<void(float64)> _change;
 	Fn<void(float64)> _applySpeed;
 	Fn<bool()> _isMusic;
+	uint64 _menuGeneration = 0;
 	base::Timer _speedBoostTimer;
 	base::Timer _speedBoostSettleTimer;
 	QPoint _speedBoostLastPosition;

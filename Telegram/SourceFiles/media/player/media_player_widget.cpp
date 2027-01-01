@@ -1041,7 +1041,7 @@ void Widget::updateControlsVisibility() {
 
 void Widget::setType(AudioMsgId::Type type) {
 	if (_type != type) {
-		_speedController->stopSpeedBoost();
+		_speedController->resetForTrackType();
 		const auto previous = _type;
 		const auto cancelSeek = (_seekPositionMs >= 0);
 		_type = type;

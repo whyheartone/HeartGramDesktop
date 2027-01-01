@@ -1353,8 +1353,8 @@ void Instance::startSeeking(AudioMsgId::Type type) {
 	if (auto data = getData(type)) {
 		data->seeking = data->current;
 	}
+	// pause() already notifies observers of the new seeking state.
 	pause(type);
-	emitUpdate(type);
 	_seekingChanges.fire({ .seeking = Seeking::Start, .type = type });
 }
 
@@ -1378,18 +1378,18 @@ crl::time Instance::streamedDuration(not_null<Streamed*> streamed) const {
 	return document ? known(document->duration()) : crl::time(0);
 }
 
-void Instance::seekStreamed(
+bool Instance::seekStreamed(
 		not_null<Data*> data,
 		float64 progress,
 		bool keepPaused,
 		std::optional<crl::time> position) {
 	const auto streamed = data->streamed.get();
 	if (!streamed) {
-		return;
+		return false;
 	}
 	const auto duration = streamedDuration(streamed);
 	if (duration <= 0) {
-		return;
+		return false;
 	}
 	const auto target = position.value_or(crl::time(base::SafeRound(
 		std::clamp(progress, 0., 1.) * duration)));
@@ -1397,22 +1397,25 @@ void Instance::seekStreamed(
 	if (keepPaused && streamed->instance.active()) {
 		streamed->instance.pause();
 	}
-	emitUpdate(data->type);
+	return true;
 }
 
 void Instance::updateSeeking(AudioMsgId::Type type, float64 progress) {
-	if (const auto data = getData(type)) {
-		seekStreamed(data, progress, true);
+	const auto data = getData(type);
+	if (data && seekStreamed(data, progress, true)) {
+		emitUpdate(type);
 	}
 }
 
 void Instance::finishSeeking(
 		AudioMsgId::Type type,
 		float64 progress,
-		std::optional<crl::time> position) {
+		std::optional<crl::time> position,
+		bool keepPaused) {
 	if (const auto data = getData(type)) {
-		seekStreamed(data, progress, false, position);
+		seekStreamed(data, progress, keepPaused, position);
 	}
+	// Publish only the final state, once the seeking flag is cleared.
 	cancelSeeking(type);
 	_seekingChanges.fire({ .seeking = Seeking::Finish, .type = type });
 }

@@ -154,7 +154,8 @@ public:
 	void finishSeeking(
 		AudioMsgId::Type type,
 		float64 progress,
-		std::optional<crl::time> position = {});
+		std::optional<crl::time> position = std::nullopt,
+		bool keepPaused = false);
 	void cancelSeeking(AudioMsgId::Type type);
 
 	void updatePlaybackSpeed();
@@ -264,7 +265,7 @@ private:
 		crl::time position = -1);
 	[[nodiscard]] crl::time streamedDuration(
 		not_null<Streamed*> streamed) const;
-	void seekStreamed(
+	bool seekStreamed(
 		not_null<Data*> data,
 		float64 progress,
 		bool keepPaused,

@@ -15,6 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_widgets.h"
 
+#include <utility>
+
 namespace Ui {
 namespace {
 
@@ -59,10 +61,12 @@ void ContinuousSlider::setMoveByWheel(bool move) {
 }
 
 QRect ContinuousSlider::getSeekRect() const {
-	const auto decrease = getSeekDecreaseSize();
+	const auto decrease = getSeekDecreaseSize()
+		.expandedTo(QSize(0, 0))
+		.boundedTo(size());
 	return isHorizontal()
 		? QRect(decrease.width() / 2, 0, width() - decrease.width(), height())
-		: QRect(0, decrease.height() / 2, width(), height() - decrease.width());
+		: QRect(0, decrease.height() / 2, width(), height() - decrease.height());
 }
 
 float64 ContinuousSlider::value() const {
@@ -93,7 +97,11 @@ void ContinuousSlider::mouseMoveEvent(QMouseEvent *e) {
 }
 
 float64 ContinuousSlider::computeValue(const QPoint &pos) const {
-	const auto seekRect = myrtlrect(getSeekRect());
+	// Position and handle are both in the slider's local coordinates.
+	const auto seekRect = getSeekRect();
+	if (seekRect.isEmpty()) {
+		return getCurrentValue();
+	}
 	const auto result = isHorizontal() ?
 		(pos.x() - seekRect.x()) / float64(seekRect.width()) :
 		(1. - (pos.y() - seekRect.y()) / float64(seekRect.height()));
@@ -102,6 +110,13 @@ float64 ContinuousSlider::computeValue(const QPoint &pos) const {
 }
 
 void ContinuousSlider::mousePressEvent(QMouseEvent *e) {
+	if (e->button() != Qt::LeftButton || getSeekRect().isEmpty()) {
+		e->ignore();
+		return;
+	}
+	if (_byWheelFinished) {
+		_byWheelFinished->cancel();
+	}
 	_mouseDown = true;
 	_downValue = computeValue(e->pos());
 	update();
@@ -111,17 +126,18 @@ void ContinuousSlider::mousePressEvent(QMouseEvent *e) {
 }
 
 void ContinuousSlider::mouseReleaseEvent(QMouseEvent *e) {
-	if (_mouseDown) {
-		_mouseDown = false;
-		const auto weak = base::make_weak(this);
-		if (_changeFinishedCallback) {
-			_changeFinishedCallback(_downValue);
-		}
-		if (!weak) {
-			return;
-		}
+	if (e->button() != Qt::LeftButton) {
+		e->ignore();
+		return;
+	}
+	if (std::exchange(_mouseDown, false)) {
+		// Commit before invoking user code. The callback can snap the
+		// slider to another value, replace the current track or destroy us.
 		_value = _downValue;
 		update();
+		if (_changeFinishedCallback) {
+			_changeFinishedCallback(_value);
+		}
 	}
 }
 
@@ -139,16 +155,17 @@ void ContinuousSlider::wheelEvent(QWheelEvent *e) {
 		deltaX *= -1;
 	}
 	auto delta = (std::abs(deltaX) > std::abs(deltaY)) ? deltaX : deltaY;
-	auto finalValue = std::clamp(_value + delta * coef, 0., 1.);
+	const auto finalValue = std::clamp(_value + delta * coef, 0., 1.);
+	if (finalValue == _value) {
+		return;
+	}
 	setValue(finalValue);
-	const auto weak = base::make_weak(this);
+	// A progress handler can synchronously switch players and cancel this
+	// change. Arm the timer first so cancellation also drops the release.
+	_byWheelFinished->callOnce(kByWheelFinishedTimeout);
 	if (_changeProgressCallback) {
 		_changeProgressCallback(finalValue);
 	}
-	if (!weak) {
-		return;
-	}
-	_byWheelFinished->callOnce(kByWheelFinishedTimeout);
 }
 
 void ContinuousSlider::keyPressEvent(QKeyEvent *e) {
@@ -187,8 +204,11 @@ void ContinuousSlider::keyPressEvent(QKeyEvent *e) {
 		return _value;
 	}();
 
-	if (_value == newValue) {
+	if (_mouseDown || _value == newValue) {
 		return;
+	}
+	if (_byWheelFinished) {
+		_byWheelFinished->cancel();
 	}
 	setValue(newValue);
 	const auto weak = base::make_weak(this);
@@ -205,7 +225,11 @@ void ContinuousSlider::keyPressEvent(QKeyEvent *e) {
 }
 
 void ContinuousSlider::updateDownValueFromPos(const QPoint &pos) {
-	_downValue = computeValue(pos);
+	const auto next = computeValue(pos);
+	if (next == _downValue) {
+		return;
+	}
+	_downValue = next;
 	update();
 	if (_changeProgressCallback) {
 		_changeProgressCallback(_downValue);
@@ -280,7 +304,10 @@ MediaSlider::MediaSlider(QWidget *parent, const style::MediaSlider &st) : Contin
 }
 
 QSize MediaSlider::getSeekDecreaseSize() const {
-	return _alwaysDisplayMarker ? _st.seekSize : QSize();
+	if (_material && isHorizontal()) {
+		return QSize(style::ConvertScale(4), 0);
+	}
+	return _alwaysDisplayMarker ? _st.seekSize : QSize(0, 0);
 }
 
 float64 MediaSlider::getOverDuration() const {
@@ -355,18 +382,18 @@ void MediaSlider::paintEvent(QPaintEvent *e) {
 	PainterHighQualityEnabler hq(p);
 	if (_material && isHorizontal()) {
 		const auto value = getCurrentValue();
-		const auto handle = style::ConvertScale(4);
+		const auto seek = getSeekRect();
+		const auto handle = width() - seek.width();
 		const auto handleHeight = std::min(height(), style::ConvertScale(26));
 		const auto gap = style::ConvertScale(5);
 		const auto track = std::min(height(), style::ConvertScale(14));
 		const auto radius = track / 2.;
-		const auto available = width() - handle;
-		const auto mid = int(base::SafeRound(handle / 2. + value * available));
+		const auto handleLeft = int(base::SafeRound(value * seek.width()));
 		const auto top = (height() - track) / 2;
 		const auto disabled = isDisabled();
 		p.setPen(Qt::NoPen);
 		p.setBrush(disabled ? _st.activeFgDisabled : _st.activeFg);
-		const auto activeRight = mid - handle / 2 - gap;
+		const auto activeRight = handleLeft - gap;
 		if (activeRight > 0) {
 			p.drawRoundedRect(
 				QRectF(0, top, activeRight, track),
@@ -374,7 +401,7 @@ void MediaSlider::paintEvent(QPaintEvent *e) {
 				std::min(radius, activeRight / 2.));
 		}
 		p.setBrush(disabled ? _st.inactiveFgDisabled : _st.inactiveFg);
-		const auto inactiveLeft = mid + handle / 2 + gap;
+		const auto inactiveLeft = handleLeft + handle + gap;
 		if (inactiveLeft < width()) {
 			const auto w = width() - inactiveLeft;
 			p.drawRoundedRect(
@@ -385,7 +412,7 @@ void MediaSlider::paintEvent(QPaintEvent *e) {
 		p.setBrush(disabled ? _st.activeFgDisabled : _st.activeFg);
 		p.drawRoundedRect(
 			QRectF(
-				mid - handle / 2.,
+				handleLeft,
 				(height() - handleHeight) / 2.,
 				handle,
 				handleHeight),
