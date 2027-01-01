@@ -1523,6 +1523,8 @@ historyCharsLimitationLabel: FlatLabel(defaultFlatLabel) {
 	textFg: attentionButtonFg;
 }
 
+historyComposeMicIcon: icon {{ "chat/input_record", historyComposeIconFg }};
+historyComposeVideoIcon: icon {{ "chat/input_video", historyComposeIconFg }};
 historyRecordVoiceFg: historyComposeIconFg;
 historyRecordVoiceFgOver: historyComposeIconFgOver;
 historyRecordVoiceFgInactive: attentionButtonFg;

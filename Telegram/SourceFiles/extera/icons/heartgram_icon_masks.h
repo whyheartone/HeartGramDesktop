@@ -43,6 +43,12 @@ inline void SetPack(const QJsonObject &pack) {
 	state.svgs = pack.value(QStringLiteral("svgs")).toArray();
 }
 
+inline bool HasIcon(QLatin1StringView key) {
+	auto &state = Current();
+	QReadLocker guard(&state.lock);
+	return state.icons.contains(key);
+}
+
 // Return the native mask in data even when no replacement exists.
 inline QByteArray TakeReplacement(QByteArray &data) {
 	if (!data.startsWith("HG:")) {

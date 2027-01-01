@@ -17,6 +17,13 @@ int main(int argc, char **argv) {
 		HeartGramIcons::SetPack(pack);
 		const auto icons = pack.value("icons").toObject();
 		assert(icons.size() > 400);
+		for (const auto key : { "chat/input_record", "chat/input_video", "chat/input_send" }) {
+			assert(HeartGramIcons::HasIcon(QLatin1StringView(key)));
+		}
+		if (QByteArray(name) == "remix" || QByteArray(name) == "solar") {
+			assert(HeartGramIcons::HasIcon(QLatin1StringView("chat/input_attach")));
+			assert(HeartGramIcons::HasIcon(QLatin1StringView("chat/input_smile_face")));
+		}
 		for (auto i = icons.begin(); i != icons.end(); ++i) {
 			const auto tagged = "HG:" + i.key().toUtf8() + "\nPNG";
 			auto raw = QByteArray::fromRawData(tagged.constData(), tagged.size());
@@ -41,6 +48,7 @@ int main(int argc, char **argv) {
 		printf("%s: %d rendered\n", name, int(icons.size()));
 	}
 	HeartGramIcons::SetPack({});
+	assert(!HeartGramIcons::HasIcon(QLatin1StringView("chat/input_record")));
 	auto missing = QByteArray::fromRawData("HG:menu/edit\nSVG:test", 21);
 	assert(HeartGramIcons::TakeReplacement(missing).isEmpty() && missing == "SVG:test");
 	auto raw = QByteArray("GENERATE:SIZE:");

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/controls/emoji_button.h"
 
+#include "extera/icons/heartgram_icon_masks.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
@@ -51,6 +52,12 @@ void EmojiButton::paintEvent(QPaintEvent *e) {
 		p.setOpacity(1. - loadingState.shown);
 		icon->paint(p, position, width());
 		p.setOpacity(1.);
+	}
+
+	// Pack smileys include their outline. Keep the native loading arc.
+	if (!loadingState.shown
+		&& HeartGramIcons::HasIcon(QLatin1StringView("chat/input_smile_face"))) {
+		return;
 	}
 
 	const auto color = (_colorOverride

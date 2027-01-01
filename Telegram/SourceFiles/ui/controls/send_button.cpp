@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/controls/send_button.h"
 
+#include "extera/icons/heartgram_icon_masks.h"
 #include "lang/lang_keys.h"
 #include "lang/lang_tag.h"
 #include "lottie/lottie_icon.h"
@@ -28,6 +29,11 @@ constexpr auto kVoiceToRoundIndex = 0;
 constexpr auto kRoundToVoiceIndex = 1;
 constexpr auto kForbiddenOpacity = 0.5;
 
+[[nodiscard]] bool UsePackRecordIcons() {
+	return HeartGramIcons::HasIcon(QLatin1StringView("chat/input_record"))
+		&& HeartGramIcons::HasIcon(QLatin1StringView("chat/input_video"));
+}
+
 } // namespace
 
 SendButton::SendButton(QWidget *parent, const style::SendButton &st)
@@ -48,7 +54,7 @@ void SendButton::setState(State state) {
 	const auto newType = state.type;
 	const auto voiceRoundTransition = isVoiceRoundTransition(
 		previousType,
-		newType);
+		newType) && !UsePackRecordIcons();
 
 	const auto hasSlowmode = (_state.slowmodeDelay > 0);
 	const auto hasSlowmodeChanged = hasSlowmode != (state.slowmodeDelay > 0);
@@ -306,15 +312,22 @@ void SendButton::paintRound(QPainter &p, bool over) {
 }
 
 void SendButton::paintLottieIcon(QPainter &p, int index, bool over) {
+	const auto color = (isDisabled() || !over)
+		? st::historyRecordVoiceFg->c
+		: st::historyRecordVoiceFgOver->c;
+	if (UsePackRecordIcons()) {
+		const auto &mask = (index == kVoiceToRoundIndex)
+			? st::historyComposeMicIcon
+			: st::historyComposeVideoIcon;
+		mask.paintInCenter(p, rect(), color);
+		return;
+	}
 	auto &icon = _voiceRoundIcons[index];
 	if (!icon) {
 		initVoiceRoundIcon(index);
 	} else if (!_voiceRoundAnimating && icon->frameIndex() != 0) {
 		icon->jumpTo(0, [=] { update(); });
 	}
-	const auto color = (isDisabled() || !over)
-		? st::historyRecordVoiceFg->c
-		: st::historyRecordVoiceFgOver->c;
 	icon->paintInCenter(p, rect(), color);
 }
 
