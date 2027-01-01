@@ -102,6 +102,9 @@ struct PollData {
 	bool applyResults(const MTPPollResults &results);
 	[[nodiscard]] bool checkResultsReload(crl::time now, bool preview);
 	[[nodiscard]] bool hasVoteCounts() const { return _hasVoteCounts; }
+	[[nodiscard]] bool needsPreviewCounts() const {
+		return !_hasVoteCounts && (!_totalKnown || totalVoters > 0);
+	}
 
 	[[nodiscard]] PollAnswer *answerByOption(const QByteArray &option);
 	[[nodiscard]] const PollAnswer *answerByOption(
@@ -154,6 +157,7 @@ private:
 	VoteRestriction _voteRestriction = VoteRestriction::None;
 	crl::time _voteRestrictionUpdated = 0;
 	bool _hasVoteCounts = false;
+	bool _totalKnown = false;
 	bool _previewRequested = false;
 	crl::time _lastResultsUpdate = 0; // < 0 means force reload.
 

@@ -299,7 +299,7 @@ constexpr auto kVoteRequired = -3;
 	return poll->publicVotes() && !poll->hideResultsUntilClose()
 		&& !poll->voted() && !poll->closed() && poll->totalVoters > 0
 		&& Extera::Bool(u"poll_results_before_voting"_q)
-		&& !answer.votesKnown;
+		&& (!answer.votesKnown || poll->needsPreviewCounts());
 }
 
 ListController::ListController(

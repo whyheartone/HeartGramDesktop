@@ -19,6 +19,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "ui/text/text_options.h"
 
+#include <limits>
+
 namespace {
 
 constexpr auto kShortPollTimeout = 30 * crl::time(1000);
@@ -176,7 +178,6 @@ bool PollData::applyChanges(const MTPDpoll &poll) {
 			if (const auto current = answerByOption(old.option)) {
 				current->votes = old.votes;
 				current->votesKnown = old.votesKnown;
-				_hasVoteCounts |= old.votesKnown;
 				current->chosen = old.chosen;
 				current->correct = old.correct;
 			}
@@ -191,8 +192,34 @@ bool PollData::applyResults(const MTPPollResults &results) {
 	return results.match([&](const MTPDpollResults &results) {
 		_lastResultsUpdate = crl::now();
 
-		const auto newTotalVoters
-			= results.vtotal_voters().value_or(totalVoters);
+		const auto counts = results.vresults();
+		auto newTotalVoters = results.vtotal_voters().value_or(totalVoters);
+		if (results.vtotal_voters()) {
+			_totalKnown = true;
+		} else if (!multiChoice() && counts && !answers.empty()
+			&& counts->v.size() == answers.size()) {
+			// A complete single-choice snapshot has one vote per participant.
+			auto sum = int64(0);
+			for (const auto &answer : answers) {
+				const auto i = ranges::find_if(counts->v, [&](const auto &entry) {
+					return entry.data().voption().v == answer.option;
+				});
+				if (i == end(counts->v)) {
+					sum = 0;
+					break;
+				}
+				const auto count = i->data().vvoters();
+				if (!count || count->v < 0) {
+					sum = 0;
+					break;
+				}
+				sum += count->v;
+			}
+			if (sum > 0 && sum <= std::numeric_limits<int>::max()) {
+				newTotalVoters = int(sum);
+				_totalKnown = true;
+			}
+		}
 		auto changed = (newTotalVoters != totalVoters);
 		const auto setCanViewStats = [&](bool value) {
 			const auto previous = (_flags & Flag::CanViewStats);
@@ -210,7 +237,6 @@ bool PollData::applyResults(const MTPPollResults &results) {
 			setCanViewStats(results.is_can_view_stats());
 		}
 		// Telegram can return counts for only some options.
-		const auto counts = results.vresults();
 		if (newTotalVoters != totalVoters || (counts && !results.is_min())) {
 			for (auto &answer : answers) {
 				if (answer.votesKnown && (!counts || !ranges::any_of(counts->v, [&](const auto &entry) {
@@ -240,14 +266,22 @@ bool PollData::applyResults(const MTPPollResults &results) {
 				}
 			}
 		}
-		auto available = false;
+		auto sum = int64(0);
+		auto complete = !answers.empty();
+		auto valid = true;
 		for (auto &answer : answers) {
 			if (answer.votesKnown && answer.votes > newTotalVoters) {
+				valid = false;
 				answer.votesKnown = false;
 				changed = true;
 			}
-			available |= answer.votesKnown;
+			complete &= answer.votesKnown;
+			if (answer.votesKnown) {
+				sum += answer.votes;
+			}
 		}
+		const auto available = valid && newTotalVoters > 0
+			&& (multiChoice() ? (complete && sum >= newTotalVoters) : sum == newTotalVoters);
 		changed |= (_hasVoteCounts != available);
 		_hasVoteCounts = available;
 		if (const auto recent = results.vrecent_voters()) {

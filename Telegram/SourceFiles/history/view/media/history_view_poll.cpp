@@ -3537,8 +3537,8 @@ void Poll::draw(QPainter &p, const PaintContext &context) const {
 	if (tooNarrowToPaint()) return;
 
 	const auto preview = !_voted && !_poll->closed()
-		&& !_poll->hideResultsUntilClose() && !_poll->hasVoteCounts()
-		&& _poll->totalVoters > 0 && _parent->data()->isRegular()
+		&& !_poll->hideResultsUntilClose() && _poll->needsPreviewCounts()
+		&& _parent->data()->isRegular()
 		&& Extera::Bool(u"poll_results_before_voting"_q);
 	if (_poll->checkResultsReload(context.now, preview)) {
 		history()->session().api().polls().reloadResults(_parent->data(), preview);
