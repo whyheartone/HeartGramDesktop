@@ -117,8 +117,47 @@ public:
 	}
 
 private:
-	std::array<QRegion, 8> _groups;
+	std::array<QRegion, 9> _groups;
 };
+
+// Cache the exposure profile once per depth and velocity. Keep a faint
+// dark rim for pale photos, a soft tail and a short moving highlight.
+[[nodiscard]] QImage PrepareRainStreak(
+		QPointF vector,
+		int layer,
+		int variant,
+		double unit,
+		double ratio) {
+	const auto pad = std::ceil(2.5 * unit);
+	const auto size = QSizeF(std::abs(vector.x()), vector.y()) + QSizeF(2 * pad, 2 * pad);
+	auto image = QImage((size * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(ratio);
+	image.fill(Qt::transparent);
+	const auto start = QPointF(pad - std::min(vector.x(), 0.), pad);
+	const auto line = QLineF(start, start + vector);
+	const auto width = unit * (.62 + layer * .26);
+	const auto intensity = 78 + 33 * layer + 7 * variant;
+	const auto peak = .63 + ((variant * 3) % 5) * .052;
+	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::Antialiasing);
+	auto edge = QLinearGradient(line.p1(), line.p2());
+	edge.setColorAt(0., QColor(19, 40, 62, 0));
+	edge.setColorAt(.74, QColor(19, 40, 62, 20 + 10 * layer));
+	edge.setColorAt(1., QColor(19, 40, 62, 0));
+	p.setPen(QPen(edge, width + .95 * unit, Qt::SolidLine, Qt::RoundCap));
+	p.drawLine(line);
+	auto light = QLinearGradient(line.p1(), line.p2());
+	light.setColorAt(0., QColor(192, 220, 247, 0));
+	light.setColorAt(.30, QColor(184, 218, 241, intensity / 3));
+	light.setColorAt(peak - .13, QColor(206, 233, 255, intensity / 2));
+	light.setColorAt(peak, QColor(249, 253, 255, intensity));
+	light.setColorAt(.94, QColor(207, 228, 249, intensity * 2 / 3));
+	light.setColorAt(1., QColor(201, 230, 255, 0));
+	p.setPen(QPen(light, width, Qt::SolidLine, Qt::RoundCap));
+	p.drawLine(line);
+	p.end();
+	return image;
+}
 
 [[nodiscard]] QImage PrepareFirefly() {
 	auto image = QImage(48, 48, QImage::Format_ARGB32_Premultiplied);
@@ -238,7 +277,7 @@ void WallpaperSnow::layout(QRect canvas) {
 			.spread = _spread,
 			.compact = !_anchorToWindow,
 		}, _slope, canvas.top());
-		const auto pad = int(std::ceil(unit * .55)) + 1;
+		const auto pad = int(std::ceil(unit * 1.6)) + 1;
 		for (const auto &lines : _rain->lines()) {
 			for (const auto &line : lines) {
 				const auto box = QRectF(line.p1(), line.p2()).normalized();
@@ -351,6 +390,7 @@ void WallpaperSnow::paint(
 		_kind = kind;
 		_flakes.clear();
 		_rain.reset();
+		_streaks.clear();
 		if (kind == Extera::Seasonal::kRain) {
 			_rain = std::make_unique<WallpaperRain>();
 		} else if (kind == 1) {
@@ -365,6 +405,9 @@ void WallpaperSnow::paint(
 	}
 	if (changed) {
 		_density = density;
+		if (_angle != profile.angle) {
+			_streaks.clear();
+		}
 		_angle = profile.angle;
 		_spread = profile.spread;
 		_slope = std::tan(qDegreesToRadians(double(_angle)));
@@ -384,15 +427,25 @@ void WallpaperSnow::paint(
 	p.save();
 	p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
 	if (_rain) {
-		auto layer = 0;
-		for (const auto &lines : _rain->lines()) {
-			p.setPen(QPen(
-				QColor(199, 232, 255, 72 + layer * 39),
-				style::ConvertScaleExact(.63 + .23 * layer),
-				Qt::SolidLine,
-				Qt::RoundCap));
-			p.drawLines(lines.data(), int(lines.size()));
-			++layer;
+		const auto unit = style::ConvertScaleExact(1.);
+		const auto ratio = p.device()->devicePixelRatioF();
+		if (_streakUnit != unit || _streakRatio != ratio || _streaks.empty()) {
+			_streakUnit = unit;
+			_streakRatio = ratio;
+			_streaks.assign(WallpaperRain::kLayers * WallpaperRain::kVariants, QImage());
+		}
+		const auto pad = std::ceil(2.5 * unit);
+		for (auto layer = 0; layer != WallpaperRain::kLayers; ++layer) {
+			const auto &lines = _rain->lines()[layer];
+			for (auto i = 0; i != int(lines.size()); ++i) {
+				const auto &line = lines[i];
+				const auto v = _rain->variant(layer, i);
+				auto &streak = _streaks[layer * WallpaperRain::kVariants + v];
+				if (streak.isNull()) {
+					streak = PrepareRainStreak(line.p2() - line.p1(), layer, v, unit, ratio);
+				}
+				p.drawImage(QPointF(std::min(line.x1(), line.x2()) - pad, line.y1() - pad), streak);
+			}
 		}
 	} else if (kind == 1) {
 		p.setPen(QPen(QColor(16, 33, 54, 112), style::ConvertScaleExact(0.8)));

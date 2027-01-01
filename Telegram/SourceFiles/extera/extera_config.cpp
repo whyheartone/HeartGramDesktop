@@ -1,4 +1,5 @@
 #include "extera/extera_config.h"
+#include "extera/icons/heartgram_icon_masks.h"
 #include "extera/extera_settings_backup.h"
 
 #include "ayu/ayu_settings.h"
@@ -19,17 +20,7 @@ namespace Extera {
 namespace {
 
 void ApplyInterfaceIcons(int index) {
-	const auto names = std::array{
-		"", "solar", "remix", "lucide", "tabler", "phosphor", "phosphor_fill", "phosphor_duotone"
-	};
-	auto pack = QJsonObject();
-	if (index > 0 && index < int(names.size())) {
-		auto file = QFile(u":/gui/heartgram/icons/"_q + QString::fromLatin1(names[index]) + u".json"_q);
-		if (file.open(QIODevice::ReadOnly)) {
-			pack = QJsonDocument::fromJson(file.readAll()).object();
-		}
-	}
-	style::internal::SetHeartGramIconPack(pack);
+	style::internal::SetHeartGramIconPack(HeartGramIcons::LoadPack(index));
 }
 
 constexpr auto kSaveDelay = crl::time(1000);

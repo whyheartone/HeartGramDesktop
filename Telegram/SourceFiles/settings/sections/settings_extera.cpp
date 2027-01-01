@@ -9,6 +9,7 @@
 #include "dialogs/ui/dialogs_layout.h"
 #include "extera/extera_theme_colors.h"
 #include "extera/extera_wallpaper.h"
+#include "extera/icons/heartgram_icon_masks.h"
 #include <QtCore/QFileInfo>
 #include <QtCore/QPointer>
 #include <QtGui/QKeyEvent>
@@ -345,6 +346,50 @@ void AddChoice(
 		},
 		.keywords = std::move(keywords),
 	});
+}
+
+// Render actual masks without invalidating the global icon cache on hover.
+void BindIconSample(not_null<Ui::Radiobutton*> button, int index, const QString &name) {
+	// Radio buttons otherwise shrink to the label, leaving no room for samples.
+	button->setNaturalWidth(-1);
+	const auto sample = Ui::CreateChild<Ui::RpWidget>(button.get());
+	sample->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto size = st::exteraIconPreviewSize;
+	const auto step = size + st::exteraIconPreviewGap;
+	const auto ratio = style::DevicePixelRatio();
+	const auto pack = HeartGramIcons::LoadPack(index);
+	const auto icons = pack.value(u"icons"_q).toObject();
+	const auto svgs = pack.value(u"svgs"_q).toArray();
+	auto masks = std::vector<QImage>();
+	for (const auto &key : { u"search"_q, u"emoji"_q, u"edit"_q, u"delete"_q, u"settings"_q }) {
+		const auto id = icons.value(u"menu/"_q + key).toInt(-1);
+		auto mask = QImage();
+		if (id >= 0 && id < svgs.size()) {
+			mask = HeartGramIcons::Render(svgs.at(id).toString().toUtf8(), size, size, ratio);
+		}
+		if (mask.isNull()) {
+			mask = QImage(u":/gui/heartgram/icons/preview/"_q + key + u".png"_q)
+				.scaled(size * ratio, size * ratio, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+				.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+		}
+		masks.push_back(std::move(mask));
+	}
+	const auto left = st::normalFont->width(name) + st::exteraIconPreviewSkip;
+	const auto count = int(masks.size());
+	button->sizeValue() | rpl::on_next([=](QSize area) {
+		const auto fit = std::clamp((area.width() - left) / step, 0, count);
+		sample->resize(fit * step, area.height());
+		sample->moveToRight(0, 0);
+	}, sample->lifetime());
+	sample->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(sample);
+		for (auto i = 0; i != count && i * step < sample->width(); ++i) {
+			auto image = style::colorizeImage(masks[i], st::windowFg->c);
+			image.setDevicePixelRatio(ratio);
+			p.drawImage(i * step, (sample->height() - size) / 2, image);
+		}
+	}, sample->lifetime());
+	sample->show();
 }
 
 void AddTextChoice(
@@ -3650,10 +3695,41 @@ void AddExteraMaterialGroup(Builder::SectionBuilder &builder) {
 }
 
 void BuildInterfaceIcons(Builder::SectionBuilder &builder) {
-	AddTextChoice(builder, u"interface_icon_pack"_q,
-		Extera::Text(u"Иконки интерфейса"_q, u"Interface icons"_q),
-		{ u"Telegram"_q, u"Solar"_q, u"Remix"_q, u"Lucide"_q, u"Tabler"_q,
-			u"Phosphor"_q, u"Phosphor Fill"_q, u"Phosphor Duotone"_q });
+	const auto key = u"interface_icon_pack"_q;
+	const auto title = Extera::Text(u"Иконки интерфейса"_q, u"Interface icons"_q);
+	const auto names = QStringList{
+		u"Telegram"_q, u"Solar"_q, u"Remix"_q, u"Lucide"_q, u"Tabler"_q,
+		u"Phosphor"_q, u"Phosphor Fill"_q, u"Phosphor Duotone"_q,
+	};
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"extera/"_q + key,
+		.title = rpl::single(title),
+		.st = &st::settingsButtonNoIcon,
+		.label = Config().intChanges(key) | rpl::map([=](int index) {
+			return names.value(index, names.front());
+		}),
+		.onClick = [=] {
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				box->setTitle(rpl::single(title));
+				box->setWidth(st::boxWideWidth);
+				const auto initial = Extera::Int(key);
+				const auto group = std::make_shared<Ui::RadiobuttonGroup>(
+					(initial >= 0 && initial < names.size()) ? initial : 0);
+				for (auto i = 0; i != names.size(); ++i) {
+					const auto button = box->addRow(object_ptr<Ui::Radiobutton>(
+						box, group, i, names[i], st::settingsSendType),
+						st::settingsCheckboxPadding);
+					BindIconSample(button, i, names[i]);
+				}
+				box->addButton(tr::lng_settings_save(), [=] {
+					Config().setInt(key, group->current());
+					box->closeBox();
+				});
+				box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+			}));
+		},
+	});
 }
 
 void BuildExteraAppearance(Builder::SectionBuilder &builder) {

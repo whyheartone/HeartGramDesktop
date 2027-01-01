@@ -54,6 +54,9 @@ private:
 	int _spread = 80;
 	float64 _slope = 0.;
 	std::unique_ptr<WallpaperRain> _rain;
+	std::vector<QImage> _streaks;
+	double _streakUnit = 0.;
+	double _streakRatio = 0.;
 	QRegion _area;
 	crl::time _last = 0;
 	const std::shared_ptr<WallpaperMotion> _motion;

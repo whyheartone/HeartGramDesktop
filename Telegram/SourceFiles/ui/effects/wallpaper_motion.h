@@ -30,14 +30,21 @@ public:
 		}
 		return sample(_travel[index], span, phase, rate);
 	}
-	[[nodiscard]] double rainDistance(int layer, double span, double unit) {
-		return sample(_rain[layer], span, 0., unit * (240 + layer * 125));
+	static constexpr auto kRainVariants = 8;
+	struct Offset {
+		double distance;
+		double laps;
+	};
+	[[nodiscard]] Offset rainOffset(int layer, int variant, double span, double rate) {
+		auto &drop = _rain[layer][variant];
+		return { sample(drop, span, 0., rate), drop.laps };
 	}
 
 private:
 	struct Travel {
 		double position = -1.;
 		double sampledAt = 0.;
+		double laps = 0.;
 	};
 	[[nodiscard]] double sample(Travel &t, double span, double phase, double rate) {
 		if (t.position < 0.) {
@@ -46,12 +53,13 @@ private:
 		t.position += (_elapsed - t.sampledAt) * rate / 1000.;
 		t.sampledAt = _elapsed;
 		if (t.position >= span) {
+			t.laps += std::floor(t.position / span);
 			t.position = std::fmod(t.position, span);
 		}
 		return t.position;
 	}
 	std::vector<Travel> _travel;
-	std::array<Travel, 3> _rain;
+	std::array<std::array<Travel, kRainVariants>, 3> _rain;
 	qint64 _tick = 0;
 	double _elapsed = 0.;
 };
@@ -68,28 +76,50 @@ public:
 		bool operator==(const Field &) const = default;
 	};
 
-	// Only the three layer offsets and the projection change each frame.
-	// Keep drops in triples, like SeasonalParticles.Rain on Android.
+	static constexpr auto kVariants = WallpaperMotion::kRainVariants;
+	static constexpr auto kLayers = 3;
+
+	// Neighbours at low spread travel together. Extra density never changes
+	// the trajectory of a drop that was already on screen.
 	void layout(WallpaperMotion &motion, Field field, double slope, int top) {
 		if (_field != field) {
 			prepare(field);
 		}
 		const auto middle = 0.5 * field.size.height();
-		for (auto layer = 0; layer != int(_lines.size()); ++layer) {
-			const auto offset = motion.rainDistance(layer, _span, field.unit);
+		const auto t = motion.elapsed() / 1000.;
+		const auto gust = field.unit * (std::sin(t * .87) + .43 * std::sin(t * 1.91));
+		for (auto layer = 0; layer != kLayers; ++layer) {
+			auto offsets = std::array<WallpaperMotion::Offset, kVariants>();
+			auto tails = std::array<QPointF, kVariants>();
+			auto slopes = std::array<double, kVariants>();
+			for (auto v = 0; v != kVariants; ++v) {
+				const auto rate = (320. + 220. * layer) * (.79 + v * .06);
+				offsets[v] = motion.rainOffset(layer, v, _span, rate * field.unit);
+				const auto lean = slope + (3.5 - v) * .004 * (1. + std::abs(slope));
+				const auto exposure = .022 + .002 * ((v * 5) % 3);
+				const auto length = field.unit * rate * exposure / std::sqrt(1. + lean * lean);
+				slopes[v] = lean;
+				tails[v] = QPointF(length * lean, length);
+			}
 			auto &lines = _lines[layer];
 			for (auto i = 0; i != int(lines.size()); ++i) {
 				const auto &seed = _seeds[layer][i];
-				auto y = offset + seed.y;
-				if (y >= _span) {
-					y -= _span;
-				}
-				y -= _margin;
-				const auto x = wrap(seed.x + (y - middle) * slope, _across) - _margin;
-				y += top;
-				lines[i] = QLineF(x, y, x + slope * seed.length, y + seed.length);
+				const auto offset = offsets[seed.variant];
+				const auto distance = offset.distance + seed.y;
+				const auto wraps = std::floor(distance / _span);
+				const auto y = distance - wraps * _span - _margin;
+				const auto lap = offset.laps + wraps;
+				const auto x = wrap(seed.x + (y - middle) * slopes[seed.variant]
+					+ gust * (2.7 - .65 * layer + seed.variant * .12)
+					+ lap * (.381966 * _across), _across) - _margin;
+				const auto point = QPointF(x, y + top);
+				lines[i] = QLineF(point, point + tails[seed.variant]);
 			}
 		}
+	}
+
+	[[nodiscard]] int variant(int layer, int i) const {
+		return _seeds[layer][i].variant;
 	}
 
 	[[nodiscard]] const auto &lines() const {
@@ -100,7 +130,7 @@ private:
 	struct Seed {
 		double x = 0.;
 		double y = 0.;
-		double length = 0.;
+		int variant = 0;
 	};
 
 	[[nodiscard]] static double wrap(double value, double period) {
@@ -116,25 +146,36 @@ private:
 			std::round(w * double(h) / (12000. * unit * unit)),
 			4.,
 			field.compact ? 12. : 32.);
-		const auto count = std::max(1, int(std::round(base * field.density / 100.)));
+		const auto amount = std::max(1, int(std::round(base * field.density / 100.)));
 		const auto spread = field.spread * .01;
 		_margin = 26. * unit;
 		_span = h + 2. * _margin;
 		_across = w + 2. * _margin;
 		for (auto layer = 0; layer != int(_lines.size()); ++layer) {
+			// More distant drops occupy less of the image individually.
+			const auto count = amount + (2 - layer) * amount / 2;
 			_lines[layer].resize(count);
 			_seeds[layer].resize(count);
 			for (auto i = 0; i != count; ++i) {
 				const auto group = i / 3;
-				const auto seed = quint32(i + 17 + layer * 79) * 0x9e3779b1U;
+				// Separate placement, size and speed. A single linear seed
+				// produces conspicuous repeating diagonal bands.
+				const auto noise = [](quint32 value) {
+					value ^= value >> 16;
+					value *= 0x7feb352dU;
+					value ^= value >> 15;
+					value *= 0x846ca68bU;
+					return value ^ (value >> 16);
+				};
+				const auto seed = noise(quint32(i + 17 + layer * 151));
 				const auto a = (seed >> 16) / 65536. - .5;
 				const auto b = (seed & 65535) / 65536. - .5;
 				_seeds[layer][i] = {
 					_across * (.15 + group * .618034 + layer * .376)
 						+ a * (12. * unit + spread * w),
-					wrap(_span * (group * .414214 + layer * .72)
-						+ b * (18. * unit + spread * h), _span),
-					unit * (7. + layer * 3. + b * 3.),
+					wrap(_span * (group * .414214 + layer * .72), _span)
+						+ b * (18. * unit + spread * h),
+					int(noise(group + 103 * layer + 1) % kVariants),
 				};
 			}
 		}
@@ -144,8 +185,8 @@ private:
 	double _margin = 0.;
 	double _span = 0.;
 	double _across = 0.;
-	std::array<std::vector<Seed>, 3> _seeds;
-	std::array<std::vector<QLineF>, 3> _lines;
+	std::array<std::vector<Seed>, kLayers> _seeds;
+	std::array<std::vector<QLineF>, kLayers> _lines;
 };
 
 } // namespace Ui

@@ -10,6 +10,11 @@
     <file alias="art/heartgram_icons/ruby.png">../../art/heartgram_icons/ruby.png</file>
     <file alias="art/heartgram_icons/letter.png">../../art/heartgram_icons/letter.png</file>
     <file alias="art/heartgram_icons/monet.png">../../art/heartgram_icons/monet.png</file>
+    <file alias="heartgram/icons/preview/search.png">../../icons/menu/search@3x.png</file>
+    <file alias="heartgram/icons/preview/emoji.png">../../icons/menu/emoji@3x.png</file>
+    <file alias="heartgram/icons/preview/edit.png">../../icons/menu/edit@3x.png</file>
+    <file alias="heartgram/icons/preview/delete.png">../../icons/menu/delete@3x.png</file>
+    <file alias="heartgram/icons/preview/settings.png">../../icons/menu/settings@3x.png</file>
     <file alias="heartgram/icons/Apache-LICENSE.txt">../../heartgram/icons/Apache-LICENSE.txt</file>
     <file alias="heartgram/icons/lucide-LICENSE.txt">../../heartgram/icons/lucide-LICENSE.txt</file>
     <file alias="heartgram/icons/lucide.json">../../heartgram/icons/lucide.json</file>

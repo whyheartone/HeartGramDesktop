@@ -57,7 +57,16 @@ void CheckMotion() {
 		assert(clock.elapsed() == frame * 7);
 		assert(oldChat.lines()[0].data() == buffer);
 	}
-	assert(std::abs(point().y() - initial.y() - 33.6) < 1e-8);
+	const auto travel = point().y() - initial.y();
+	assert(travel > 30. && travel < 60.);
+	const auto &nearby = oldChat.lines().back();
+	assert(nearby.front().length() > oldChat.lines().front().front().length());
+	// No rows of identical streaks travelling in lockstep across the frame.
+	auto variants = std::array<bool, Ui::WallpaperRain::kVariants>();
+	for (auto i = 0; i != int(nearby.size()); ++i) {
+		variants[oldChat.variant(2, i)] = true;
+	}
+	assert(std::count(variants.begin(), variants.end(), true) >= 4);
 	const auto before = point();
 	// Move the viewport by the exact height of the music bar.
 	oldChat.layout(clock, field, slope, -108);
@@ -65,14 +74,14 @@ void CheckMotion() {
 	assert(point().x() == before.x());
 	clock.advance(147, 140, 200);
 	oldChat.layout(clock, field, slope, -72);
-	assert(std::abs(point().y() - before.y() - 3.36) < 1e-8);
+	assert(std::abs(point().y() - before.y() - travel * .1) < 1e-8);
 	const auto stable = point();
 	field.density = 200;
 	oldChat.layout(clock, field, slope, -72);
-	assert(point() == stable && oldChat.lines()[0].size() == 64);
+	assert(point() == stable && oldChat.lines()[0].size() == 128 && oldChat.lines()[2].size() == 64);
 	field.compact = true;
 	oldChat.layout(clock, field, slope, -72);
-	assert(point() == stable && oldChat.lines()[0].size() == 24);
+	assert(point() == stable && oldChat.lines()[0].size() == 48 && oldChat.lines()[2].size() == 24);
 	clock.advance(50000, 147, 100);
 	assert(clock.elapsed() == 204.); // Resume without a multi-second jump.
 	const auto snow = clock.distance(0, 440., .5, 50.);
@@ -96,10 +105,11 @@ void CheckBounds() {
 							rain.layout(clock, field, slope, 0);
 							const auto pad = unit * 26.;
 							for (const auto &lines : rain.lines()) {
-								assert(!lines.empty() && lines.size() <= 64);
+								assert(!lines.empty() && lines.size() <= 128);
 								for (const auto &line : lines) {
 									assert(line.dy() > 0. && line.dy() < pad);
-									assert(std::abs(line.dx() - line.dy() * slope) < 1e-8);
+									assert(std::abs(line.dx() / line.dy() - slope) < .04);
+									assert(line.length() < pad);
 									assert(line.x1() >= -pad && line.x1() < size.width() + pad);
 									assert(line.y1() >= -pad && line.y1() < size.height() + pad);
 								}

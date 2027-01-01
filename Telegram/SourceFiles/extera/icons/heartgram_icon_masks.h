@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 #include <QtCore/QReadWriteLock>
@@ -7,6 +10,20 @@
 #include <QtSvg/QSvgRenderer>
 
 namespace HeartGramIcons {
+
+inline QJsonObject LoadPack(int index) {
+	constexpr auto names = std::array{
+		"", "solar", "remix", "lucide", "tabler", "phosphor", "phosphor_fill", "phosphor_duotone"
+	};
+	if (index <= 0 || index >= int(names.size())) {
+		return {};
+	}
+	auto file = QFile(QStringLiteral(":/gui/heartgram/icons/")
+		+ QString::fromLatin1(names[index]) + QStringLiteral(".json"));
+	return file.open(QIODevice::ReadOnly)
+		? QJsonDocument::fromJson(file.readAll()).object()
+		: QJsonObject();
+}
 
 struct State {
 	QReadWriteLock lock;

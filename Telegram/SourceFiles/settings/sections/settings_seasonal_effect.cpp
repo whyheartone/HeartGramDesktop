@@ -15,7 +15,10 @@
 #include "ui/widgets/continuous_sliders.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/padding_wrap.h"
-#include "ui/wrap/slide_wrap.h"
+#include "extera/extera_wallpaper.h"
+#include "ui/chat/chat_theme.h"
+#include "window/section_widget.h"
+#include "window/themes/window_theme.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 #include "styles/style_boxes.h"
@@ -37,6 +40,7 @@ struct Draft {
 	int selected = 0;
 	int kind = 0;
 	bool list = false;
+	bool editable = false;
 	std::vector<Fn<void()>> sync;
 	Fn<void()> refresh;
 };
@@ -61,43 +65,57 @@ struct Draft {
 	return result;
 }
 
-void BindPreview(not_null<Ui::FixedHeightWidget*> preview, not_null<Draft*> draft) {
+void BindPreview(
+		not_null<Ui::FixedHeightWidget*> preview,
+		not_null<Draft*> draft,
+		bool expanded) {
 	const auto raw = preview.get();
 	const auto particles = raw->lifetime().make_state<Ui::WallpaperSnow>(raw);
+	const auto theme = std::shared_ptr<Ui::ChatTheme>(
+		Window::Theme::DefaultChatThemeOn(raw->lifetime()));
+	const auto wallpaper = raw->lifetime().make_state<Extera::ChatWallpaper>(raw, true);
 	const auto listTitle = Text(u"Список чатов"_q, u"Chat list"_q);
+	const auto expand = Text(u"Развернуть"_q, u"Expand"_q);
+	theme->repaintBackgroundRequests() | rpl::on_next([=] {
+		raw->update();
+	}, raw->lifetime());
 	PowerSaving::Changes() | rpl::on_next([=] {
 		raw->update();
 	}, raw->lifetime());
-	// Match Android's preview. A small static landscape keeps the effect
-	// readable in light themes and doesn't start another video decoder.
 	raw->paintRequest() | rpl::on_next([=] {
-		const auto w = raw->width();
-		const auto h = raw->height();
-		const auto radius = style::ConvertScale(16);
-		auto clip = QPainterPath();
-		clip.addRoundedRect(QRectF(raw->rect()), radius, radius);
-		auto sky = QLinearGradient(0., 0., w, h);
-		sky.setColorAt(0., QColor(17, 25, 49));
-		sky.setColorAt(.5, QColor(50, 69, 102));
-		sky.setColorAt(1., QColor(120, 102, 132));
-		auto hills = QPainterPath();
-		hills.moveTo(0., h * .7);
-		hills.cubicTo(.26 * w, .46 * h, .55 * w, 1.17 * h, w, .63 * h);
-		hills.lineTo(w, h);
-		hills.lineTo(0., h);
-		hills.closeSubpath();
+		const auto frame = raw->rect();
+		if (frame.isEmpty()) {
+			return;
+		}
 		auto p = QPainter(raw);
+		const auto radius = st::exteraCardRadius;
+		auto clip = QPainterPath();
+		clip.addRoundedRect(QRectF(frame), radius, radius);
 		p.setRenderHint(QPainter::Antialiasing);
 		p.setClipPath(clip);
-		p.fillRect(raw->rect(), sky);
-		p.fillPath(hills, QColor(9, 20, 45, 128));
+		p.fillRect(frame, st::windowBg->c);
+		// Freeze the background frame, not the particles, for video wallpapers.
+		wallpaper->configure(true);
+		Window::SectionWidget::PaintBackground(
+			p, theme.get(), frame.size(), frame, true, wallpaper);
 		particles->paint(p, Extera::Config::Instance().weakDevice(),
 			draft->kind, draft->profiles, draft->list);
-		if (draft->list) {
+		const auto badge = [&](const QString &text, bool right) {
+			const auto w = st::normalFont->width(text) + 2 * radius;
+			const auto area = QRect(right ? frame.width() - w - radius : radius,
+				radius, w, st::normalFont->height + radius);
+			p.setBrush(QColor(0, 0, 0, 144));
+			p.setPen(Qt::NoPen);
+			p.drawRoundedRect(area, radius, radius);
 			p.setFont(st::normalFont);
 			p.setPen(Qt::white);
-			p.drawText(raw->rect().adjusted(radius, 0, -radius, -radius),
-				Qt::AlignLeft | Qt::AlignBottom, listTitle);
+			p.drawText(area, Qt::AlignCenter, text);
+		};
+		if (!expanded) {
+			badge(expand, true);
+		}
+		if (draft->list) {
+			badge(listTitle, false);
 		}
 	}, raw->lifetime());
 }
@@ -188,14 +206,19 @@ void AddControl(
 			preview->update();
 		});
 	draft->sync.push_back([=] {
+		const auto active = draft->editable
+			&& (field != &Profile::spread || draft->kind == Seasonal::kRain);
+		slider->setEnabled(active);
+		slider->setDisabled(!active);
 		const auto value = draft->profiles[draft->kind].*field;
 		slider->setValue(std::max(value - start, 0) / double(high - start));
-		label->setText(text(value));
+		label->setText(active ? text(value) : u"—"_q);
 	});
 }
 
 void EffectBox(
 		not_null<Ui::GenericBox*> box,
+		Window::SessionController *controller,
 		const QString &key,
 		const QString &title,
 		bool menu) {
@@ -208,29 +231,47 @@ void EffectBox(
 	draft->selected = (saved >= 0 && saved < int(Names(menu, true).size())) ? saved : 0;
 	const auto body = box->addRow(object_ptr<Ui::VerticalLayout>(box));
 	const auto preview = body->add(object_ptr<Ui::FixedHeightWidget>(
-		body, style::ConvertScale(116)));
-	BindPreview(preview, draft);
+		body, st::exteraEffectPreviewHeight));
+	BindPreview(preview, draft, false);
+	const auto expand = Ui::CreateChild<Ui::AbstractButton>(preview);
+	expand->setPointerCursor(true);
+	expand->setAccessibleName(Text(u"Развернуть предпросмотр"_q, u"Expand preview"_q));
+	preview->sizeValue() | rpl::on_next([=](QSize size) {
+		expand->resize(size);
+	}, expand->lifetime());
+	expand->setClickedCallback([=] {
+		const auto area = preview->window()->size();
+		const auto width = std::min(st::exteraEffectPreviewWidth,
+			std::max(st::boxWidth, area.width() - st::boxPadding.left() * 4));
+		const auto height = std::clamp(area.height() * 2 / 3,
+			st::exteraEffectPreviewHeight, width * 2 / 3);
+		const auto profiles = draft->profiles;
+		const auto kind = draft->kind;
+		const auto list = draft->list;
+		controller->show(Box([=](not_null<Ui::GenericBox*> full) {
+			full->setWidth(width);
+			const auto copy = full->lifetime().make_state<Draft>();
+			copy->profiles = profiles;
+			copy->kind = kind;
+			copy->list = list;
+			BindPreview(full->addRow(object_ptr<Ui::FixedHeightWidget>(
+				full, height)), copy, true);
+			full->addButton(tr::lng_close(), [=] { full->closeBox(); });
+		}), Ui::LayerOption::KeepOther);
+	});
+	expand->show();
 	AddOptions(body, draft, menu);
 	const auto hint = body->add(object_ptr<Ui::FlatLabel>(body, st::boxLabel));
-	const auto wrap = [](not_null<Ui::VerticalLayout*> parent) {
-		return parent->add(object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
-			parent, object_ptr<Ui::VerticalLayout>(parent)));
-	};
-	const auto controls = wrap(body);
-	const auto inner = controls->entity();
-	AddControl(inner, preview, draft, Text(u"Угол"_q, u"Angle"_q), &Profile::angle, -60, 60);
-	AddControl(inner, preview, draft, Text(u"Количество"_q, u"Amount"_q), &Profile::density, 25, 200);
-	AddControl(inner, preview, draft, Text(u"Скорость"_q, u"Speed"_q), &Profile::speed, 25, 200);
-	const auto rain = wrap(inner);
-	AddControl(rain->entity(), preview, draft, Text(u"Разброс капель"_q, u"Drop spread"_q),
-		&Profile::spread, 0, 100);
-	rain->entity()->add(object_ptr<Ui::FlatLabel>(rain->entity(), Text(
-		u"Чем меньше разброс, тем ближе капли друг к другу."_q,
-		u"Lower the spread to bring drops closer together."_q), st::boxLabel));
+	// All rows keep their slots so the selector and confirmation stay under the pointer.
+	AddControl(body, preview, draft, Text(u"Угол"_q, u"Angle"_q), &Profile::angle, -60, 60);
+	AddControl(body, preview, draft, Text(u"Количество"_q, u"Amount"_q), &Profile::density, 25, 200);
+	AddControl(body, preview, draft, Text(u"Скорость"_q, u"Speed"_q), &Profile::speed, 25, 200);
 	if (!menu) {
-		AddControl(inner, preview, draft, Text(u"Частицы в списке чатов"_q, u"Chat list density"_q),
+		AddControl(body, preview, draft, Text(u"Частицы в списке чатов"_q, u"Chat list density"_q),
 			&Profile::listDensity, 25, 200);
 	}
+	AddControl(body, preview, draft, Text(u"Разброс капель дождя"_q, u"Rain spread"_q),
+		&Profile::spread, 0, 100);
 	const auto reset = box->addLeftButton(tr::lng_signin_reset(), [=] {
 		draft->profiles[draft->kind] = Seasonal::Default(draft->kind);
 		draft->refresh();
@@ -241,20 +282,19 @@ void EffectBox(
 		const auto automatic = effect == Seasonal::kAuto;
 		draft->kind = automatic ? Seasonal::Season(QDate::currentDate().month()) : effect;
 		draft->list = false;
+		draft->editable = (draft->kind != 0 && !holiday);
 		hint->setText(holiday
-			? Text(u"В праздники используется настройка снега."_q,
-				u"Holidays use the snow settings."_q)
+			? Text(u"В праздники — снег"_q, u"Snow on holidays"_q)
 			: automatic
-			? Text(u"Сейчас · "_q, u"Current season · "_q) + Names(false, false)[draft->kind]
-			: QString());
-		const auto editable = (draft->kind != 0 && !holiday);
+			? Text(u"Сейчас · "_q, u"Now · "_q) + Names(false, true)[draft->kind]
+			: !draft->kind
+			? Text(u"Эффект выключен"_q, u"Effect disabled"_q)
+			: Text(u"Настройки · "_q, u"Settings · "_q) + Names(false, true)[draft->kind]);
 		for (const auto &sync : draft->sync) {
 			sync();
 		}
-		rain->toggle(draft->kind == Seasonal::kRain, anim::type::instant);
-		controls->toggle(editable, anim::type::instant);
 		if (reset) {
-			reset->setDisabled(!editable);
+			reset->setDisabled(!draft->editable);
 		}
 		preview->update();
 	};
@@ -295,7 +335,7 @@ void AddSeasonalChoice(Builder::SectionBuilder &builder, bool menu) {
 		}),
 		.onClick = [=] {
 			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-				EffectBox(box, key, title, menu);
+				EffectBox(box, controller, key, title, menu);
 			}));
 		},
 		.keywords = labels + QStringList{ u"дождь"_q, u"rain"_q, u"частицы"_q, u"particles"_q,
