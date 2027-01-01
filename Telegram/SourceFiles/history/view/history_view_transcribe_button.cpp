@@ -61,7 +61,8 @@ void ClipPainterForLock(QPainter &p, bool roundview, const QRect &r) {
 	if (summarize) {
 		return transcribes->summary(item).premiumRequired;
 	}
-	if (transcribes->onDevice(item)
+	if (item->Has<HistoryMessageTranscription>()
+		|| transcribes->onDevice(item)
 		|| transcribes->freeFor(item)
 		|| transcribes->trialsCount()) {
 		return false;

@@ -1542,12 +1542,12 @@ std::unique_ptr<HistoryView::Media> MediaFile::createView(
 	} else if (_document->isVideoMessage()) {
 		const auto &entry = _document->session().api().transcribes().entry(
 			parent());
-		if (parent()->Has<HistoryMessageTranscription>()
-			|| (!entry.requestId
-				&& entry.shown
-				&& entry.roundview
-				&& !entry.pending
-				&& !entry.saved)) {
+		if (entry.shown
+			&& (parent()->Has<HistoryMessageTranscription>()
+				|| (!entry.requestId
+					&& entry.roundview
+					&& !entry.pending
+					&& !entry.saved))) {
 			return std::make_unique<HistoryView::Document>(
 				message,
 				realParent,

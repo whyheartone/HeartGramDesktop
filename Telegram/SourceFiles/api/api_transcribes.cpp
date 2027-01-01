@@ -163,7 +163,7 @@ void Transcribes::toggle(not_null<HistoryItem*> item) {
 		auto &entry = _map[id];
 		entry.saved = true;
 		entry.shown = !entry.shown;
-		_session->data().requestItemResize(item);
+		requestResize(id);
 		return;
 	}
 	auto i = _map.find(id);
@@ -516,6 +516,11 @@ void Transcribes::forget(FullMsgId id) {
 
 void Transcribes::requestResize(FullMsgId id) {
 	if (const auto item = _session->data().message(id)) {
+		// Round videos switch between Gif and Document when toggled or collapsed.
+		const auto document = ItemDocument(item);
+		if (document && document->isVideoMessage()) {
+			_session->data().requestItemViewRefresh(item);
+		}
 		_session->data().requestItemResize(item);
 	}
 }
