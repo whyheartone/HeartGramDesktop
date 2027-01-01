@@ -208,6 +208,13 @@ An exact checkout executable may be running because the user is testing it. Do n
 outputs without explicit permission. Report the exact locked path and ask the
 user to close that checkout's Telegram/debugger before rebuilding.
 
+## HeartGram Desktop change policy
+
+- Use the smallest complete fix. Check callers and reuse existing code. Keep unrelated edits and user changes out of the patch.
+- For upstream code, compare the affected functions against the matching official Telegram Desktop revision. For ports, also check the source client. Preserve intentional HeartGram differences.
+- Before finishing or committing, review every hunk in `git diff` and `git diff --cached`, check untracked files with `git status --short` and run `git diff --check`. Drop unnecessary changes you introduced.
+- Test the reported case and the unaffected path. Report the reference, checks and any unverified behavior.
+
 ## Best Practices
 
 1. **Always use Debug builds** to build and test changes
