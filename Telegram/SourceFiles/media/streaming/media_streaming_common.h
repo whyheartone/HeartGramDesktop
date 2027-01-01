@@ -50,7 +50,8 @@ enum class FrameSeek {
 // Optional observer of the audio packets already read for playback.
 // The file thread hands off short 16 kHz mono chunks in media time.
 struct AudioSamples {
-	Fn<void(crl::time, std::vector<int16>)> submit;
+	// Audio starts at 'start'. Only words centred in [from, till) belong here.
+	Fn<void(crl::time, crl::time, crl::time, std::vector<int16>)> submit;
 	std::atomic<bool> active = true;
 };
 

@@ -42,7 +42,15 @@ public:
 	~Transcriber();
 
 	void start();
-	void startVideoChunk(std::vector<int16> samples, bool allowDownload);
+	struct VideoModel {
+		std::shared_ptr<const tinyasr_models> models;
+		QByteArray codes;
+	};
+	void startVideoChunk(
+		std::vector<int16> samples,
+		bool allowDownload,
+		VideoModel previous);
+	[[nodiscard]] VideoModel videoModel() const { return _videoModel; }
 
 private:
 	struct Heard;
@@ -78,6 +86,7 @@ private:
 	std::shared_ptr<Data::DocumentMedia> _media;
 	std::vector<int16> _samples;
 	rpl::lifetime _load;
+	VideoModel _videoModel;
 	bool _video = false;
 	bool _allowDownload = true;
 

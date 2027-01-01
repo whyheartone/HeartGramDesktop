@@ -22,8 +22,12 @@ struct OverlayWidget::Streamed {
 		Data::FileOrigin origin,
 		Fn<void()> waitingCallback);
 
-	[[nodiscard]] Fn<void()> setupSubtitles();
-	void showSubtitles();
+	void setupSubtitles();
+	[[nodiscard]] bool canToggleSubtitles() const;
+	[[nodiscard]] QString subtitlesTitle() const;
+	void toggleSubtitles();
+	void openSubtitleFile();
+	bool tryCloudSubtitles();
 	void restartWithSubtitles();
 	void updateSubtitles();
 
@@ -33,6 +37,7 @@ struct OverlayWidget::Streamed {
 	std::unique_ptr<Subtitles::Captions> captions;
 	std::unique_ptr<Ui::RpWidget> subtitleLayer;
 	QImage subtitle;
+	rpl::lifetime cloud;
 	std::unique_ptr<PlaybackSponsored> sponsored;
 	std::unique_ptr<base::PowerSaveBlocker> powerSaveBlocker;
 

@@ -2336,12 +2336,10 @@ void OverlayWidget::fillContextMenuActions(
 			}, &st::mediaMenuIconRetractVote);
 		}
 	}
-	if (_streamed && _streamed->captions) {
-		addAction(tr::lng_extera_subtitles(tr::now), [=] {
-			if (_streamed && _streamed->captions) {
-				_streamed->showSubtitles();
-			}
-		}, &st::mediaMenuIconTextStyleFramed);
+	if (_streamed && _streamed->canToggleSubtitles()) {
+		addAction(_streamed->subtitlesTitle(), crl::guard(_streamed->captions.get(), [=] {
+			_streamed->toggleSubtitles();
+		}), &st::mediaMenuIconTextStyleFramed);
 	}
 	if (story && story->peer()->isSelf()) {
 		const auto inProfile = story->inProfile();
@@ -5596,10 +5594,10 @@ bool OverlayWidget::createStreamingObjects() {
 			|| _document->isVoiceMessage()
 			|| _document->isVideoMessage());
 	if (streamingRequiresControls()) {
+		_streamed->setupSubtitles();
 		_streamed->controls = std::make_unique<PlaybackControls>(
 			_body,
-			static_cast<PlaybackControls::Delegate*>(this),
-			_streamed->setupSubtitles());
+			static_cast<PlaybackControls::Delegate*>(this));
 		_streamed->controls->show();
 		_streamed->sponsored = PlaybackSponsored::Has(_message)
 			? std::make_unique<PlaybackSponsored>(
@@ -6031,7 +6029,9 @@ void OverlayWidget::startStreamingAt(
 		options.speed = _speedBoostSpeed;
 	}
 	if (const auto captions = _streamed->captions.get()) {
-		options.audioSamples = captions->begin();
+		if (!_streamed->cloud) {
+			options.audioSamples = captions->begin(position);
+		}
 		_streamed->subtitleLayer->hide();
 	}
 	_streamed->instance.play(options);
@@ -7887,7 +7887,15 @@ void OverlayWidget::handleKeyPress(not_null<QKeyEvent*> e) {
 		// Ctrl + F for full screen toggle is in eventFilter().
 		const auto toggleFull = (modifiers.testFlag(Qt::AltModifier) || ctrl)
 			&& (key == Qt::Key_Enter || key == Qt::Key_Return);
-		if (toggleFull) {
+		if (key == Qt::Key_C && !modifiers && _streamed->canToggleSubtitles()) {
+			if (!e->isAutoRepeat()) {
+				_streamed->toggleSubtitles();
+			}
+			return;
+		} else if (key == Qt::Key_O && modifiers == Qt::ControlModifier && _streamed->captions) {
+			_streamed->openSubtitleFile();
+			return;
+		} else if (toggleFull) {
 			playbackToggleFullScreen();
 			return;
 		} else if (key == Qt::Key_K) {

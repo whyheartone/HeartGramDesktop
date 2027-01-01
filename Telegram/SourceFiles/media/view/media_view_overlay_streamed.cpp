@@ -1,16 +1,17 @@
 #include "media/view/media_view_overlay_streamed.h"
 
+#include "api/api_transcribes.h"
+#include "apiwrap.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "core/file_utilities.h"
 #include "data/data_document.h"
+#include "data/data_peer.h"
+#include "history/history.h"
 #include "history/history_item.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
 #include "media/streaming/media_streaming_player.h"
-#include "ui/layers/generic_box.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/labels.h"
-#include "styles/style_settings.h"
-#include "styles/style_widgets.h"
+#include "ui/rp_widget.h"
 
 #include <QtGui/QPainter>
 
@@ -36,8 +37,7 @@ OverlayWidget::Streamed::Streamed(
 , instance(photo, origin, std::move(waitingCallback)) {
 }
 
-Fn<void()> OverlayWidget::Streamed::setupSubtitles() {
-	auto subtitles = Fn<void()>();
+void OverlayWidget::Streamed::setupSubtitles() {
 	if (viewer->_document
 		&& viewer->_document->isVideoFile()
 		&& !viewer->_stories
@@ -57,77 +57,135 @@ Fn<void()> OverlayWidget::Streamed::setupSubtitles() {
 				painter.drawImage(0, 0, subtitle);
 			}
 		}, layer->lifetime());
-		subtitles = crl::guard(captions.get(), [=] { showSubtitles(); });
+		if (Subtitles::Captions::Enabled()) {
+			tryCloudSubtitles();
+		}
 	}
-	return subtitles;
 }
 
-void OverlayWidget::Streamed::showSubtitles() {
-	if (!captions) {
+bool OverlayWidget::Streamed::canToggleSubtitles() const {
+	return captions
+		&& viewer->_document
+		&& (captions->external() || !viewer->_document->isSilentVideo());
+}
+
+QString OverlayWidget::Streamed::subtitlesTitle() const {
+	const auto on = captions->external() || Subtitles::Captions::Enabled();
+	return tr::lng_extera_subtitles(tr::now) + u"\t"_q
+		+ (on
+			? tr::lng_extera_subtitles_on(tr::now)
+			: tr::lng_extera_subtitles_off(tr::now));
+}
+
+void OverlayWidget::Streamed::toggleSubtitles() {
+	if (!canToggleSubtitles()) {
 		return;
 	}
-	const auto weak = base::make_weak(captions.get());
-	viewer->uiShow()->show(Box([=](not_null<Ui::GenericBox*> box) {
-		if (!weak) {
+	if (captions->external() || Subtitles::Captions::Enabled()) {
+		cloud.destroy();
+		captions->setAutomatic(false);
+		if (captions->external()) {
+			captions->removeFile();
+		}
+		subtitleLayer->hide();
+	} else if (tryCloudSubtitles()) {
+		captions->setAutomatic(true, false);
+		viewer->uiShow()->showToast(tr::lng_extera_subtitles_cloud_wait(tr::now));
+	} else if (!Subtitles::Captions::Available(viewer->_document)) {
+		viewer->uiShow()->showToast(tr::lng_extera_subtitles_model(tr::now));
+	} else {
+		captions->setAutomatic(true);
+		viewer->uiShow()->showToast(tr::lng_extera_subtitles_start(tr::now));
+		restartWithSubtitles();
+	}
+}
+
+bool OverlayWidget::Streamed::tryCloudSubtitles() {
+	const auto item = viewer->_message;
+	if (!item || !item->isHistoryEntry() || item->isLocal()
+		|| !item->media() || item->media()->document() != viewer->_document
+		|| viewer->_document->isSilentVideo() || captions->external()
+		|| !viewer->_document->session().premium()) {
+		return false;
+	}
+	const auto session = &viewer->_document->session();
+	const auto sender = cloud.make_state<MTP::Sender>(&session->mtp());
+	const auto guard = base::make_weak(cloud.make_state<base::has_weak_ptr>());
+	const auto finish = [=](std::vector<Speech::Recognizer::Unit> words) {
+		crl::on_main(guard, [=, words = std::move(words)] {
+			cloud.destroy();
+			if (!Subtitles::Captions::Enabled() || captions->external()
+				|| captions->useCloud(words)) {
+				return;
+			}
+			if (Subtitles::Captions::Available(viewer->_document)) {
+				captions->setAutomatic(true);
+				restartWithSubtitles();
+			} else {
+				viewer->uiShow()->showToast(tr::lng_extera_subtitles_model(tr::now));
+			}
+		});
+	};
+	const auto complete = [=](const auto &data) {
+		const auto text = qs(data.vtext());
+		const auto units = Api::TranscriptionUnits(text, data.vtimestamps());
+		if (units.empty() || units.size() > 50000
+			|| (units.size() > 1 && units.back().startMs == units.front().startMs)) {
+			finish({});
 			return;
 		}
-		box->setTitle(tr::lng_extera_subtitles());
-		const auto action = [&](rpl::producer<QString> title, Fn<void()> go) {
-			const auto button = box->addRow(object_ptr<Ui::SettingsButton>(
-				box, std::move(title), st::settingsButtonNoIcon), QMargins());
-			button->addClickHandler([=] {
-				box->closeBox();
-				if (weak) {
-					go();
-				}
+		auto words = std::vector<Speech::Recognizer::Unit>();
+		for (auto i = 0; i < int(units.size()); ++i) {
+			const auto &unit = units[i];
+			const auto next = (i + 1 < int(units.size()))
+				? units[i + 1].from
+				: int(text.size());
+			if (next - unit.from > 64) {
+				finish({});
+				return;
+			}
+			words.push_back({
+				.text = text.mid(unit.from, next - unit.from).trimmed(),
+				.start = unit.startMs / 1000.,
+				.end = std::min(unit.endMs / 1000., unit.startMs / 1000. + .6),
 			});
-		};
-		const auto note = [&](const QString &text) {
-			box->addRow(object_ptr<Ui::FlatLabel>(
-				box, text, st::defaultSubTextLabel));
-		};
-		if (weak->external()) {
-			const auto name = weak->filename();
-			note(name.isEmpty() ? tr::lng_extera_subtitles_using(tr::now) : name);
-			action(tr::lng_extera_subtitles_remove(), [=] {
-				weak->removeFile();
-				if (Subtitles::Captions::Enabled()) {
-					restartWithSubtitles();
-				}
-			});
-			note(tr::lng_extera_subtitles_saved(tr::now));
-		} else if (!viewer->_document->isSilentVideo()) {
-			const auto enabled = Subtitles::Captions::Enabled();
-			action(enabled
-				? tr::lng_extera_subtitles_off()
-				: tr::lng_extera_subtitles_on(), [=] {
-				if (!enabled && !Subtitles::Captions::Available(viewer->_document)) {
-					viewer->uiShow()->showToast(tr::lng_extera_subtitles_model(tr::now));
-					return;
-				}
-				weak->setAutomatic(!enabled);
-				if (!enabled) {
-					viewer->uiShow()->showToast(tr::lng_extera_subtitles_start(tr::now));
-					restartWithSubtitles();
-				}
-			});
-			note(tr::lng_extera_subtitles_about(tr::now));
 		}
-		action(tr::lng_extera_subtitles_file(), [=] {
-			FileDialog::GetOpenPath(
-				viewer->_body.get(),
-				tr::lng_extera_subtitles_file(tr::now),
-				u"SRT / WebVTT (*.srt *.vtt)"_q,
-				[=](FileDialog::OpenResult &&result) {
-					if (weak) {
-						weak->select(
-							result.paths.value(0),
-							std::move(result.remoteContent));
-					}
-				});
+		finish(std::move(words));
+	};
+	// A slow cloud response should not cost the first part of the video.
+	cloud.make_state<base::Timer>([=] { finish({}); })->callOnce(2000);
+	sender->request(MTPmessages_TranscribeAudio(
+		item->history()->peer->input(),
+		MTP_int(item->id)
+	)).done([=](const MTPmessages_TranscribedAudio &result) {
+		const auto &data = result.data();
+		if (!data.is_pending()) {
+			complete(data);
+			return;
+		}
+		const auto id = data.vtranscription_id().v;
+		session->api().transcribes().videoUpdates(
+		) | rpl::on_next([=](const MTPDupdateTranscribedAudio *update) {
+			if (id == update->vtranscription_id().v && !update->is_pending()) {
+				complete(*update);
+			}
+		}, cloud);
+	}).fail([=](const MTP::Error &) {
+		finish({});
+	}).send();
+	return true;
+}
+
+void OverlayWidget::Streamed::openSubtitleFile() {
+	FileDialog::GetOpenPath(
+		viewer->_body.get(),
+		tr::lng_extera_subtitles(tr::now),
+		u"SRT / WebVTT (*.srt *.vtt)"_q,
+		[weak = base::make_weak(captions.get())](FileDialog::OpenResult &&result) {
+			if (weak && (!result.paths.isEmpty() || !result.remoteContent.isEmpty())) {
+				weak->select(result.paths.value(0), std::move(result.remoteContent));
+			}
 		});
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	}));
 }
 
 void OverlayWidget::Streamed::restartWithSubtitles() {
@@ -146,6 +204,12 @@ void OverlayWidget::Streamed::updateSubtitles() {
 		return;
 	}
 	const auto layer = subtitleLayer.get();
+	if (!captions->active()) {
+		if (!layer->isHidden()) {
+			layer->hide();
+		}
+		return;
+	}
 	const auto rect = viewer->finalContentRect().intersected(viewer->_body->rect());
 	const auto margin = style::ConvertScale(12);
 	if (!viewer->videoShown()

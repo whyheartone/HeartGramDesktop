@@ -2,6 +2,7 @@
 
 #include <QtCore/QString>
 #include <QtGui/QImage>
+#include <QtGui/QTextLayout>
 
 #include <vector>
 
@@ -13,6 +14,7 @@ struct Cue {
 	QString text;
 	int highlight = 0;
 	int length = 0;
+	int previous = -1;
 };
 
 using Track = std::vector<Cue>;
@@ -29,12 +31,22 @@ public:
 		const Cue &cue,
 		int width,
 		int size,
-		qreal ratio);
+		qreal ratio,
+		qint64 elapsed = 240);
 
 private:
+	void prepare(const Cue &cue, int width, int size, qreal ratio);
+	void locateWord(const Cue &cue);
+
+	QTextLayout _layout;
+	qreal _shift = 0;
 	Cue _cue;
 	int _width = 0;
 	int _size = 0;
+	QImage _base;
+	QRectF _word;
+	QRectF _from;
+	int _phase = -1;
 	QImage _image;
 
 };

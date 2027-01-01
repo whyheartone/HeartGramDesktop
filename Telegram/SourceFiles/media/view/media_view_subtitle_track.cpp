@@ -4,8 +4,9 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QStringDecoder>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QPainter>
-#include <QtGui/QTextLayout>
+#include <QtGui/QPainterPath>
 
 #include <algorithm>
 #include <cmath>
@@ -137,46 +138,55 @@ const Cue *At(const Track &track, qint64 position) {
 	return nullptr;
 }
 
-const QImage &Label::render(
-		const Cue &cue,
-		int width,
-		int size,
-		qreal ratio) {
-	if (!_image.isNull() && _width == width && _size == size
-		&& _image.devicePixelRatio() == ratio
-		&& _cue.highlight == cue.highlight && _cue.length == cue.length
-		&& _cue.text == cue.text) {
-		return _image;
-	}
+void Label::prepare(const Cue &cue, int width, int size, qreal ratio) {
 	_width = width;
 	_size = size;
-	_cue = cue;
 	const auto pad = size / 2;
-	const auto limit = std::min(width, 38 * size) - 2 * pad;
+	const auto limit = std::min(width, 29 * size) - 2 * pad;
 	if (limit < size || cue.text.isEmpty()) {
-		_image = QImage();
-		return _image;
+		_base = _image = QImage();
+		return;
 	}
 	auto font = QFont();
 	font.setPixelSize(size);
-	font.setWeight(QFont::DemiBold);
+	font.setWeight(QFont::Bold);
 	auto text = cue.text;
 	text.replace(QChar(u'\n'), QChar(QChar::LineSeparator));
-	auto layout = QTextLayout(text, font);
+	// Balance two spoken lines without changing the character offsets.
+	if (cue.length && text.size() <= 64 && !text.contains(QChar::LineSeparator)) {
+		const auto metrics = QFontMetricsF(font);
+		if (metrics.horizontalAdvance(text) > limit) {
+			auto best = qreal(limit) + 1;
+			auto split = -1;
+			for (auto i = 1; i < text.size() - 1; ++i) {
+				if (text[i] != QChar(u' ')) {
+					continue;
+				}
+				const auto span = std::max(
+					metrics.horizontalAdvance(text.left(i)),
+					metrics.horizontalAdvance(text.mid(i + 1)));
+				if (span <= limit && span < best) {
+					best = span;
+					split = i;
+				}
+			}
+			if (split >= 0) {
+				text[split] = QChar(QChar::LineSeparator);
+			}
+		}
+	}
+	auto &layout = _layout;
+	layout.setFont(font);
+	layout.setText(text);
+	layout.setCacheEnabled(true);
 	auto option = QTextOption(Qt::AlignHCenter);
 	option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
 	layout.setTextOption(option);
-	if (cue.length > 0) {
-		auto range = QTextLayout::FormatRange();
-		range.start = cue.highlight;
-		range.length = cue.length;
-		range.format.setForeground(QColor(255, 222, 130));
-		layout.setFormats({ range });
-	}
 	layout.beginLayout();
-	auto y = qreal(0);
+	auto y = pad / 2.;
 	auto widest = qreal(0);
-	for (auto i = 0; i != 4; ++i) {
+	const auto lines = cue.length ? 3 : 4;
+	for (auto i = 0; i != lines; ++i) {
 		auto line = layout.createLine();
 		if (!line.isValid()) {
 			break;
@@ -188,19 +198,97 @@ const QImage &Label::render(
 	}
 	layout.endLayout();
 	const auto w = std::min(limit, int(std::ceil(widest))) + 2 * pad;
-	const auto h = int(std::ceil(y)) + pad;
-	_image = QImage(
-		QSize(w, h) * ratio,
-		QImage::Format_ARGB32_Premultiplied);
-	_image.setDevicePixelRatio(ratio);
-	_image.fill(Qt::transparent);
+	const auto h = int(std::ceil(y + pad / 2.));
+	_base = QImage(QSize(w, h) * ratio, QImage::Format_ARGB32_Premultiplied);
+	_base.setDevicePixelRatio(ratio);
+	_base.fill(Qt::transparent);
+	auto p = QPainter(&_base);
+	p.setRenderHint(QPainter::Antialiasing);
+	_shift = (w - limit) / 2.;
+	auto frame = QPainterPath();
+	frame.setFillRule(Qt::WindingFill);
+	for (auto i = 0; i < layout.lineCount(); ++i) {
+		const auto line = layout.lineAt(i);
+		const auto span = std::min(qreal(limit), line.naturalTextWidth()) + 2 * pad;
+		frame.addRoundedRect(
+			QRectF((w - span) / 2, line.y() - pad / 2., span, line.height() + pad),
+			pad,
+			pad);
+	}
+	p.fillPath(frame, QColor(0, 0, 0, 127));
+	p.setPen(Qt::white);
+	layout.draw(&p, QPointF(_shift, 0));
+}
+
+void Label::locateWord(const Cue &cue) {
+	for (auto i = 0; i < _layout.lineCount(); ++i) {
+		const auto line = _layout.lineAt(i);
+		if (cue.highlight >= line.textStart()
+			&& cue.highlight < line.textStart() + line.textLength()) {
+			const auto bounds = [&](int start, int end) {
+				const auto a = _shift + line.cursorToX(start);
+				const auto b = _shift + line.cursorToX(end);
+				const auto gap = _size * .14;
+				return QRectF(
+					std::min(a, b) - gap,
+					line.y(),
+					std::abs(a - b) + gap * 2,
+					line.height());
+			};
+			_word = bounds(cue.highlight, cue.highlight + cue.length);
+			if (cue.previous >= line.textStart() && cue.previous < cue.highlight) {
+				const auto space = cue.text[cue.highlight - 1].isSpace();
+				_from = bounds(cue.previous, cue.highlight - int(space));
+			}
+		}
+	}
+}
+
+const QImage &Label::render(
+		const Cue &cue,
+		int width,
+		int size,
+		qreal ratio,
+		qint64 elapsed) {
+	// Only the word bounds change while the same phrase is playing.
+	const auto changed = _base.isNull() || _width != width || _size != size
+		|| _base.devicePixelRatio() != ratio || _cue.text != cue.text
+		|| bool(_cue.length) != bool(cue.length);
+	if (changed) {
+		prepare(cue, width, size, ratio);
+	}
+	if (changed || _cue.highlight != cue.highlight
+		|| _cue.length != cue.length || _cue.previous != cue.previous) {
+		_cue = cue;
+		_phase = -1;
+		_word = _from = {};
+		if (cue.length && !_base.isNull()) {
+			locateWord(cue);
+		}
+	}
+	if (_word.isEmpty()) {
+		return _base;
+	}
+	// The media clock drives the highlight, including pause, seek and speed changes.
+	const auto slide = !_from.isEmpty();
+	const auto duration = slide ? 240 : 220;
+	const auto phase = int(std::clamp<qint64>(elapsed, 0, duration));
+	if (phase == _phase) {
+		return _image;
+	}
+	_phase = phase;
+	const auto t = 1. - std::pow(1. - phase / double(duration), 5);
+	const auto scale = slide ? 1. - .2 * std::sin(3.14159265 * t) : .75 + .25 * t;
+	const auto center = slide ? _from.center() * (1. - t) + _word.center() * t : _word.center();
+	const auto span = slide ? std::lerp(_from.width(), _word.width(), t) : _word.width();
+	auto rect = QRectF(0, 0, span * scale, _word.height() * scale);
+	rect.moveCenter(center);
+	_image = _base.copy();
 	auto p = QPainter(&_image);
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0, 0, 0, 186));
-	p.drawRoundedRect(QRectF(0, 0, w, h), pad, pad);
-	p.setPen(Qt::white);
-	layout.draw(&p, QPointF((w - limit) / 2., pad / 2.));
+	p.setBrush(QColor(255, 255, 255, qRound(76 * (slide ? 1. : t))));
+	p.drawRoundedRect(rect, size * .25, size * .25);
 	return _image;
 }
 

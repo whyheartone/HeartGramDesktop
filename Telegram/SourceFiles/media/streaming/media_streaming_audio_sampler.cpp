@@ -5,6 +5,7 @@ namespace {
 
 constexpr auto kRate = 16000;
 constexpr auto kPerMs = kRate / 1000;
+constexpr auto kContext = 500 * kPerMs;
 
 } // namespace
 
@@ -81,6 +82,7 @@ void AudioSampler::append() {
 		if (_start == kTimeUnknown || std::abs(at - _start - elapsed) > 160) {
 			flush();
 			_start = at;
+			_first = true;
 		}
 	} else if (_start == kTimeUnknown) {
 		return;
@@ -89,24 +91,38 @@ void AudioSampler::append() {
 		const auto sample = _buffer[i];
 		_samples.push_back(sample);
 		_quiet = (std::abs(sample) < 280) ? (_quiet + 1) : 0;
-		// Prefer a pause between words, with a hard bound for continuous speech.
-		if ((_samples.size() >= 1600 * kPerMs && _quiet >= 110 * kPerMs)
-			|| _samples.size() >= 4000 * kPerMs) {
+		// Prime the first caption early, then give the recognizer longer phrases.
+		// On continuous speech keep context on both sides of the cut.
+		const auto fresh = int(_samples.size()) - _prefix;
+		if (fresh >= (_first ? 950 : 2400) * kPerMs && _quiet >= 140 * kPerMs) {
 			flush();
+		} else if (fresh >= (_first ? 2200 : 4500) * kPerMs) {
+			flush(kContext);
 		}
 	}
 }
 
-void AudioSampler::flush() {
+void AudioSampler::flush(int overlap) {
 	const auto count = int(_samples.size());
-	if (count >= 100 * kPerMs && count > _quiet && _sink->active) {
-		_sink->submit(_start, base::take(_samples));
+	const auto fresh = count - _prefix;
+	if (!fresh) {
+		return;
 	}
-	_samples.clear();
-	_quiet = 0;
-	if (_start != kTimeUnknown) {
-		_start += count / kPerMs;
+	auto data = base::take(_samples);
+	if (overlap) {
+		_samples.assign(data.end() - 2 * overlap, data.end());
 	}
+	if (_sink->active && fresh >= 100 * kPerMs && _quiet < fresh) {
+		_sink->submit(
+			_start,
+			_start + _prefix / kPerMs,
+			_start + (count - overlap) / kPerMs,
+			std::move(data));
+		_first = false;
+	}
+	_start += (count - 2 * overlap) / kPerMs;
+	_prefix = overlap;
+	_quiet = std::min(_quiet, overlap);
 }
 
 } // namespace Media::Streaming

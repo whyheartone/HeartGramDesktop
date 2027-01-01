@@ -53,16 +53,27 @@ void CheckLayout() {
 			assert(key == label.render(cue, width, 16, ratio).cacheKey());
 			auto white = 0;
 			auto warm = 0;
+			auto frame = 0;
+			auto highlight = 0;
 			for (auto y = 0; y != image.height(); ++y) {
 				for (auto x = 0; x != image.width(); ++x) {
 					const auto color = image.pixelColor(x, y);
 					white += color.blue() > 220;
+					frame += color.alpha() == 127;
+					highlight += color.alpha() > 155 && color.blue() > 85 && color.blue() < 150;
 					warm += color.red() > 210 && color.blue() < 160;
 				}
 			}
-			assert(white > 3 && warm > 3);
+			assert(white > 3 && !warm && frame > 3 && highlight > 3);
+			const auto start = label.render(cue, width, 16, ratio, 0);
+			assert(start != image);
+			assert(label.render(cue, width, 16, ratio, 500) == image);
 			cue.highlight = 7;
-			assert(key != label.render(cue, width, 16, ratio).cacheKey());
+			assert(image != label.render(cue, width, 16, ratio));
+			cue = { .text = QStringLiteral("раз два"), .highlight = 4, .length = 3, .previous = 0 };
+			const auto moving = label.render(cue, width, 16, ratio, 60);
+			assert(moving != label.render(cue, width, 16, ratio, 240));
+			assert(moving == label.render(cue, width, 16, ratio, 60));
 			cue.text = QString(2047, QChar(u'x'));
 			assert(label.render(cue, width, 16, ratio).height() < 140 * ratio);
 		}

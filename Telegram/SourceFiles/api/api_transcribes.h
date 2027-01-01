@@ -74,6 +74,9 @@ public:
 	void checkSummaryToTranslate(FullMsgId id);
 
 	void apply(const MTPDupdateTranscribedAudio &update);
+	[[nodiscard]] auto videoUpdates() const {
+		return _videoUpdates.events();
+	}
 
 	void whenSent(
 		rpl::producer<HistoryTranscription> transcription,
@@ -108,6 +111,7 @@ private:
 
 	base::flat_map<FullMsgId, Entry> _map;
 	base::flat_map<uint64, FullMsgId> _ids;
+	rpl::event_stream<const MTPDupdateTranscribedAudio*> _videoUpdates;
 	std::unique_ptr<Speech::Transcriber> _local;
 	FullMsgId _localId;
 	bool _onDevice = false;

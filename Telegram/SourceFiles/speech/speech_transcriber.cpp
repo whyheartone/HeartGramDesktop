@@ -124,10 +124,16 @@ void Transcriber::start() {
 
 void Transcriber::startVideoChunk(
 		std::vector<int16> samples,
-		bool allowDownload) {
+		bool allowDownload,
+		VideoModel previous) {
 	_video = true;
 	_allowDownload = allowDownload;
 	_samples = std::move(samples);
+	if (previous.models) {
+		_videoModel = previous;
+		recognize(std::move(previous.models), std::move(previous.codes));
+		return;
+	}
 	const auto &catalog = Core::App().speechCatalog();
 	const auto lid = catalog.languageIdentifier();
 	if (!allowDownload && (!lid || !catalog.store().downloaded(lid->key))) {
@@ -231,10 +237,19 @@ void Transcriber::heard(Heard result) {
 		finish(TranscriptionResult::Unavailable);
 		return;
 	}
+	// A short intro can be music or noise. Don't lock a fallback language
+	// for the entire video until detection is confident.
+	const auto reuse = _video && FinalVerdict(
+		result.labels,
+		result.probabilities,
+		int(result.samples.size()) / kSamplesPerMs).sure;
 	const auto codes = Joined(Codes(*route));
 	_samples = std::move(result.samples);
 	store.acquireRecognizer(session, route->key, crl::guard(this, [=](
 			std::shared_ptr<const tinyasr_models> models) {
+		if (reuse) {
+			_videoModel = { models, codes };
+		}
 		recognize(std::move(models), codes);
 	}));
 }

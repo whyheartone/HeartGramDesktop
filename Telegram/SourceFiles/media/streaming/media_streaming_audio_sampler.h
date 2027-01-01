@@ -14,7 +14,7 @@ public:
 
 private:
 	void append();
-	void flush();
+	void flush(int overlap = 0);
 
 	const std::shared_ptr<AudioSamples> _sink;
 	const int _index;
@@ -26,6 +26,8 @@ private:
 	std::vector<int16> _samples;
 	crl::time _start = kTimeUnknown;
 	int _quiet = 0;
+	int _prefix = 0;
+	bool _first = true;
 
 };
 

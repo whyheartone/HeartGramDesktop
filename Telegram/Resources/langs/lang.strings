@@ -9888,15 +9888,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_dictation_original" = "Restore Original";
 
 "lng_extera_subtitles" = "Subtitles";
-"lng_extera_subtitles_on" = "Enable automatic subtitles";
-"lng_extera_subtitles_off" = "Disable automatic subtitles";
-"lng_extera_subtitles_file" = "Choose SRT or VTT file";
-"lng_extera_subtitles_remove" = "Remove subtitle file";
-"lng_extera_subtitles_using" = "Using a subtitle file";
-"lng_extera_subtitles_about" = "Speech is recognized on this device. When enabled, subtitles also appear in chat videos. Telegram may download a language model.";
-"lng_extera_subtitles_saved" = "This file is used only for this video and takes priority over speech recognition.";
+"lng_extera_subtitles_on" = "On";
+"lng_extera_subtitles_off" = "Off";
 "lng_extera_subtitles_error" = "Could not read the subtitles. Choose an SRT or VTT file in UTF-8 up to 4 MB.";
 "lng_extera_subtitles_model" = "Speech recognition is unavailable. Check your languages in Dictation settings.";
+"lng_extera_subtitles_cloud_wait" = "Requesting subtitles from Telegram…";
 "lng_extera_subtitles_start" = "Recognizing speech on this device…";
 "lng_extera_title" = "exDesktop Settings";
 "lng_extera_categories" = "Categories";

@@ -62,10 +62,7 @@ public:
 		QString label;
 	};
 
-	PlaybackControls(
-		QWidget *parent,
-		not_null<Delegate*> delegate,
-		Fn<void()> subtitles = nullptr);
+	PlaybackControls(QWidget *parent, not_null<Delegate*> delegate);
 	~PlaybackControls();
 
 	void showAnimated();

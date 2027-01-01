@@ -291,6 +291,7 @@ const SummaryEntry &Transcribes::summary(
 }
 
 void Transcribes::apply(const MTPDupdateTranscribedAudio &update) {
+	_videoUpdates.fire(&update);
 	const auto id = update.vtranscription_id().v;
 	const auto i = _ids.find(id);
 	if (i == _ids.end()) {

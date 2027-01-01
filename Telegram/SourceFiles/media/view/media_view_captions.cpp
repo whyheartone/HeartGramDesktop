@@ -8,7 +8,6 @@
 #include "media/streaming/media_streaming_common.h"
 #include "speech/speech_catalog.h"
 
-#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 
@@ -102,10 +101,6 @@ bool Captions::external() const {
 	return _restoring || !_file.empty();
 }
 
-QString Captions::filename() const {
-	return _filename;
-}
-
 void Captions::select(QString path, QByteArray bytes) {
 	load(std::move(path), std::move(bytes), false);
 }
@@ -133,7 +128,6 @@ void Captions::load(QString path, QByteArray bytes, bool restoring) {
 			} else {
 				weak->cancel();
 				weak->_file = std::move(track);
-				weak->_filename = QFileInfo(path).fileName();
 				if (!restoring) {
 					weak->remember(path);
 				}
@@ -147,13 +141,38 @@ void Captions::removeFile() {
 	++_request;
 	_restoring = false;
 	_file.clear();
-	_filename.clear();
 	remember(QString());
 	_repaint();
 }
 
-void Captions::setAutomatic(bool enabled) {
-	_allowDownload = enabled;
+bool Captions::useCloud(const std::vector<Speech::Recognizer::Unit> &words) {
+	if (words.empty() || external()) {
+		return false;
+	}
+	// Keep the timed track only while this video is open, including seeks.
+	auto local = std::exchange(_spoken, Track());
+	append(0, 0, Streaming::kDurationMax, words);
+	if (_spoken.empty()) {
+		_spoken = std::move(local);
+		return false;
+	}
+	_file = std::move(_spoken);
+	cancel();
+	_repaint();
+	return true;
+}
+
+void Captions::setAutomatic(bool enabled, bool local) {
+	if (!enabled) {
+		++_request;
+		_model = {};
+	} else if (local) {
+		// Warm up language detection while the player reads the first packets.
+		Core::App().speechCatalog().store().acquireLanguageIdentifier(
+			&_document->session(),
+			[](auto) {});
+	}
+	_allowDownload = enabled && local;
 	_warned = false;
 	Extera::Config::Instance().setBool(u"video_captions"_q, enabled);
 }
@@ -167,10 +186,13 @@ void Captions::cancel() {
 	_job.reset();
 	_pending.clear();
 	_spoken.clear();
+	_previous.clear();
 }
 
-std::shared_ptr<Streaming::AudioSamples> Captions::begin() {
+std::shared_ptr<Streaming::AudioSamples> Captions::begin(crl::time position) {
+	auto previous = std::move(_spoken.empty() ? _previous : _spoken);
 	cancel();
+	_position = position;
 	if (external() || !Enabled() || !Available(_document)) {
 		return nullptr;
 	}
@@ -180,13 +202,20 @@ std::shared_ptr<Streaming::AudioSamples> Captions::begin() {
 		}
 		return nullptr;
 	}
+	_previous = std::move(previous);
 	_sink = std::make_shared<Streaming::AudioSamples>();
 	const auto generation = _generation;
 	const auto weak = base::make_weak(this);
-	_sink->submit = [=](crl::time start, std::vector<int16> samples) {
+	_sink->submit = [=](
+			crl::time start,
+			crl::time from,
+			crl::time till,
+			std::vector<int16> samples) {
 		crl::on_main(weak, [=, data = std::move(samples)]() mutable {
-			if (weak->_generation == generation && weak->_pending.size() < 24) {
-				weak->_pending.push_back({ start, std::move(data) });
+			if (weak->_generation != generation || till <= weak->_position) {
+				return;
+			} else if (weak->_pending.size() < 24) {
+				weak->_pending.push_back({ start, from, till, std::move(data) });
 				weak->next();
 			}
 		});
@@ -195,6 +224,9 @@ std::shared_ptr<Streaming::AudioSamples> Captions::begin() {
 }
 
 void Captions::next() {
+	while (!_pending.empty() && _pending.front().till <= _position) {
+		_pending.pop_front();
+	}
 	if (_job || _pending.empty()) {
 		return;
 	}
@@ -204,11 +236,13 @@ void Captions::next() {
 	_job = std::make_unique<Speech::Transcriber>(
 		_document,
 		Data::FileOrigin(),
-		[=, start = chunk.start](std::vector<Speech::Recognizer::Unit> units) {
+		[=, start = chunk.start, from = chunk.from, till = chunk.till](
+				std::vector<Speech::Recognizer::Unit> units) {
 			// A later short phrase may be misidentified as another language.
 			// Never download a succession of unrelated models in the background.
 			_allowDownload = false;
-			append(start, units);
+			_model = _job->videoModel();
+			append(start, from, till, units);
 			_repaint();
 		},
 		[=](Speech::TranscriptionResult result) {
@@ -231,14 +265,16 @@ void Captions::next() {
 				next();
 			});
 		});
-	_job->startVideoChunk(std::move(chunk.samples), _allowDownload);
+	_job->startVideoChunk(std::move(chunk.samples), _allowDownload, _model);
 }
 
 void Captions::append(
 		crl::time start,
+		crl::time first,
+		crl::time till,
 		const std::vector<Speech::Recognizer::Unit> &units) {
 	const auto time = [&](double seconds) {
-		return start + crl::time(std::clamp(seconds, 0., 4.) * 1000.);
+		return start + crl::time(std::clamp(seconds, 0., (till - start) / 1000. + 0.5) * 1000.);
 	};
 	auto i = 0;
 	const auto count = int(units.size());
@@ -247,15 +283,24 @@ void Captions::append(
 		const auto base = _spoken.size();
 		while (i < count) {
 			const auto &word = units[i];
-			if (!std::isfinite(word.start) || !std::isfinite(word.end)) {
+			if (!std::isfinite(word.start) || !std::isfinite(word.end)
+				|| word.end < word.start || word.text.isEmpty()) {
 				++i;
 				continue;
 			}
-			if (!text.isEmpty() && (text.size() + word.text.size() > 44
-					|| word.start - units[i - 1].end > 0.6)) {
+			const auto from = time(word.start);
+			const auto middle = (from + time(word.end)) / 2;
+			if (middle < first || middle >= till) {
+				++i;
+				continue;
+			}
+			constexpr auto kTail = 360;
+			constexpr auto kPhraseGap = 700;
+			if (!text.isEmpty()
+				&& (text.size() + word.text.size() + int(!word.join) > 36
+					|| from - _spoken.back().end > kPhraseGap - kTail)) {
 				break;
 			}
-			const auto from = time(word.start);
 			if (!_spoken.empty()) {
 				auto &last = _spoken.back();
 				if (from < last.start) {
@@ -269,9 +314,10 @@ void Captions::append(
 			}
 			_spoken.push_back({
 				.start = from,
-				.end = std::max(from + 100, time(word.end) + 360),
+				.end = std::max(from + 100, time(word.end) + kTail),
 				.highlight = int(text.size()),
 				.length = int(word.text.size()),
+				.previous = (_spoken.size() == base) ? -1 : _spoken.back().highlight,
 			});
 			text += word.text;
 			++i;
@@ -280,7 +326,7 @@ void Captions::append(
 			_spoken[j].text = text;
 		}
 	}
-	if (_spoken.size() > 6000) {
+	if (till != Streaming::kDurationMax && _spoken.size() > 6000) {
 		_spoken.erase(_spoken.begin(), _spoken.begin() + 1000);
 	}
 }
@@ -291,8 +337,17 @@ const QImage &Captions::image(
 		int size,
 		qreal ratio) {
 	static const auto empty = QImage();
-	const auto cue = At(_file.empty() ? _spoken : _file, position);
-	return cue ? _label.render(*cue, width, size, ratio) : empty;
+	if (position >= 0) {
+		_position = position;
+	}
+	const auto cue = !_file.empty()
+		? At(_file, position)
+		: (_spoken.empty() || position < _spoken.front().start)
+		? At(_previous, position)
+		: At(_spoken, position);
+	return cue
+		? _label.render(*cue, width, size, ratio, position - cue->start)
+		: empty;
 }
 
 } // namespace Media::View::Subtitles
