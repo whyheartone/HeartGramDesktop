@@ -679,7 +679,8 @@ void Account::writeMap() {
 			return QByteArray();
 		}
 		const auto self = _owner->session().user();
-		if (self->phone().isEmpty()) {
+		// A bot has no phone. Its serialized self carries the bot flag on restart.
+		if (self->phone().isEmpty() && !self->isBot()) {
 			DEBUG_LOG(("AuthSelf Error: Phone is empty."));
 			return QByteArray();
 		}

@@ -7,11 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_account.h"
 
+#include "api/api_bot_inbox.h"
 #include "api/api_updates.h"
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "data/data_changes.h"
 #include "data/data_session.h"
+#include "data/data_user.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -196,8 +198,17 @@ void Account::createSession(
 	if (!serialized.isEmpty()) {
 		local().readSelf(_session.get(), serialized, streamVersion);
 	}
+	// Older builds saved bot inboxes but omitted the phone-less self record.
+	// Only a snapshot belonging to this account can identify it before login.
+	const auto self = _session->user();
+	if (serialized.isEmpty()
+		&& !self->isBot()
+		&& self->phone().isEmpty()
+		&& Api::BotInbox::HasSavedState(_session.get())) {
+		self->setBotInfoVersion(0);
+		local().writeSelf();
+	}
 	_sessionValue = _session.get();
-	// Bot status and the owning session are available only after readSelf and publication.
 	_session->updates().start();
 
 	Ensures(_session != nullptr);

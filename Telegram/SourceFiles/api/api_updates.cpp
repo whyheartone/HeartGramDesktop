@@ -309,11 +309,7 @@ Updates::Updates(not_null<Main::Session*> session)
 	}, _lifetime);
 }
 
-void Updates::start() {
-	if (!_session->user()->isBot()) {
-		requestState();
-		return;
-	}
+void Updates::setupBotInbox() {
 	_botInbox = std::make_unique<BotInbox>(_session, [=] {
 		return BotInbox::State{
 			_ptsWaiter.current(), _updatesDate, _updatesQts, _updatesSeq };
@@ -324,6 +320,34 @@ void Updates::start() {
 			getDifference();
 		}
 	}, _lifetime);
+}
+
+void Updates::start() {
+	const auto self = _session->user();
+	if (!self->isBot()) {
+		if (self->phone().isEmpty()) {
+			// A legacy session may have neither self nor a saved inbox.
+			// Attach when Telegram identifies the owner, keeping any live pts.
+			_session->data().userIsBotChanges(
+			) | rpl::filter([=](not_null<UserData*> user) {
+				return user == self;
+			}) | rpl::take(1) | rpl::on_next([=] {
+				setupBotInbox();
+				_session->local().writeSelf();
+				_onlineTimer.cancel();
+				_lastWasOnline = false;
+				if (_ptsWaiter.inited()) {
+					_botInbox->saveSoon();
+					crl::on_main(_session, [=] { api().requestDialogs(); });
+				} else if (_stateRefused) {
+					requestState();
+				}
+			}, _lifetime);
+		}
+		requestState();
+		return;
+	}
+	setupBotInbox();
 	const auto saved = _botInbox->restore();
 	if (!saved.pts) {
 		requestState();

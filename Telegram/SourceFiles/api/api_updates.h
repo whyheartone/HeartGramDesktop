@@ -142,6 +142,7 @@ private:
 
 	void mtpUpdateReceived(const MTPUpdates &updates);
 	void mtpNewSessionCreated();
+	void setupBotInbox();
 	void requestState();
 	void repeatStart();
 	void requestSimBindState();

@@ -23,6 +23,7 @@ public:
 
 	BotInbox(not_null<Main::Session*> session, Fn<State()> state);
 
+	[[nodiscard]] static bool HasSavedState(not_null<Main::Session*> session);
 	[[nodiscard]] State restore();
 	void remember(const MTPMessage &message, bool edit = false);
 	void rememberSent(PeerId peer, const QString &text, const MTPDupdateShortSentMessage &data);

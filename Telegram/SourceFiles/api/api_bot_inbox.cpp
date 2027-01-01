@@ -40,7 +40,38 @@ constexpr auto kMaxEntry = 128 * 1024;
 	return from ? peerFromMTP(*from) : PeerId();
 }
 
+[[nodiscard]] BotInbox::State ReadHeader(
+		QDataStream &in,
+		PeerId self,
+		qint32 &version,
+		qint32 &count) {
+	auto account = quint64();
+	auto state = BotInbox::State();
+	in >> account >> version >> state.pts >> state.date >> state.qts >> state.seq >> count;
+	if (in.status() != QDataStream::Ok
+		|| in.device()->bytesAvailable() < qint64(sizeof(qint32))
+		|| account != SerializePeerId(self)
+		|| version <= 0 || version > AppVersion
+		|| state.pts <= 0 || state.date <= 0 || state.seq < 0
+		|| count < 0 || count > 2 * kMaxMessages) {
+		return {};
+	}
+	return state;
+}
+
 } // namespace
+
+bool BotInbox::HasSavedState(not_null<Main::Session*> session) {
+	const auto bytes = session->local().readPref<QByteArray>(kKey);
+	if (bytes.isEmpty()) {
+		return false;
+	}
+	auto in = QDataStream(bytes);
+	in.setVersion(QDataStream::Qt_5_1);
+	auto version = qint32();
+	auto count = qint32();
+	return ReadHeader(in, session->userPeerId(), version, count).pts > 0;
+}
 
 BotInbox::BotInbox(not_null<Main::Session*> session, Fn<State()> state)
 : _session(session)
@@ -208,15 +239,10 @@ BotInbox::State BotInbox::restore() {
 	}
 	auto in = QDataStream(bytes);
 	in.setVersion(QDataStream::Qt_5_1);
-	auto account = quint64();
 	auto version = qint32();
-	auto state = State();
 	auto count = qint32();
-	in >> account >> version >> state.pts >> state.date >> state.qts >> state.seq >> count;
-	if (account != SerializePeerId(_session->userPeerId())
-		|| version <= 0 || version > AppVersion
-		|| state.pts <= 0 || state.date <= 0 || state.seq < 0
-		|| count < 0 || count > 2 * kMaxMessages) {
+	const auto state = ReadHeader(in, _session->userPeerId(), version, count);
+	if (!state.pts) {
 		return {};
 	}
 
