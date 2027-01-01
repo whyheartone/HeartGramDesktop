@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "api/api_bot_inbox.h"
 #include "base/timer.h"
 #include "data/data_pts_waiter.h"
 
@@ -30,6 +31,10 @@ namespace Api {
 class Updates final {
 public:
 	explicit Updates(not_null<Main::Session*> session);
+	void start();
+	[[nodiscard]] BotInbox *botInbox() const {
+		return _botInbox.get();
+	}
 
 	[[nodiscard]] Main::Session &session() const;
 	[[nodiscard]] ApiWrap &api() const;
@@ -184,6 +189,8 @@ private:
 
 	const not_null<Main::Session*> _session;
 
+	std::unique_ptr<BotInbox> _botInbox;
+	bool _botCatchUpPending = false;
 	int32 _updatesDate = 0;
 	int32 _updatesQts = -1;
 	int32 _updatesSeq = 0;
@@ -213,6 +220,7 @@ private:
 		not_null<ChannelData*>,
 		crl::time> _channelFailDifferenceTimeout;
 	base::Timer _failDifferenceTimer;
+	base::Timer _botStateRetry;
 
 	base::flat_map<
 		not_null<ChannelData*>,

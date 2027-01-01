@@ -68,6 +68,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_cloud_manager.h"
 #include "main/main_account.h"
 #include "main/main_app_config.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_config.h"
@@ -269,6 +270,7 @@ Updates::Updates(not_null<Main::Session*> session)
 , _bySeqTimer([=] { getDifference(); })
 , _byMinChannelTimer([=] { getDifference(); })
 , _failDifferenceTimer([=] { getDifferenceAfterFail(); })
+, _botStateRetry([=] { requestState(); })
 , _idleFinishTimer([=] { checkIdleFinish(); }) {
 	_ptsWaiter.setRequesting(true);
 
@@ -281,8 +283,6 @@ Updates::Updates(not_null<Main::Session*> session)
 	) | rpl::on_next([=] {
 		mtpNewSessionCreated();
 	}, _lifetime);
-
-	requestState();
 
 	requestSimBindState();
 
@@ -307,6 +307,33 @@ Updates::Updates(not_null<Main::Session*> session)
 			}
 		}
 	}, _lifetime);
+}
+
+void Updates::start() {
+	if (!_session->user()->isBot()) {
+		requestState();
+		return;
+	}
+	_botInbox = std::make_unique<BotInbox>(_session, [=] {
+		return BotInbox::State{
+			_ptsWaiter.current(), _updatesDate, _updatesQts, _updatesSeq };
+	});
+	_session->account().domain().activeSessionChanges(
+	) | rpl::on_next([=](Main::Session *active) {
+		if (active == _session && _ptsWaiter.inited()) {
+			getDifference();
+		}
+	}, _lifetime);
+	const auto saved = _botInbox->restore();
+	if (!saved.pts) {
+		requestState();
+		return;
+	}
+	setState(saved.pts, saved.date, saved.qts, saved.seq);
+	_droppedBeforeState.reset();
+	_ptsWaiter.setRequesting(false);
+	api().requestDialogs();
+	getDifference();
 }
 
 Main::Session &Updates::session() const {
@@ -387,6 +414,9 @@ void Updates::feedMessageIds(const MTPVector<MTPUpdate> &updates) {
 }
 
 void Updates::setState(int32 pts, int32 date, int32 qts, int32 seq) {
+	if (_botInbox) {
+		_botInbox->saveSoon();
+	}
 	if (pts) {
 		_ptsWaiter.init(pts);
 	}
@@ -496,6 +526,11 @@ void Updates::feedChannelDifference(
 	_handlingChannelDifference = true;
 	applyConvertToScheduledOnSend(data.vother_updates());
 	feedMessageIds(data.vother_updates());
+	if (_botInbox) {
+		for (const auto &message : data.vnew_messages().v) {
+			_botInbox->remember(message);
+		}
+	}
 	session().data().processMessages(
 		data.vnew_messages(),
 		NewMessageType::Unread);
@@ -559,6 +594,14 @@ void Updates::stateDone(const MTPupdates_State &state) {
 		session().api().requestDialogs();
 	}
 
+	if (_botInbox) {
+		_droppedBeforeState.reset();
+		if (base::take(_botCatchUpPending)) {
+			getDifference();
+		}
+		return;
+	}
+
 	// A dropped message would wait for a later gap or never be fetched again.
 	if (const auto dropped = base::take(_droppedBeforeState)) {
 		const auto owner = &session().data();
@@ -595,6 +638,9 @@ void Updates::differenceDone(const MTPupdates_Difference &result) {
 		if (_repeatStartPending && !simRestricted()) {
 			repeatStart();
 		}
+		if (_botInbox && base::take(_botCatchUpPending)) {
+			getDifference();
+		}
 	} break;
 	case mtpc_updates_differenceSlice: {
 		const auto &d = result.c_updates_differenceSlice();
@@ -627,6 +673,10 @@ void Updates::differenceDone(const MTPupdates_Difference &result) {
 		stateDone(d.vstate());
 	} break;
 	case mtpc_updates_differenceTooLong: {
+		if (_botInbox) {
+			requestState();
+			break;
+		}
 		LOG(("API Error: updates.differenceTooLong is not supported by Telegram Desktop!"));
 	} break;
 	};
@@ -729,6 +779,11 @@ void Updates::feedDifference(
 	Data::ApplyResponseTopics(&session().data(), topics, msgs.v);
 	applyConvertToScheduledOnSend(other);
 	feedMessageIds(other);
+	if (_botInbox) {
+		for (const auto &message : msgs.v) {
+			_botInbox->remember(message);
+		}
+	}
 	session().data().processMessages(msgs, NewMessageType::Unread);
 	feedUpdateVector(other, SkipUpdatePolicy::SkipMessageIds);
 	// WHY: applying before the messages spares them a topic request, but
@@ -742,6 +797,11 @@ void Updates::differenceFail(const MTP::Error &error) {
 		QString::number(error.code()),
 		error.type(),
 		error.description()));
+	if (_botInbox && (error.type() == u"PERSISTENT_TIMESTAMP_INVALID"_q
+		|| error.type() == u"PERSISTENT_TIMESTAMP_OUTDATED"_q)) {
+		requestState();
+		return;
+	}
 	failDifferenceStartTimerFor(nullptr);
 }
 
@@ -1013,9 +1073,16 @@ void Updates::requestState() {
 	const auto repeated = base::take(_stateRefused);
 	api().request(MTPupdates_GetState(
 	)).done([=](const MTPupdates_State &result) {
+		_botStateRetry.cancel();
+		_failDifferenceTimeout = 1;
 		stateDone(result);
 	}).fail([=] {
 		_stateRefused = true;
+		if (_botInbox) {
+			_botStateRetry.callOnce(_failDifferenceTimeout * 1000);
+			_failDifferenceTimeout = std::min(_failDifferenceTimeout * 2, crl::time(64));
+			return;
+		}
 		if (!repeated && _repeatStartPending && !simRestricted()) {
 			repeatStart();
 		}
@@ -1025,12 +1092,15 @@ void Updates::requestState() {
 void Updates::repeatStart() {
 	_repeatStartPending = requestingDifference();
 	if (_repeatStartPending) {
-		if (_stateRefused) {
+		if (_stateRefused && !_botStateRetry.isActive()) {
 			requestState();
 		}
 		return;
 	}
 	api().requestDialogs();
+	if (_botInbox) {
+		return;
+	}
 	api().retryPinnedDialogsIfRefused();
 	if (!session().data().chatsFilters().loaded()) {
 		session().data().chatsFilters().load();
@@ -1077,7 +1147,29 @@ void Updates::mtpUpdateReceived(const MTPUpdates &updates) {
 		applyUpdates(updates);
 	} else {
 		applyGroupCallParticipantUpdates(updates);
-		if (_droppedBeforeState) {
+		if (_botInbox) {
+			if (_ptsWaiter.inited()) {
+				_botCatchUpPending = true;
+			} else {
+				// The initial getState can already include these messages.
+				if (updates.type() == mtpc_updateShortMessage
+					|| updates.type() == mtpc_updateShortChatMessage) {
+					applyUpdatesNoPtsCheck(updates);
+				}
+				ForEachUpdate(updates, [&](const MTPUpdate &update) {
+					switch (update.type()) {
+					case mtpc_updateNewMessage:
+					case mtpc_updateNewChannelMessage:
+					case mtpc_updateEditMessage:
+					case mtpc_updateEditChannelMessage:
+					case mtpc_updateDeleteMessages:
+					case mtpc_updateDeleteChannelMessages:
+						applyUpdateNoPtsCheck(update);
+						break;
+					}
+				});
+			}
+		} else if (_droppedBeforeState) {
 			rememberDroppedMessages(updates);
 		}
 		feedSimBindState(updates);
@@ -1201,6 +1293,9 @@ rpl::producer<bool> Updates::simRestrictionChanges() const {
 }
 
 void Updates::updateOnline(crl::time lastNonIdleTime, bool gotOtherOffline) {
+	if (_botInbox) {
+		return;
+	}
 	if (!lastNonIdleTime) {
 		lastNonIdleTime = Core::App().lastNonIdleTime();
 	}
@@ -1428,12 +1523,18 @@ void Updates::handleEmojiInteraction(
 }
 
 void Updates::applyUpdatesNoPtsCheck(const MTPUpdates &updates) {
+	const auto addShort = [&](const MTPMessage &message) {
+		if (_botInbox) {
+			_botInbox->remember(message);
+		}
+		_session->data().addNewMessage(message, MessageFlags(), NewMessageType::Unread);
+	};
 	switch (updates.type()) {
 	case mtpc_updateShortMessage: {
 		const auto &d = updates.c_updateShortMessage();
 		const auto flags = mtpCastFlags(d.vflags().v)
 			| MTPDmessage::Flag::f_from_id;
-		_session->data().addNewMessage(
+		addShort(
 			MTP_message(
 				MTP_flags(flags),
 				d.vid(),
@@ -1472,16 +1573,14 @@ void Updates::applyUpdatesNoPtsCheck(const MTPUpdates &updates) {
 				MTPSuggestedPost(),
 				MTPint(), // schedule_repeat_period
 				MTPstring(), // summary_from_language
-				MTPRichMessage()),
-			MessageFlags(),
-			NewMessageType::Unread);
+				MTPRichMessage()));
 	} break;
 
 	case mtpc_updateShortChatMessage: {
 		const auto &d = updates.c_updateShortChatMessage();
 		const auto flags = mtpCastFlags(d.vflags().v)
 			| MTPDmessage::Flag::f_from_id;
-		_session->data().addNewMessage(
+		addShort(
 			MTP_message(
 				MTP_flags(flags),
 				d.vid(),
@@ -1518,9 +1617,7 @@ void Updates::applyUpdatesNoPtsCheck(const MTPUpdates &updates) {
 				MTPSuggestedPost(),
 				MTPint(), // schedule_repeat_period
 				MTPstring(), // summary_from_language
-				MTPRichMessage()),
-			MessageFlags(),
-			NewMessageType::Unread);
+				MTPRichMessage()));
 	} break;
 
 	case mtpc_updateShortSentMessage: {
@@ -1534,6 +1631,9 @@ void Updates::applyUpdatesNoPtsCheck(const MTPUpdates &updates) {
 
 void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 	const auto edited = [&](const MTPMessage &message) {
+		if (_botInbox) {
+			_botInbox->remember(message, true);
+		}
 		_session->data().updateEditedMessage(message);
 		if (message.type() == mtpc_message
 			&& Extera::Plugins::Subscription(Extera::Plugins::Event::Incoming)) {
@@ -1545,6 +1645,9 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 		}
 	};
 	const auto deleted = [&](const auto &messages, PeerId channelId) {
+		if (_botInbox) {
+			_botInbox->forget(channelId, messages);
+		}
 		if (!Extera::Plugins::Subscription(Extera::Plugins::Event::Incoming)) {
 			return;
 		}
@@ -1561,6 +1664,9 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 	switch (update.type()) {
 	case mtpc_updateNewMessage: {
 		const auto &d = update.c_updateNewMessage();
+		if (_botInbox) {
+			_botInbox->remember(d.vmessage());
+		}
 		auto needToAdd = true;
 		if (d.vmessage().type() == mtpc_message) { // index forwarded messages to links _overview
 			const auto &data = d.vmessage().c_message();
@@ -1668,6 +1774,9 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 
 	case mtpc_updateNewChannelMessage: {
 		const auto &d = update.c_updateNewChannelMessage();
+		if (_botInbox) {
+			_botInbox->remember(d.vmessage());
+		}
 		auto needToAdd = true;
 		if (d.vmessage().type() == mtpc_message) { // index forwarded messages to links _overview
 			const auto &data = d.vmessage().c_message();
@@ -1881,6 +1990,9 @@ void Updates::applyUpdates(
 			if (const auto item = lookupMessage()) {
 				_session->data().fillMessagePeers(item->fullId(), d);
 				item->applySentMessage(sent.text, d, wasAlready);
+				if (_botInbox) {
+					_botInbox->rememberSent(sent.peerId, sent.text, d);
+				}
 			}
 		}
 

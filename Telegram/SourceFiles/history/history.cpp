@@ -4044,6 +4044,9 @@ void History::validateMonoAndForumUnread(MsgId readTillId) {
 }
 
 void History::setInboxReadTill(MsgId upTo) {
+	if (const auto inbox = session().updates().botInbox()) {
+		inbox->saveSoon();
+	}
 	if (_inboxReadBefore) {
 		tryMarkForumIntervalRead(*_inboxReadBefore, upTo + 1);
 		tryMarkMonoforumIntervalRead(*_inboxReadBefore, upTo + 1);

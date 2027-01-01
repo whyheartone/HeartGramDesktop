@@ -197,6 +197,8 @@ void Account::createSession(
 		local().readSelf(_session.get(), serialized, streamVersion);
 	}
 	_sessionValue = _session.get();
+	// Bot status and the owning session are available only after readSelf and publication.
+	_session->updates().start();
 
 	Ensures(_session != nullptr);
 }
@@ -204,6 +206,9 @@ void Account::createSession(
 void Account::destroySession(DestroyReason reason) {
 	if (reason == DestroyReason::Quitting) {
 		if (const auto session = maybeSession()) {
+			if (const auto inbox = session->updates().botInbox()) {
+				inbox->flush();
+			}
 			session->saveSettingsNowIfNeeded();
 			_local->writeSearchSuggestionsIfNeeded();
 		}

@@ -418,7 +418,10 @@ MainMenu::MainMenu(
 		}
 	});
 
-	_footer->heightValue(
+	rpl::combine(
+		_footer->heightValue(),
+		_telegram->heightValue(),
+		_version->heightValue()
 	) | rpl::on_next([=] {
 		_telegram->moveToLeft(st::mainMenuFooterLeft, _footer->height() - st::mainMenuTelegramBottom - _telegram->height());
 		_version->moveToLeft(st::mainMenuFooterLeft, _footer->height() - st::mainMenuVersionBottom - _version->height());
@@ -426,12 +429,12 @@ MainMenu::MainMenu(
 
 	rpl::combine(
 		heightValue(),
-		_inner->heightValue()
+		_accounts->heightValue(),
+		_shadow->heightValue(),
+		_menu->heightValue()
 	) | rpl::on_next([=] {
 		updateInnerControlsGeometry();
 	}, _inner->lifetime());
-
-	parentResized();
 
 	_telegram->setMarkedText(tr::link(
 		u"HeartGram Desktop"_q,
@@ -459,6 +462,8 @@ MainMenu::MainMenu(
 		std::make_shared<LambdaClickHandler>([=] {
 			controller->show(Box(AboutBox, controller));
 		}));
+
+	parentResized();
 
 	rpl::combine(
 		_toggleAccounts->rightSkipValue(),
@@ -864,8 +869,9 @@ void MainMenu::setupMenu() {
 			});
 		}
 
-		if (settings.showBotsInDrawer())
-		SetupMenuBots(_menu, controller);
+		if (!controller->session().user()->isBot() && settings.showBotsInDrawer()) {
+			SetupMenuBots(_menu, controller);
+		}
 
 		_menu->add(
 			object_ptr<Ui::PlainShadow>(_menu),
@@ -1026,49 +1032,51 @@ void MainMenu::setupMenu() {
 			});
 			tag("sread");
 		}
-		const auto session = &controller->session();
-		addToggledAction(
-			tr::lng_wallet_menu(),
-			{ &st::walletMenuIcon },
-			session->appConfig().value(
-			) | rpl::map([=] {
-				return session->appConfig().walletAvailable();
-			}) | rpl::distinct_until_changed()
-		)->setClickedCallback([=] {
-			controller->window().hideSettingsAndLayer();
-			Wallet::ShowWallet(session);
-		});
-		tag("wallet");
-		const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
-			controller->window().hideSettingsAndLayer();
-			if (!(modifiers & Qt::ControlModifier)) {
-				controller->openNews();
-			} else if (Api::NewsAvailable(session)) {
-				controller->showInNewWindow(Window::SeparateId(
-					Window::SeparateType::News,
-					session));
-			}
-			controller->removeLayerBlackout();
-		};
-		const auto news = addBadgedAction(
-			tr::lng_menu_news(),
-			{ &st::menuIconNews },
-			Api::NewsAvailableValue(session),
-			Extera::Bool(u"hide_news_badge"_q) ? QDate() : QDate(2026, 12, 3));
-		tag("news");
-		news->setClickedCallback([=] {
-			showNews(news->clickModifiers());
-		});
-		Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
-				not_null<Ui::PopupMenu*> menu) {
-			menu->addAction(
-				tr::lng_context_new_window(tr::now),
-				[=] {
-					Ui::PreventDelayedActivation();
-					showNews(Qt::ControlModifier);
-				},
-				&st::menuIconNewWindow);
-		});
+		if (!controller->session().user()->isBot()) {
+			const auto session = &controller->session();
+			addToggledAction(
+				tr::lng_wallet_menu(),
+				{ &st::walletMenuIcon },
+				session->appConfig().value(
+				) | rpl::map([=] {
+					return session->appConfig().walletAvailable();
+				}) | rpl::distinct_until_changed()
+			)->setClickedCallback([=] {
+				controller->window().hideSettingsAndLayer();
+				Wallet::ShowWallet(session);
+			});
+			tag("wallet");
+			const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
+				controller->window().hideSettingsAndLayer();
+				if (!(modifiers & Qt::ControlModifier)) {
+					controller->openNews();
+				} else if (Api::NewsAvailable(session)) {
+					controller->showInNewWindow(Window::SeparateId(
+						Window::SeparateType::News,
+						session));
+				}
+				controller->removeLayerBlackout();
+			};
+			const auto news = addBadgedAction(
+				tr::lng_menu_news(),
+				{ &st::menuIconNews },
+				Api::NewsAvailableValue(session),
+				Extera::Bool(u"hide_news_badge"_q) ? QDate() : QDate(2026, 12, 3));
+			tag("news");
+			news->setClickedCallback([=] {
+				showNews(news->clickModifiers());
+			});
+			Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
+					not_null<Ui::PopupMenu*> menu) {
+				menu->addAction(
+					tr::lng_context_new_window(tr::now),
+					[=] {
+						Ui::PreventDelayedActivation();
+						showNews(Qt::ControlModifier);
+					},
+					&st::menuIconNewWindow);
+			});
+		}
 	} else {
 		addAction(
 			tr::lng_profile_add_contact(),

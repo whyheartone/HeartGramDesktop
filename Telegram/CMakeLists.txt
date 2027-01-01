@@ -499,6 +499,8 @@ PRIVATE
     api/api_transcribes.h
     api/api_unread_things.cpp
     api/api_unread_things.h
+    api/api_bot_inbox.cpp
+    api/api_bot_inbox.h
     api/api_updates.cpp
     api/api_updates.h
     api/api_user_names.cpp
