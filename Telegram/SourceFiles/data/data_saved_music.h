@@ -34,6 +34,7 @@ public:
 	[[nodiscard]] rpl::producer<PeerId> changed() const;
 
 	void loadIds();
+	[[nodiscard]] rpl::producer<> idsChanged() const;
 	[[nodiscard]] bool has(not_null<DocumentData*> document) const;
 	void save(not_null<DocumentData*> document, FileOrigin origin);
 	void remove(not_null<DocumentData*> document);
@@ -68,7 +69,13 @@ private:
 
 	const not_null<Session*> _owner;
 
+	struct IdEdit {
+		DocumentId id;
+		bool saved;
+	};
 	std::vector<DocumentId> _myIds;
+	std::vector<IdEdit> _editsDuringLoad;
+	rpl::event_stream<> _idsChanged;
 	crl::time _lastReceived = 0;
 	mtpRequestId _loadIdsRequest = 0;
 

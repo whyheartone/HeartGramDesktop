@@ -19,6 +19,33 @@ namespace Extera::PlayerMotion {
 	return t * t * (3. - 2. * t);
 }
 
+[[nodiscard]] inline double Approach(
+		double current,
+		double target,
+		double dt,
+		double up,
+		double down) {
+	const auto tau = (target > current) ? up : down;
+	return current + (target - current) * (1. - std::exp(-dt / tau));
+}
+
+// Integrate each part of the hold separately, even if a frame crosses
+// the two- or four-second mark. Speeds are 3/6/12x back and 4/7/13x forward.
+[[nodiscard]] inline double RewindProgress(
+		int direction,
+		std::int64_t start,
+		std::int64_t elapsed,
+		std::int64_t duration) {
+	if (duration <= 0) {
+		return 0.;
+	}
+	const auto t = std::max(0., double(elapsed));
+	const auto distance = t * ((direction < 0) ? 3. : 4.)
+		+ 3. * std::max(0., t - 2000.)
+		+ 6. * std::max(0., t - 4000.);
+	return Clamp01((start + direction * distance) / duration);
+}
+
 // Shift queue rows by whole physical pixels. Lyrics retain their subpixel
 // motion. Painting and pointer input must use the same origin throughout.
 [[nodiscard]] inline double Snap(double value, double ratio) {

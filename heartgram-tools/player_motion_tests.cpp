@@ -39,6 +39,28 @@ void CheckFrameTiming(double damping, double stiffness, double epsilon) {
 	}
 }
 
+void CheckRewind() {
+	for (const auto direction : { -1, 1 }) {
+		auto position = 60000;
+		for (auto ms = 0; ms <= 6100; ++ms) {
+			const auto progress = RewindProgress(direction, 60000, ms, 120000);
+			assert(std::abs(progress * 120000 - position) < 1.e-7);
+			const auto back = (ms < 2000) ? 3 : (ms < 4000) ? 6 : 12;
+			position += direction * (back + (direction > 0 ? 1 : 0));
+		}
+	}
+	assert(RewindProgress(1, 100, 0, 0) == 0.);
+	assert(RewindProgress(1, 100, -1, 1000) == 0.1);
+	assert(RewindProgress(-1, 100, 6000, 1000) == 0.);
+	assert(RewindProgress(1, 100, 6000, 1000) == 1.);
+	for (const auto target : { 0., 1. }) {
+		const auto start = 1. - target;
+		const auto value = Approach(start, target, 0.19, 0.04, 0.22);
+		const auto split = Approach(start, target, 0.13, 0.04, 0.22);
+		assert(std::abs(Approach(split, target, 0.06, 0.04, 0.22) - value) < 1.e-10);
+	}
+}
+
 void CheckSlidingRows() {
 	for (const auto ratio : { 1., 1.25, 1.5, 2. }) {
 		for (auto i = 0; i <= 100; ++i) {
@@ -72,6 +94,7 @@ int main() {
 	CheckFrameTiming(1., 1600., 0.002);
 	CheckFrameTiming(1., 220., 0.0005);
 	CheckFrameTiming(1., 125., 0.05);
+	CheckRewind();
 	CheckSlidingRows();
 	std::puts("Player motion and queue hit testing passed.");
 }

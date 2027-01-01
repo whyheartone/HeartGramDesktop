@@ -80,15 +80,33 @@ void SavedMusic::loadIds() {
 		_loadIdsRequest = 0;
 		_lastReceived = crl::now();
 		result.match([&](const MTPDaccount_savedMusicIds &data) {
-			_myIds = data.vids().v
+			std::vector<DocumentId> ids = data.vids().v
 				| ranges::views::transform(&MTPlong::v)
 				| ranges::to_vector;
+			// A snapshot requested before a local save/remove can arrive
+			// after it. Keep the other IDs, then replay only those edits.
+			for (const auto &[id, saved] : _editsDuringLoad) {
+				ids.erase(ranges::remove(ids, id), end(ids));
+				if (saved) {
+					ids.insert(begin(ids), id);
+				}
+			}
+			if (_myIds != ids) {
+				_myIds = std::move(ids);
+				_idsChanged.fire({});
+			}
 		}, [](const MTPDaccount_savedMusicIdsNotModified &) {
 		});
+		_editsDuringLoad.clear();
 	}).fail([=] {
+		_editsDuringLoad.clear();
 		_loadIdsRequest = 0;
 		_lastReceived = crl::now();
 	}).send();
+}
+
+rpl::producer<> SavedMusic::idsChanged() const {
+	return _idsChanged.events();
 }
 
 bool SavedMusic::has(not_null<DocumentData*> document) const {
@@ -117,6 +135,9 @@ void SavedMusic::save(
 		entry.total = std::max(entry.total + 1 - removed, 0);
 	}
 	_myIds.insert(begin(_myIds), document->id);
+	if (_loadIdsRequest) {
+		_editsDuringLoad.push_back({ document->id, true });
+	}
 
 	const auto send = [=](auto resend) -> void {
 		const auto usedFileReference = document->fileReference();
@@ -138,6 +159,7 @@ void SavedMusic::save(
 	};
 	send(send);
 
+	_idsChanged.fire({});
 	_changed.fire_copy(peerId);
 }
 
@@ -159,11 +181,15 @@ void SavedMusic::remove(not_null<DocumentData*> document) {
 		entry.musicIdToMsg.erase(i);
 	}
 	_myIds.erase(ranges::remove(_myIds, document->id), end(_myIds));
+	if (_loadIdsRequest) {
+		_editsDuringLoad.push_back({ document->id, false });
+	}
 	_owner->session().api().request(MTPaccount_SaveMusic(
 		MTP_flags(MTPaccount_SaveMusic::Flag::f_unsave),
 		document->mtpInput(),
 		MTPInputDocument()
 	)).send();
+	_idsChanged.fire({});
 	_changed.fire_copy(peerId);
 }
 

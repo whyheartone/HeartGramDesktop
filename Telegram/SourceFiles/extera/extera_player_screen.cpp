@@ -103,7 +103,7 @@ constexpr auto kColorDuration = crl::time(450);
 constexpr auto kShowDuration = crl::time(320);
 constexpr auto kLineFadeDuration = crl::time(600);
 constexpr auto kManualScrollHold = crl::time(2500);
-constexpr auto kRewindTick = crl::time(16);
+constexpr auto kRewindAudioInterval = crl::time(250);
 
 [[nodiscard]] int S(int value) {
 	return style::ConvertScale(value);
@@ -132,6 +132,7 @@ constexpr auto kRewindTick = crl::time(16);
 		: style::font(S(size), base->flags(), family);
 }
 
+using PlayerMotion::Approach;
 using PlayerMotion::Clamp01;
 using PlayerMotion::Lerp;
 using PlayerMotion::Smooth;
@@ -311,16 +312,6 @@ void PaintLyricGlow(
 			Mix(a.glow[3], b.glow[3], k),
 		},
 	};
-}
-
-[[nodiscard]] float64 Approach(
-		float64 current,
-		float64 target,
-		float64 dt,
-		float64 up,
-		float64 down) {
-	const auto tau = (target > current) ? up : down;
-	return current + (target - current) * (1. - std::exp(-dt / tau));
 }
 
 // WHY: the same smooth falloff as the shader, sampled finely, so the blobs
@@ -1236,14 +1227,17 @@ private:
 	void showOrderMenu();
 	void showRepeatMenu();
 	void showSpeedMenu();
-	void toggleSaved();
+	void setSaved(bool save);
+	void refreshSaved();
 	void seekToProgress(float64 progress);
+	[[nodiscard]] float64 rewindProgress() const;
 	void startRewind(int direction);
 	void stopRewind();
 	void applySeek(float64 progress);
 	void layoutLyrics(int width);
 	[[nodiscard]] Image *thumbnailFor(not_null<DocumentData*> document, FullMsgId id);
 	[[nodiscard]] HistoryItem *currentItem() const;
+	[[nodiscard]] bool supportsProfile() const;
 	[[nodiscard]] bool saved() const;
 	[[nodiscard]] Id hitTest(QPoint point) const;
 	[[nodiscard]] QRectF rectOf(Id id) const;
@@ -1355,8 +1349,6 @@ private:
 	std::unique_ptr<Lottie::Icon> _nextIcon;
 	// Keep nearby rows warm without retaining every track scrolled past.
 	QCache<quint64, std::shared_ptr<Data::DocumentMedia>> _thumbs{ 96 };
-	crl::time _lastSeekApplied = 0;
-	bool _wasPlayingOnRewind = false;
 	std::vector<std::unique_ptr<QTextLayout>> _layouts;
 	std::vector<float64> _layoutTop;
 	std::vector<float64> _layoutHeight;
@@ -1424,10 +1416,8 @@ private:
 	bool _seeking = false;
 	float64 _seekValue = 0.;
 	int _rewindDirection = 0;
-	int _rewindCount = 0;
-	float64 _rewindProgress = 0.;
+	crl::time _rewindPosition = 0;
 	crl::time _rewindStarted = 0;
-	crl::time _rewindLast = 0;
 	base::Timer _rewindTimer;
 	base::Timer _holdTimer;
 	bool _holding = false;
@@ -1487,24 +1477,10 @@ Screen::Screen(
 , _controller(controller)
 , _mainParent(parent.get())
 , _rewindTimer([=] {
-	const auto now = crl::now();
-	const auto dt = now - _rewindLast;
-	_rewindLast = now;
-	if (_rewindDirection == 0 || _length <= 0) {
-		return;
+	// Only the decoder needs throttling. Draw the marker on the display clock.
+	if (_rewindDirection && _length > 0) {
+		applySeek(rewindProgress());
 	}
-	const auto elapsed = now - _rewindStarted;
-	_rewindCount = (elapsed > 4000) ? 3 : (elapsed > 2000) ? 2 : 1;
-	const auto multiplier = (_rewindDirection < 0)
-		? ((_rewindCount <= 1) ? 3. : (_rewindCount == 2) ? 6. : 12.)
-		: ((_rewindCount <= 1) ? 4. : (_rewindCount == 2) ? 7. : 13.);
-	_rewindProgress = Clamp01(_rewindProgress
-		+ _rewindDirection * (dt * multiplier) / float64(_length));
-	_seekValue = _rewindProgress;
-	if (now - _lastSeekApplied > 250) {
-		applySeek(_rewindProgress);
-	}
-	update(progressRect());
 })
 , _holdTimer([=] {
 	if (_down == Id::Previous || _down == Id::Next) {
@@ -1741,6 +1717,10 @@ Screen::Screen(
 		updateControl(Id::Repeat);
 	}, lifetime());
 
+	_controller->session().data().savedMusic().idsChanged(
+	) | rpl::on_next([=] {
+		refreshSaved();
+	}, lifetime());
 	applyState(initial);
 	for (auto &spring : _selectShape) {
 		spring.jump(spring.target);
@@ -2553,9 +2533,14 @@ HistoryItem *Screen::currentItem() const {
 	return document ? document->owner().message(_id.contextId()) : nullptr;
 }
 
+bool Screen::supportsProfile() const {
+	const auto document = _id.audio();
+	return document && document->isMusicForProfile();
+}
+
 bool Screen::saved() const {
 	const auto document = _id.audio();
-	return document && document->owner().savedMusic().has(document);
+	return supportsProfile() && document->owner().savedMusic().has(document);
 }
 
 void Screen::applyState(const Media::Player::TrackState &state) {
@@ -2596,9 +2581,6 @@ void Screen::applyState(const Media::Player::TrackState &state) {
 	_playIcon.to(_playing ? 1. : 0.);
 	_pause.to(_playing ? 1. : 0.94);
 	_amplitude.to(_playing ? D(3.) : 0.);
-	const auto isSaved = saved();
-	_selectShape[int(Id::Profile)].to(isSaved ? 1. : 0.);
-	_selectContainer[int(Id::Profile)].to(isSaved ? 1. : 0.);
 	const auto speed = Core::App().settings().audioPlaybackSpeed(false);
 	const auto speedOn = std::abs(speed - 1.) > 0.01;
 	_selectShape[int(Id::Speed)].to(speedOn ? 1. : 0.);
@@ -2627,6 +2609,7 @@ void Screen::loadTrack(const AudioMsgId &id) {
 		_thumbs.clear();
 	}
 	_id = id;
+	refreshSaved();
 	_rhythmState = Rhythm::State();
 	_pulse = _impact = _drop = _surge = _bloom = 0.;
 	const auto document = id.audio();
@@ -3251,6 +3234,9 @@ QRectF Screen::rectOf(Id id) const {
 			button,
 			button);
 	case Id::Profile:
+		if (!supportsProfile()) {
+			return {};
+		}
 		return QRectF(
 			paneRight - button,
 			_g.titleTop + (S(50) - button) / 2,
@@ -3629,23 +3615,28 @@ void Screen::applySeek(float64 progress) {
 		_positionAt = crl::now();
 		updateLyricIndex(false);
 	}
-	_lastSeekApplied = crl::now();
 	update(progressRect());
 	if (_modeValue == 1) {
 		update(stageRect().toAlignedRect());
 	}
 }
 
+float64 Screen::rewindProgress() const {
+	return PlayerMotion::RewindProgress(
+		_rewindDirection,
+		_rewindPosition,
+		crl::now() - _rewindStarted,
+		_length);
+}
+
 void Screen::startRewind(int direction) {
 	if (_length <= 0) {
 		return;
 	}
+	_rewindPosition = shownPosition();
+	_rewindStarted = crl::now();
 	_rewindDirection = direction;
-	_rewindStarted = _rewindLast = crl::now();
-	_rewindProgress = Clamp01(float64(_position) / _length);
-	_seekValue = _rewindProgress;
-	_lastSeekApplied = 0;
-	_rewindTimer.callEach(kRewindTick);
+	_rewindTimer.callEach(kRewindAudioInterval);
 	ensureFrames();
 }
 
@@ -3653,9 +3644,12 @@ void Screen::stopRewind() {
 	if (!_rewindDirection) {
 		return;
 	}
+	const auto progress = rewindProgress();
 	_rewindDirection = 0;
 	_rewindTimer.cancel();
-	applySeek(_rewindProgress);
+	if (_length > 0) {
+		applySeek(progress);
+	}
 }
 
 void Screen::click(Id id) {
@@ -3665,7 +3659,7 @@ void Screen::click(Id id) {
 	switch (id) {
 	case Id::Collapse: close(); break;
 	case Id::More: showMoreMenu(); break;
-	case Id::Profile: toggleSaved(); break;
+	case Id::Profile: setSaved(!saved()); break;
 	case Id::Duration: _showRemaining = !_showRemaining; break;
 	case Id::Previous:
 		_prevIcon->animate([=] { updateControl(Id::Previous); }, 0, _prevIcon->framesCount() - 1);
@@ -3724,21 +3718,30 @@ void Screen::longPress(Id id) {
 	ensureFrames();
 }
 
-void Screen::toggleSaved() {
+void Screen::refreshSaved() {
+	if (_closing) {
+		return;
+	}
+	const auto target = saved() ? 1. : 0.;
+	const auto i = int(Id::Profile);
+	if (_selectContainer[i].target != target) {
+		_selectShape[i].to(target);
+		_selectContainer[i].to(target);
+		ensureFrames();
+	}
+}
+
+void Screen::setSaved(bool save) {
 	const auto document = _id.audio();
-	if (!document) {
+	if (!supportsProfile() || saved() == save) {
 		return;
 	}
 	auto &music = document->owner().savedMusic();
-	if (music.has(document)) {
-		music.remove(document);
-	} else {
+	if (save) {
 		music.save(document, Data::FileOrigin(_id.contextId()));
+	} else {
+		music.remove(document);
 	}
-	const auto isSaved = !_selectShape[int(Id::Profile)].target;
-	_selectShape[int(Id::Profile)].to(isSaved ? 1. : 0.);
-	_selectContainer[int(Id::Profile)].to(isSaved ? 1. : 0.);
-	ensureFrames();
 }
 
 void Screen::showMoreMenu() {
@@ -3768,19 +3771,27 @@ void Screen::showMoreMenu() {
 		_menu->addSeparator();
 		const auto controller = _controller;
 		const auto fullId = item->fullId();
-		const auto stillCurrent = [weak, fullId] {
-			return weak && !weak->_closing && weak->_id.contextId() == fullId;
+		const auto document = _id.audio();
+		const auto stillCurrent = [weak, fullId, document] {
+			return weak && !weak->_closing
+				&& weak->_id.contextId() == fullId
+				&& weak->_id.audio() == document;
 		};
-		_menu->addAction(
-			saved()
-				? Tr("Убрать из профиля", "Remove from profile")
-				: Tr("Сохранить в профиль", "Save to profile"),
-			[=] {
-				if (stillCurrent()) {
-					weak->toggleSaved();
-				}
-			},
-			&st::menuIconProfile);
+		if (supportsProfile()) {
+			// A paused track can be saved from another window while this
+			// menu is open. Honour the action the user actually clicked.
+			const auto remove = saved();
+			_menu->addAction(
+				remove
+					? Tr("Убрать из профиля", "Remove from profile")
+					: Tr("Сохранить в профиль", "Save to profile"),
+				[=] {
+					if (stillCurrent()) {
+						weak->setSaved(!remove);
+					}
+				},
+				&st::menuIconProfile);
+		}
 		_menu->addAction(
 			Tr("Переслать", "Forward"),
 			[=] {
@@ -4546,7 +4557,8 @@ void Screen::paintInfo(QPainter &p, const PlayerPalette &c) {
 	const auto mode = _g.landscape ? (_g.coverSize < S(64) ? 1. : 0.) : Clamp01(_mode.value);
 	const auto shift = (_g.compactCoverSize + S(16)) * mode;
 	const auto left = _g.paneLeft + S(20) + shift;
-	const auto width = int(_g.textWidth - shift);
+	const auto profile = rectOf(Id::Profile);
+	const auto width = int(_g.textWidth - shift) + (profile.isEmpty() ? S(48) : 0);
 	const auto titleFont = Font(20, true);
 	p.setPen(c.text);
 	p.setFont(titleFont->f);
@@ -4562,7 +4574,9 @@ void Screen::paintInfo(QPainter &p, const PlayerPalette &c) {
 		Qt::AlignLeft | Qt::AlignVCenter,
 		artistFont->elided(_artist, width));
 
-	const auto profile = rectOf(Id::Profile);
+	if (profile.isEmpty()) {
+		return;
+	}
 	paintButtonShape(p, Id::Profile, profile, c.text, QColor(), c.tonal, false, D(12.), D(12.));
 	const auto on = Clamp01(_selectContainer[int(Id::Profile)].value);
 	const auto ink = Mix(c.text, c.onTonal, on);
@@ -4579,7 +4593,9 @@ void Screen::paintSeek(QPainter &p, const PlayerPalette &c) {
 	const auto centerY = rect.bottom() - D(16.);
 	const auto from = rect.left() + D(2.);
 	const auto to = rect.right() - D(2.);
-	const auto progress = (_seeking || _rewindDirection)
+	const auto progress = _rewindDirection
+		? rewindProgress()
+		: _seeking
 		? _seekValue
 		: ((_length > 0) ? Clamp01(float64(shownPosition()) / _length) : 0.);
 	const auto x = Lerp(from, to, progress);
