@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/win/base_windows_winrt.h"
 #include "core/launcher.h"
 
+#include <QtCore/QFileInfo>
 #include <propvarutil.h>
 #include <propkey.h>
 
@@ -28,7 +29,7 @@ const PROPERTYKEY pkey_AppUserModel_ToastActivator = { { 0x9F4C2855, 0x9F79, 0x4
 #ifdef OS_WIN_STORE
 const WCHAR AppUserModelIdBase[] = L"AyuGram.AyuGramDesktop.Store";
 #else // OS_WIN_STORE
-const WCHAR AppUserModelIdBase[] = L"AyuGram.AyuGramDesktop";
+const WCHAR AppUserModelIdBase[] = L"HeartGram.HeartGramDesktop";
 #endif // OS_WIN_STORE
 
 } // namespace
@@ -213,7 +214,11 @@ void CleanupShortcut() {
 		return;
 	}
 
-	QString path = systemShortcutPath() + u"AyuGram.lnk"_q;
+	const auto folder = systemShortcutPath();
+	if (folder.isEmpty()) {
+		return;
+	}
+	const auto path = folder + u"HeartGram.lnk"_q;
 	std::wstring p = QDir::toNativeSeparators(path).toStdWString();
 
 	DWORD attributes = GetFileAttributes(p.c_str());
@@ -270,7 +275,8 @@ bool validateShortcutAt(const QString &path) {
 		return false;
 	}
 
-	if (GetUniqueFileId(szGotPath) != MyExecutablePathId()) {
+	const auto id = MyExecutablePathId();
+	if (!id || GetUniqueFileId(szGotPath) != id) {
 		return false;
 	}
 
@@ -345,10 +351,7 @@ bool checkInstalled(QString path = {}) {
 		}
 	}
 
-	const auto installed = u"AyuGram Desktop/AyuGram.lnk"_q;
-	const auto old = u"AyuGram for Windows/AyuGram.lnk"_q;
-	return validateShortcutAt(path + installed)
-		|| validateShortcutAt(path + old);
+	return validateShortcutAt(path + u"HeartGram Desktop/HeartGram.lnk"_q);
 }
 
 bool ValidateShortcut() {
@@ -358,7 +361,7 @@ bool ValidateShortcut() {
 	}
 
 	if (cAlphaVersion()) {
-		path += u"AyuGramAlpha.lnk"_q;
+		path += u"HeartGramAlpha.lnk"_q;
 		if (validateShortcutAt(path)) {
 			return true;
 		}
@@ -367,7 +370,17 @@ bool ValidateShortcut() {
 			return true;
 		}
 
-		path += u"AyuGram.lnk"_q;
+		const auto old = path + u"AyuGram.lnk"_q;
+		path += u"HeartGram.lnk"_q;
+		// Only migrate a Start menu link targeting this exact executable.
+		if (!QFile::exists(path) && QFile::exists(old)) {
+			const auto target = QDir::toNativeSeparators(QFileInfo(old).symLinkTarget());
+			const auto id = MyExecutablePathId();
+			if (id && !target.isEmpty()
+				&& GetUniqueFileId(target.toStdWString().c_str()) == id) {
+				QFile::rename(old, path);
+			}
+		}
 		if (validateShortcutAt(path)) {
 			return true;
 		}
@@ -384,6 +397,7 @@ bool ValidateShortcut() {
 		return false;
 	}
 
+	shellLink->SetDescription(L"HeartGram");
 	hr = shellLink->SetArguments(L"");
 	if (!SUCCEEDED(hr)) {
 		return false;
