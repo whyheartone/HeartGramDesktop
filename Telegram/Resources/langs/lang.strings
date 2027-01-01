@@ -9889,7 +9889,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_extera_title" = "exDesktop Settings";
 "lng_extera_categories" = "Categories";
-"lng_extera_bot_inbox" = "New messages to this bot will appear here. Telegram does not provide earlier chats.";
+"lng_extera_bot_inbox" = "Recent messages are saved on this computer from the first sign-in to this bot.";
 "lng_extera_bot_login" = "Log in as a bot";
 "lng_extera_bot_info" = "Use the token from @BotFather. Only use your own bot. Previous chats are unavailable.";
 "lng_extera_bot_token" = "Bot token";
@@ -10388,6 +10388,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_HideReactionsInPrivateChats" = "Private Chats";
 "ayu_QuickAdminShortcuts" = "Quick Admin Shortcuts";
 "ayu_DisableGreetingSticker" = "Disable Greeting Sticker";
+"ayu_AutoRunWidgets" = "Run HTML widgets automatically";
+"ayu_RunWidget" = "Run widget";
 "ayu_TranslationProvider" = "Translation Provider";
 "ayu_LinksHeader" = "Links";
 "ayu_LinksChannel" = "Channel";

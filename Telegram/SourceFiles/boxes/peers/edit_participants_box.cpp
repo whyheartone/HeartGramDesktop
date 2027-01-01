@@ -921,6 +921,11 @@ PeerData *ParticipantsAdditionalData::applyParticipant(
 		} else {
 			_memberRanks.remove(user);
 		}
+		if (const auto since = data.memberSince()) {
+			_memberSince[user] = since;
+		} else {
+			_memberSince.remove(user);
+		}
 	}
 	return result;
 }

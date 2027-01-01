@@ -13,6 +13,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "data/data_peer.h"
 
+#include "ayu/ayu_settings.h"
+
 namespace Api {
 namespace {
 
@@ -74,6 +76,9 @@ ReadMetrics::ReadMetrics(not_null<ApiWrap*> api)
 void ReadMetrics::add(
 		not_null<PeerData*> peer,
 		FinalizedReadMetric metric) {
+	if (!AyuSettings::ghost(&peer->session()).sendReadMessages()) {
+		return;
+	}
 	_pending[peer].push_back(metric);
 	if (!_timer.isActive()) {
 		_timer.callOnce(kSendTimeout);
@@ -174,6 +179,10 @@ void ReadMetrics::send() {
 void ReadMetrics::prune() {
 	const auto oldest = base::unixtime::now() - kMaxEventAge;
 	for (auto i = _pending.begin(); i != _pending.end();) {
+		if (!AyuSettings::ghost(&i->first->session()).sendReadMessages()) {
+			i = _pending.erase(i);
+			continue;
+		}
 		auto &list = i->second;
 		std::erase_if(list, [&](const FinalizedReadMetric &m) {
 			return (m.eventTime <= oldest);

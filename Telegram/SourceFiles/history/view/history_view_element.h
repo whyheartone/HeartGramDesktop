@@ -757,6 +757,7 @@ public:
 	[[nodiscard]] virtual bool isSignedAuthorElided() const;
 
 	virtual void itemDataChanged();
+	void refreshReactions();
 	void itemTextUpdated();
 	void blockquoteExpandChanged();
 
@@ -891,7 +892,6 @@ protected:
 	[[nodiscard]] bool setBubbleless(bool bubbleless);
 
 	void setupReactions(Element *replacing);
-	void refreshReactions();
 	bool updateReactions();
 
 	std::unique_ptr<Reactions::InlineList> _reactions;

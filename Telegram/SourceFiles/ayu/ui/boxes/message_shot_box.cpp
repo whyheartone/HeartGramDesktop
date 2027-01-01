@@ -5,6 +5,7 @@
 //
 // Copyright @Radolyn, 2026
 #include "ayu/ui/boxes/message_shot_box.h"
+#include "window/window_session_controller.h"
 
 #include "lang_auto.h"
 #include "ayu/ayu_settings.h"
@@ -291,7 +292,7 @@ void MessageShotBox::setupContent() {
 				},
 				content->lifetime());
 
-			Ui::show(std::move(box), Ui::LayerOption::KeepOther);
+			_config.controller->show(std::move(box), Ui::LayerOption::KeepOther);
 		});
 	AddButtonWithIcon(
 		content,

@@ -12026,6 +12026,7 @@ void HistoryWidget::messageShotSelected() {
 
 	AyuFeatures::MessageShot::Wrapper(
 		_list.data(),
+		controller(),
 		[=] { clearSelected(); });
 }
 

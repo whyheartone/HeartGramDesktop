@@ -45,6 +45,9 @@ QColor makeDefaultBackgroundColor();
 void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage&,bool)>& callback);
 
 void Wrapper(not_null<HistoryView::ListWidget*> widget, Fn<void()> clearSelected);
-void Wrapper(not_null<HistoryInner*> widget, Fn<void()> clearSelected);
+void Wrapper(
+		not_null<HistoryInner*> widget,
+		not_null<Window::SessionController*> controller,
+		Fn<void()> clearSelected);
 
 }

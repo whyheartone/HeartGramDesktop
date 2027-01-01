@@ -27,13 +27,13 @@
 #include "base/call_delayed.h"
 #include "base/random.h"
 #include "base/unixtime.h"
-#include "core/mime_type.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_forum_topic.h"
 #include "data/data_search_controller.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_key.h"
 #include "history/history.h"
 #include "history/history_item_components.h"
 #include "history/view/history_view_context_menu.h"
@@ -367,21 +367,75 @@ void AddJumpToBeginningAction(PeerData *peerData,
 	}
 
 	const auto controller = sessionController;
-	const auto jumpToDate = [=](auto history, auto callback)
+	const auto requestFirstMessage = [=](
+			not_null<PeerData*> peer,
+			MsgId rootId,
+			Fn<void(MsgId)> done)
 	{
+		const auto handle = [=](const MTPmessages_Messages &result) {
+			auto first = MsgId();
+			result.match([](const MTPDmessages_messagesNotModified &) {
+			}, [&](const auto &data) {
+				for (const auto &message : data.vmessages().v) {
+					const auto id = IdFromMessage(message);
+					if (message.type() != mtpc_messageEmpty
+						&& (!first || id < first)) {
+						first = id;
+					}
+				}
+			});
+			done(first);
+		};
+		const auto fail = [=](const MTP::Error &) {
+			done(MsgId());
+		};
+		auto &api = controller->session().api();
+		if (rootId) {
+			api.request(MTPmessages_GetReplies(
+				peer->input(),
+				MTP_int(rootId),
+				MTP_int(1), // offset_id
+				MTP_int(0), // offset_date
+				MTP_int(-100), // add_offset
+				MTP_int(100),
+				MTP_int(0), // max_id
+				MTP_int(0), // min_id
+				MTP_long(0) // hash
+			)).done(crl::guard(controller, handle)
+			).fail(crl::guard(controller, fail)).send();
+		} else {
+			api.request(MTPmessages_GetHistory(
+				peer->input(),
+				MTP_int(1), // offset_id
+				MTP_int(0), // offset_date
+				MTP_int(-100), // add_offset
+				MTP_int(100),
+				MTP_int(0), // max_id
+				MTP_int(0), // min_id
+				MTP_long(0) // hash
+			)).done(crl::guard(controller, handle)
+			).fail(crl::guard(controller, fail)).send();
+		}
+	};
+
+	const auto jumpToDate = [=](Dialogs::Key key, auto callback)
+	{
+		const auto rootId = key.topic() ? key.topic()->rootId() : MsgId();
 		const auto weak = base::make_weak(controller);
 		controller->session().api().resolveJumpToDate(
-			history,
+			key,
 			QDate(2013, 8, 1),
 			[=](not_null<PeerData*> peer, MsgId id)
 			{
-				if (weak.get()) {
-					// API returns 0 if message "Channel created" (ID: 1) was deleted, which scrolls to the bottom
-					if (id.bare == 0) {
-						id = MsgId(2);
-					}
+				if (!weak.get()) {
+					return;
+				} else if (id) {
 					callback(peer, id);
+					return;
 				}
+				requestFirstMessage(peer, rootId, [=](MsgId first) {
+					callback(peer, first);
+				});
 			});
 	};
 
@@ -759,13 +813,11 @@ void AddMessageDetailsAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 				}
 
 				if (!mediaMime.isEmpty()) {
-					const auto mime = Core::MimeTypeForName(mediaMime);
-
 					menu2->addAction(Ui::ContextActionWithSubText(
 						menu2->menu(),
 						st::menuIconShowAll,
 						tr::ayu_MessageDetailsMimeTypePC(tr::now),
-						mime.name()
+						mediaMime
 					));
 				}
 

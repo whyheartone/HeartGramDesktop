@@ -27,6 +27,7 @@
 #include "history/view/history_view_element.h"
 #include "history/view/media/history_view_media.h"
 #include "main/main_session.h"
+#include "mainwindow.h"
 #include "styles/style_ayu_styles.h"
 #include "styles/style_chat.h"
 #include "styles/style_layers.h"
@@ -35,6 +36,7 @@
 #include "ui/effects/path_shift_gradient.h"
 #include "ui/layers/box_content.h"
 #include "window/section_widget.h"
+#include "window/window_session_controller.h"
 #include "window/themes/window_theme.h"
 
 namespace AyuFeatures::MessageShot {
@@ -303,13 +305,21 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 		}
 	}
 
+	const auto boxSkip = st::boxPadding.left() + st::boxPadding.right();
+	const auto shotWidth = std::clamp(
+		controller->widget()->width()
+			- boxSkip * 4
+			- st::messageShotPadding * 2,
+		st::msgMinWidth,
+		st::msgMaxWidth + boxSkip);
+
 	const auto showBackground = AyuSettings::getInstance().messageShotSettings().showBackground();
 	auto render = [=, messages = std::move(messages), delegate = std::move(delegate)](bool final)
 	{
 		takingShot = true;
 
 		// calculate the size of the image
-		int width = st::msgMaxWidth + (st::boxPadding.left() + st::boxPadding.right());
+		int width = shotWidth;
 		int height = 0;
 
 		for (int i = 0; i < messages.size(); i++) {
@@ -495,12 +505,13 @@ void ShowMessageShotBox(
 	{
 		if (raw->tookShot()) clearSelected();
 	}, raw->lifetime());
-	Ui::show(std::move(box));
+	controller->show(std::move(box));
 }
 
 template <typename Widget, typename GetIds>
 void WrapperImpl(
 		not_null<Widget*> widget,
+		not_null<Window::SessionController*> controller,
 		GetIds getIds,
 		Fn<void()> clearSelected) {
 	const auto items = getIds(widget);
@@ -509,16 +520,11 @@ void WrapperImpl(
 	}
 
 	const auto session = &widget->session();
-	const auto controller = widget->session().tryResolveWindow();
-	if (!controller) {
-		return;
-	}
-
 	ShowMessageShotBox(
 		[=](const auto item) { return session->data().message(item); },
 		controller,
 		items,
-		std::move(clearSelected));
+		crl::guard(widget, std::move(clearSelected)));
 }
 
 }
@@ -526,13 +532,18 @@ void WrapperImpl(
 void Wrapper(not_null<HistoryView::ListWidget*> widget, Fn<void()> clearSelected) {
 	WrapperImpl(
 		widget,
+		widget->controller(),
 		[](const auto widget) { return widget->getSelectedIds(); },
 		std::move(clearSelected));
 }
 
-void Wrapper(not_null<HistoryInner*> widget, Fn<void()> clearSelected) {
+void Wrapper(
+		not_null<HistoryInner*> widget,
+		not_null<Window::SessionController*> controller,
+		Fn<void()> clearSelected) {
 	WrapperImpl(
 		widget,
+		controller,
 		[](const auto widget) { return widget->getSelectedItems(); },
 		std::move(clearSelected));
 }
