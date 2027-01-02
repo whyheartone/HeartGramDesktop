@@ -159,6 +159,25 @@ private:
 	return image;
 }
 
+[[nodiscard]] QImage PrepareGlassBead() {
+	auto image = QImage(24, 24, QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	auto p = QPainter(&image);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	auto lens = QLinearGradient(12., 1., 12., 23.);
+	lens.setColorAt(0., QColor(9, 23, 39, 130));
+	lens.setColorAt(.55, QColor(22, 42, 64, 18));
+	lens.setColorAt(.88, QColor(213, 237, 255, 117));
+	lens.setColorAt(1., QColor(19, 38, 57, 118));
+	p.setBrush(lens);
+	p.drawEllipse(QRectF(1., 1., 22., 22.));
+	p.setBrush(QColor(246, 252, 255, 205));
+	p.drawEllipse(QRectF(5., 4., 7., 4.));
+	p.end();
+	return image;
+}
+
 [[nodiscard]] QImage PrepareFirefly() {
 	auto image = QImage(48, 48, QImage::Format_ARGB32_Premultiplied);
 	auto glow = QRadialGradient(QPointF(24., 24.), 24.);
@@ -285,6 +304,14 @@ void WallpaperSnow::layout(QRect canvas) {
 					.intersected(clip));
 			}
 		}
+		for (const auto &bead : _rain->beads()) {
+			auto bounds = bead.body;
+			if (!bead.trail.isNull()) {
+				bounds = bounds.united(QRectF(bead.trail.p1(), bead.trail.p2())
+					.normalized().adjusted(-unit, -unit, unit, unit));
+			}
+			area.add(bounds.toAlignedRect().adjusted(-1, -1, 1, 1).intersected(clip));
+		}
 		_area = area.combined();
 		return;
 	}
@@ -344,6 +371,7 @@ void WallpaperSnow::stop() {
 		return;
 	}
 	_kind = 0;
+	_lens.reset();
 	_animation.stop();
 	_seasonTimer.stop();
 	_painted = false;
@@ -356,7 +384,8 @@ void WallpaperSnow::paint(
 		bool paused,
 		int kind,
 		const Extera::Seasonal::Profiles &profiles,
-		bool list) {
+		bool list,
+		const RainSource *source) {
 	// Resolve once per local day, including when animations are paused.
 	// An obscured host can wait until its next paint to rearm the timer.
 	if (kind == Extera::Seasonal::kAuto) {
@@ -390,9 +419,11 @@ void WallpaperSnow::paint(
 		_kind = kind;
 		_flakes.clear();
 		_rain.reset();
+		_lens.reset();
 		_streaks.clear();
 		if (kind == Extera::Seasonal::kRain) {
 			_rain = std::make_unique<WallpaperRain>();
+			_sprites[0] = PrepareGlassBead();
 		} else if (kind == 1) {
 			_sprites[0] = PrepareSnowflake(QColor(246, 250, 255), true);
 		} else if (kind == 4) {
@@ -447,6 +478,22 @@ void WallpaperSnow::paint(
 				p.drawImage(QPointF(std::min(line.x1(), line.x2()) - pad, line.y1() - pad), streak);
 			}
 		}
+		if (source && !source->frame.isNull()) {
+			if (!_lens) {
+				_lens = std::make_unique<RainLens>();
+			}
+			_lens->paint(p, *_rain, *source);
+		}
+		const auto opacity = p.opacity();
+		p.setPen(QPen(QColor(205, 231, 255, 50), 1.4 * unit, Qt::SolidLine, Qt::RoundCap));
+		for (const auto &bead : _rain->beads()) {
+			p.setOpacity(opacity * bead.opacity);
+			if (!bead.trail.isNull()) {
+				p.drawLine(bead.trail);
+			}
+			p.drawImage(bead.body, _sprites[0]);
+		}
+		p.setOpacity(opacity);
 	} else if (kind == 1) {
 		p.setPen(QPen(QColor(16, 33, 54, 112), style::ConvertScaleExact(0.8)));
 		p.setBrush(QColor(246, 250, 255));

@@ -3,6 +3,7 @@
 #include "extera/extera_config.h"
 #include "extera/extera_text.h"
 #include "ui/effects/animations.h"
+#include "ui/effects/rain_lens.h"
 #include "ui/power_saving.h"
 #include "ui/toast/toast.h"
 
@@ -123,7 +124,7 @@ QBrush ChatWallpaper::solid(QColor color) {
 	return _solid;
 }
 
-bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
+bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused, Ui::RainSource *rain) {
 	using namespace Media::Clip;
 	if (!_host || _path.isEmpty() || fill.isEmpty() || _reader.isBad()) {
 		return false;
@@ -198,6 +199,9 @@ bool ChatWallpaper::paintVideo(QPainter &p, QSize fill, bool paused) {
 	const auto crop = fill.scaled(_frame.size(), Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
 	auto source = QRect(QPoint(), crop);
 	source.moveCenter(_frame.rect().center());
+	if (rain) {
+		*rain = { _frame, source, QRect(QPoint(), fill) };
+	}
 	p.save();
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
 	p.drawImage(QRect(QPoint(), fill), _frame, source);

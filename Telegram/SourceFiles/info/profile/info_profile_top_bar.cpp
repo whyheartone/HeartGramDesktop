@@ -2308,7 +2308,10 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 	const auto botVerifyWidget = _botVerify ? _botVerify->widget() : nullptr;
 	const auto exteraWidget = _exteraBadge ? _exteraBadge->widget() : nullptr;
 	const auto projectWidget = _projectBadge->widget();
-	auto badgesWidth = 0;
+	const auto statusGap = (badgeWidget && !verifiedWidget && (exteraWidget || projectWidget))
+		? style::ConvertScale(2)
+		: 0;
+	auto badgesWidth = statusGap;
 	if (verifiedWidget) {
 		badgesWidth += verifiedWidget->width();
 	}
@@ -2345,7 +2348,7 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 	const auto badgeBottom = titleTop + _title->height();
 	const auto margins = LargeCustomEmojiMargins();
 
-	auto totalElementsWidth = _title->width();
+	auto totalElementsWidth = _title->width() + statusGap;
 	const auto botVerifySkip = botVerifyWidget
 		? botVerifyWidget->width() + st::infoVerifiedCheckPosition.x()
 		: 0;
@@ -2391,7 +2394,7 @@ void TopBar::updateTitlePosition(float64 progressCurrent) {
 			badgeBottom);
 	}
 	if (_exteraBadge) {
-		const auto exteraBadgeLeft = badgeLeft
+		const auto exteraBadgeLeft = badgeLeft + statusGap
 			+ (badgeWidget ? badgeWidget->width() : 0)
 			+ (badgeWidget || verifiedWidget ? st::infoVerifiedCheckPosition.x() : 0)
 			+ (verifiedWidget ? verifiedWidget->width() : 0);

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "extera/extera_seasonal.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/wallpaper_motion.h"
+#include "ui/effects/rain_lens.h"
 
 #include <memory>
 #include <QtCore/QTimer>
@@ -28,7 +29,8 @@ public:
 		bool paused,
 		int kind,
 		const Extera::Seasonal::Profiles &profiles,
-		bool list = false);
+		bool list = false,
+		const RainSource *source = nullptr);
 	void stop();
 
 private:
@@ -54,6 +56,7 @@ private:
 	int _spread = 80;
 	float64 _slope = 0.;
 	std::unique_ptr<WallpaperRain> _rain;
+	std::unique_ptr<RainLens> _lens;
 	std::vector<QImage> _streaks;
 	double _streakUnit = 0.;
 	double _streakRatio = 0.;

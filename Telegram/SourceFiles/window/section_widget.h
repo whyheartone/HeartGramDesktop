@@ -46,6 +46,7 @@ namespace Ui {
 class LayerWidget;
 class ChatTheme;
 class WallpaperSnow;
+struct RainSource;
 } // namespace Ui
 
 namespace Extera {
@@ -100,6 +101,7 @@ private:
 	const not_null<SessionController*> _controller;
 	Extera::ChatWallpaper *_wallpaper = nullptr;
 	Ui::WallpaperSnow *_wallpaperSnow = nullptr;
+	Ui::RainSource *_rainSource = nullptr;
 
 };
 
@@ -289,7 +291,8 @@ public:
 		QSize fill,
 		QRect clip,
 		bool paused = false,
-		Extera::ChatWallpaper *wallpaper = nullptr);
+		Extera::ChatWallpaper *wallpaper = nullptr,
+		Ui::RainSource *rain = nullptr);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;

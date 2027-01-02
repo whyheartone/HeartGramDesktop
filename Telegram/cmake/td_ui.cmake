@@ -703,6 +703,9 @@ PRIVATE
     ui/effects/shake_animation.h
     ui/effects/snowflakes.cpp
     ui/effects/wallpaper_motion.h
+    ui/effects/rain_glass.h
+    ui/effects/rain_lens.cpp
+    ui/effects/rain_lens.h
     ui/effects/snowflakes.h
     ui/effects/star_burst.cpp
     ui/effects/star_burst.h

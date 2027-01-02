@@ -293,8 +293,13 @@ void AbstractSectionWidget::setupFallingOverlay(
 					|| config.weakDevice();
 				auto p = QPainter(layer);
 				p.setOpacity(0.7);
+				auto rain = Ui::RainSource();
+				if (!chatList && _rainSource) {
+					rain = *_rainSource;
+					rain.target.translate(-layer->mapTo(this, QPoint()));
+				}
 				particles->paint(p, paused, config.wallpaperEffect(),
-					config.particles(), chatList);
+					config.particles(), chatList, &rain);
 			}, layer->lifetime());
 		}
 		if (_fallingOverlay) {
@@ -498,7 +503,20 @@ void SectionWidget::PaintBackground(
 		}
 		wallpaper->configure(video);
 	}
-	PaintBackground(p, theme, fill, clip, paused, wallpaper);
+	Ui::RainSource *rain = nullptr;
+	if (section && config.wallpaperEffect() == Extera::Seasonal::kRain) {
+		auto &source = section->_rainSource;
+		if (!source) {
+			source = section->lifetime().make_state<Ui::RainSource>();
+		}
+		rain = source;
+	} else if (section && section->_rainSource) {
+		*section->_rainSource = {};
+	}
+	PaintBackground(p, theme, fill, clip, paused, wallpaper, rain);
+	if (rain) {
+		rain->target.translate(0, fromy);
+	}
 	if (section && config.wallpaperEffect()
 			&& (!section->_fallingOverlay || !section->_fallingOverlay->isVisibleTo(section))) {
 		auto &snow = section->_wallpaperSnow;
@@ -518,7 +536,7 @@ void SectionWidget::PaintBackground(
 		}
 		p.translate(0, -fromy);
 		snow->paint(p, section->controller()->wallpaperParticlesPaused() || config.weakDevice(),
-			config.wallpaperEffect(), config.particles());
+			config.wallpaperEffect(), config.particles(), false, rain);
 	} else if (section && section->_wallpaperSnow) {
 		section->_wallpaperSnow->stop();
 	}
@@ -530,7 +548,11 @@ void SectionWidget::PaintBackground(
 		QSize fill,
 		QRect clip,
 		bool paused,
-		Extera::ChatWallpaper *wallpaper) {
+		Extera::ChatWallpaper *wallpaper,
+		Ui::RainSource *rain) {
+	if (rain) {
+		*rain = {};
+	}
 	if (fill.isEmpty() || clip.isEmpty()) {
 		return;
 	}
@@ -545,10 +567,14 @@ void SectionWidget::PaintBackground(
 				config.wallpaperDim(),
 				config.wallpaperTint());
 			const auto &c = overlay.color;
-			p.fillRect(clip, QColor(c.r, c.g, c.b, overlay.alpha));
+			const auto tint = QColor(c.r, c.g, c.b, overlay.alpha);
+			p.fillRect(clip, tint);
+			if (rain) {
+				rain->tint = tint;
+			}
 		}
 	});
-	if (wallpaper && wallpaper->paintVideo(p, fill, paused)) {
+	if (wallpaper && wallpaper->paintVideo(p, fill, paused, rain)) {
 		return;
 	}
 	const auto &background = theme->background();
@@ -602,6 +628,9 @@ void SectionWidget::PaintBackground(
 			p.fillRect(to, Qt::black);
 		} else if (cache.area == fill) {
 			p.drawPixmap(to, pixmap);
+			if (rain && &cache == &state.now && !pixmap.isNull()) {
+				*rain = { pixmap.toImage(), pixmap.rect(), to };
+			}
 			if (background.giftId && !cache.giftArea.isEmpty()) {
 				paintGift(cache.giftArea.translated(to.topLeft()));
 			}
@@ -688,6 +717,9 @@ void SectionWidget::PaintBackground(
 			fill,
 			prepared.size());
 		p.drawImage(rects.to, prepared, rects.from);
+		if (rain) {
+			*rain = { prepared, rects.from, rects.to };
+		}
 	}
 }
 

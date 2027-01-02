@@ -2093,19 +2093,21 @@ void BindThemeSample(
 			return monet ? SampleColor(palette, QByteArray(name), fallback->c) : fallback->c;
 		};
 		p.fillRect(frame, tone("windowBg", st::windowBg));
+		auto rain = Ui::RainSource();
 		if (theme) {
 			if (wallpaper) {
 				wallpaper->configure(true);
 			}
 			Window::SectionWidget::PaintBackground(
-				p, theme.get(), frame.size(), frame, !wallpaper, wallpaper);
+				p, theme.get(), frame.size(), frame, !wallpaper, wallpaper,
+				snow && Config().wallpaperEffect() == Extera::Seasonal::kRain ? &rain : nullptr);
 		}
 		if (snow) {
 			if (strip && theme) {
 				strip->sample(wallpaper->poster(), theme.get(), frame.size());
 			}
 			snow->paint(p, Config().weakDevice(),
-				Config().wallpaperEffect(), Config().particles());
+				Config().wallpaperEffect(), Config().particles(), false, &rain);
 			return;
 		}
 		const auto pad = style::ConvertScale(10);

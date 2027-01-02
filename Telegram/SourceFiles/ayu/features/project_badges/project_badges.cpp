@@ -1321,7 +1321,7 @@ void ShowAbout(
 	const auto level = LevelName(i->second.kind, i->second.owner);
 	const auto custom = data.customText.find(key);
 	const auto hasCustom = (custom != end(data.customText))
-		&& !custom->second.isEmpty();
+		&& !custom->second.trimmed().isEmpty();
 	const auto levelProject = [&] {
 		if (const auto e = data.extraProject.find(key);
 			e != data.extraProject.end()) {
@@ -1371,7 +1371,7 @@ void ShowAbout(
 		peer->name(), levelProject, number);
 	const auto emoji = EmojiIdFor(RefFor(key, i->second));
 	const auto editText = Extera::Text(u"Изменить"_q, u"Edit"_q);
-	if (i->second.kind == Kind::Supporter && !i->second.owner) {
+	if (i->second.kind == Kind::Supporter && !i->second.owner && !hasCustom) {
 		if (!editable && buttons.empty()) {
 			ShowSupport(controller, nullptr);
 			return;

@@ -8,6 +8,8 @@
 #include <QtGui/QBrush>
 #include <QtGui/QPixmap>
 
+namespace Ui { struct RainSource; }
+
 namespace Extera {
 
 // The window owns the shared video. Previews and static filters are independent.
@@ -17,7 +19,7 @@ public:
 
 	void setHost(not_null<QWidget*> host);
 	void configure(bool allowVideo);
-	bool paintVideo(QPainter &p, QSize fill, bool paused);
+	bool paintVideo(QPainter &p, QSize fill, bool paused, Ui::RainSource *rain = nullptr);
 	[[nodiscard]] const QImage &poster() const { return _poster; }
 	[[nodiscard]] bool filtering() const { return bool(_filter); }
 	[[nodiscard]] const QPixmap &filtered(

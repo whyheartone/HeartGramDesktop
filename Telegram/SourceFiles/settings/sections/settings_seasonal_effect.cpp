@@ -98,10 +98,12 @@ void BindPreview(
 		p.fillRect(frame, st::windowBg->c);
 		// Freeze the background frame, not the particles, for video wallpapers.
 		wallpaper->configure(true);
+		auto rain = Ui::RainSource();
 		Window::SectionWidget::PaintBackground(
-			p, theme.get(), frame.size(), frame, true, wallpaper);
+			p, theme.get(), frame.size(), frame, true, wallpaper,
+			draft->kind == Extera::Seasonal::kRain ? &rain : nullptr);
 		particles->paint(p, Extera::Config::Instance().weakDevice(),
-			draft->kind, draft->profiles, draft->list);
+			draft->kind, draft->profiles, draft->list, &rain);
 		const auto badge = [&](const QString &text, bool right) {
 			const auto w = st::normalFont->width(text) + 2 * radius;
 			const auto area = QRect(right ? frame.width() - w - radius : radius,

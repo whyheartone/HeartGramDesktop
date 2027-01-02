@@ -54,6 +54,7 @@ void CheckMotion() {
 		clock.advance(frame * 7, (frame - 1) * 7, 100);
 		newChat.layout(clock, field, slope, -72);
 		assert(newChat.lines() == oldChat.lines());
+		assert(newChat.beads() == oldChat.beads());
 		assert(clock.elapsed() == frame * 7);
 		assert(oldChat.lines()[0].data() == buffer);
 	}
@@ -89,6 +90,29 @@ void CheckMotion() {
 	assert(clock.distance(0, 640., .5, 50.) == snow);
 }
 
+void CheckGlass() {
+	using Drop = Ui::RainGlass::Drop;
+	auto a = Drop{ QPointF(0., 0.), QPointF(4., 8.), 9. };
+	auto b = Drop{ QPointF(2., 4.), QPointF(0., 4.), 3. };
+	a.absorb(b);
+	assert(a.mass == 12. && !b.mass && a.velocity == QPointF(3., 7.));
+	assert(a.pos == QPointF(.5, 1.));
+	auto glass = Ui::RainGlass();
+	auto trail = false;
+	auto merged = false;
+	auto still = false;
+	for (auto tick = 0; tick <= 600; ++tick) {
+		glass.advance(tick * 16., QSizeF(480, 360), 80, .2, .8);
+		for (const auto &drop : glass.drops()) {
+			assert(drop.mass >= 0. && drop.mass <= 121.);
+			trail |= drop.trail > 5.;
+			merged |= drop.mass > 40.;
+			still |= drop.age > 1. && !drop.velocity.y();
+		}
+	}
+	assert(merged && trail && still);
+}
+
 void CheckBounds() {
 	auto clock = Ui::WallpaperMotion();
 	auto rain = Ui::WallpaperRain();
@@ -104,6 +128,11 @@ void CheckBounds() {
 							clock.advance(frame * 19, (frame - 1) * 19, 200);
 							rain.layout(clock, field, slope, 0);
 							const auto pad = unit * 26.;
+							assert(rain.beads().size() <= 128);
+							for (const auto &bead : rain.beads()) {
+								assert(bead.opacity >= 0. && bead.opacity <= 1.);
+								assert(bead.body.isValid() && bead.trail.length() <= 56. * unit);
+							}
 							for (const auto &lines : rain.lines()) {
 								assert(!lines.empty() && lines.size() <= 128);
 								for (const auto &line : lines) {
@@ -128,6 +157,7 @@ void CheckBounds() {
 int main() {
 	CheckSettings();
 	CheckMotion();
+	CheckGlass();
 	CheckBounds();
 	std::puts("Seasons, motion, density, bounds and shared chat timeline passed.");
 }

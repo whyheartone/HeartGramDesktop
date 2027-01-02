@@ -1,7 +1,9 @@
 #pragma once
 
+#include "rain_glass.h"
 #include <QtCore/QLineF>
 #include <QtCore/QSize>
+#include <QtCore/QRectF>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,6 +32,7 @@ public:
 		}
 		return sample(_travel[index], span, phase, rate);
 	}
+	RainGlass glass;
 	static constexpr auto kRainVariants = 8;
 	struct Offset {
 		double distance;
@@ -79,6 +82,17 @@ public:
 	static constexpr auto kVariants = WallpaperMotion::kRainVariants;
 	static constexpr auto kLayers = 3;
 
+	struct Bead {
+		QRectF body;
+		QLineF trail;
+		double opacity;
+		bool operator==(const Bead &) const = default;
+	};
+
+	[[nodiscard]] const auto &beads() const {
+		return _beads;
+	}
+
 	// Neighbours at low spread travel together. Extra density never changes
 	// the trajectory of a drop that was already on screen.
 	void layout(WallpaperMotion &motion, Field field, double slope, int top) {
@@ -87,6 +101,7 @@ public:
 		}
 		const auto middle = 0.5 * field.size.height();
 		const auto t = motion.elapsed() / 1000.;
+		layoutGlass(motion, top, slope);
 		const auto gust = field.unit * (std::sin(t * .87) + .43 * std::sin(t * 1.91));
 		for (auto layer = 0; layer != kLayers; ++layer) {
 			auto offsets = std::array<WallpaperMotion::Offset, kVariants>();
@@ -181,6 +196,33 @@ private:
 		}
 	}
 
+	void layoutGlass(WallpaperMotion &motion, int top, double slope) {
+		const auto unit = _field.unit;
+		const auto count = int(_seeds.back().size()) * 2;
+		motion.glass.advance(motion.elapsed(), QSizeF(_field.size) / unit,
+			count, slope, _field.spread / 100.);
+		_beads.clear();
+		_beads.reserve(count);
+		for (const auto &drop : motion.glass.drops()) {
+			if (!drop.mass) {
+				continue;
+			}
+			const auto center = drop.pos * unit + QPointF(0., top);
+			const auto r = unit * std::sqrt(drop.mass);
+			const auto speed = drop.velocity.y();
+			const auto h = r * (1. + .65 * std::atan(speed / 170.));
+			const auto tail = speed > 0.
+				? center - drop.velocity * (drop.trail * unit / speed)
+				: center;
+			_beads.push_back({
+				QRectF(center.x() - r, center.y() - h, 2 * r, 2 * h),
+				QLineF(tail, center),
+				std::min({ .92, drop.age * 5., drop.mass - .5 }),
+			});
+		}
+	}
+
+	std::vector<Bead> _beads;
 	Field _field;
 	double _margin = 0.;
 	double _span = 0.;
