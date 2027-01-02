@@ -151,7 +151,7 @@ bool Captions::useCloud(const std::vector<Speech::Recognizer::Unit> &words) {
 	}
 	// Keep the timed track only while this video is open, including seeks.
 	auto local = std::exchange(_spoken, Track());
-	append(0, 0, Streaming::kDurationMax, words);
+	append(0, 0, Media::kDurationMax, words);
 	if (_spoken.empty()) {
 		_spoken = std::move(local);
 		return false;
@@ -326,7 +326,7 @@ void Captions::append(
 			_spoken[j].text = text;
 		}
 	}
-	if (till != Streaming::kDurationMax && _spoken.size() > 6000) {
+	if (till != Media::kDurationMax && _spoken.size() > 6000) {
 		_spoken.erase(_spoken.begin(), _spoken.begin() + 1000);
 	}
 }
