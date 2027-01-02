@@ -21,6 +21,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_dialogs.h"
 
+#include <algorithm>
+
 // AyuGram includes
 #include "ayu/ayu_settings.h"
 #include "extera/extera_config.h"
@@ -569,11 +571,21 @@ int PeerBadge::drawProjectBadge(
 			Data::EmojiStatusCustomId(statusId),
 			descriptor.customEmojiRepaint);
 	}
+	// A long name can clamp the two icons independently to the row edge.
+	auto left = iconx - 4 * _projectStatus->skip;
+	if (descriptor.compactProjectGap && !afterExtera) {
+		const auto status = emojiStatusRect();
+		if (!status.isEmpty()) {
+			const auto gap = left - status.x() - status.width();
+			const auto step = style::ConvertScale(2);
+			left -= std::clamp(gap - step, 0, step);
+		}
+	}
 	_projectStatus->emoji->paint(p, {
 		.textColor = (*descriptor.premiumFg)->c,
 		.now = descriptor.now,
 		.position = QPoint(
-			iconx - 4 * _projectStatus->skip,
+			left,
 			rectForName.y() + _projectStatus->skip),
 		.paused = descriptor.paused || On(PowerSaving::kEmojiStatus),
 	});

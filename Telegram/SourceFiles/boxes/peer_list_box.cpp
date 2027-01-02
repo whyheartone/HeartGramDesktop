@@ -958,6 +958,7 @@ int PeerListRow::paintNameIconGetWidth(
 		.customEmojiRepaint = repaint,
 		.now = now,
 		.paused = false,
+		.compactProjectGap = true,
 	});
 	_statusIconRect = _badge.emojiStatusRect();
 	return width;
