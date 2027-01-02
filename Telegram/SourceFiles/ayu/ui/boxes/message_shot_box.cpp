@@ -33,7 +33,9 @@
 #include <memory>
 #include <QClipboard>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QImageWriter>
 #include <QSaveFile>
 
 MessageShotBox::MessageShotBox(
@@ -404,10 +406,13 @@ void MessageShotBox::setupContent() {
 	AddSkip(content);
 
 	const auto exporting = content->lifetime().make_state<bool>(false);
-	const auto finish = [=](const QString &error) {
+	const auto resetExport = [=] {
 		*exporting = false;
 		showLoading(false);
 		content->setEnabled(true);
+	};
+	const auto finish = [=](const QString &error) {
+		resetExport();
 		if (!error.isEmpty()) {
 			showToast(error);
 			return;
@@ -415,7 +420,7 @@ void MessageShotBox::setupContent() {
 		_tookShot = true;
 		closeBox();
 	};
-	const auto exportShot = [=](const QString &path) {
+	const auto exportShot = [=](bool copy) {
 		*exporting = true;
 		showLoading(true);
 		content->setEnabled(false);
@@ -426,14 +431,47 @@ void MessageShotBox::setupContent() {
 			}
 			if (image.isNull()) {
 				finish(tr::ayu_MessageShotRenderFailed(tr::now));
-			} else if (path.isEmpty()) {
+			} else if (copy) {
 				QGuiApplication::clipboard()->setImage(image);
 				finish(QString());
 			} else {
+				// Check the final crop, not the lower-resolution preview.
+				const auto webp = (image.width() <= 16383)
+					&& (image.height() <= 16383)
+					&& QImageWriter::supportedImageFormats().contains("webp");
+				const auto suffix = webp ? u".webp"_q : u".png"_q;
+				auto path = QString();
+				do {
+					path = QFileDialog::getSaveFileName(
+						this,
+						tr::lng_save_file(tr::now),
+						path,
+						webp ? u"WebP (*.webp)"_q : u"PNG (*.png)"_q);
+					if (!weak) {
+						return;
+					} else if (path.isEmpty()) {
+						resetExport();
+						return;
+					} else if (path.endsWith(suffix, Qt::CaseInsensitive)) {
+						break;
+					}
+					const auto ext = QFileInfo(path).suffix().toLower();
+					if (ext == u"png"_q || ext == u"webp"_q) {
+						path.chop(ext.size() + 1);
+					}
+					path += suffix;
+					// The dialog only confirmed overwriting the original path.
+				} while (QFileInfo::exists(path));
 				crl::async([=] {
 					auto file = QSaveFile(path);
+					auto writer = QImageWriter(&file, webp ? "webp" : "png");
+					if (webp) {
+						writer.setQuality(100); // Qt WebP lossless mode.
+					} else {
+						writer.setCompression(100);
+					}
 					const auto saved = file.open(QIODevice::WriteOnly)
-						&& image.save(&file, "PNG")
+						&& writer.write(image)
 						&& file.commit();
 					crl::on_main(weak, [=] {
 						finish(saved
@@ -445,21 +483,13 @@ void MessageShotBox::setupContent() {
 		});
 	};
 	addButton(tr::ayu_MessageShotSave(), [=] {
-		if (*exporting) {
-			return;
-		}
-		const auto path = QFileDialog::getSaveFileName(
-			this,
-			tr::lng_save_file(tr::now),
-			QString(),
-			u"PNG (*.png)"_q);
-		if (weak && !path.isEmpty()) {
-			exportShot(path);
+		if (!*exporting) {
+			exportShot(false);
 		}
 	});
 	addButton(tr::ayu_MessageShotCopy(), [=] {
 		if (!*exporting) {
-			exportShot(QString());
+			exportShot(true);
 		}
 	});
 

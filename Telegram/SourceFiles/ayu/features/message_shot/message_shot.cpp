@@ -361,14 +361,19 @@ namespace {
 	}
 	// Compose the crop, padding and wallpaper in one pass, at native pixels.
 	const auto border = 2 * padding * ratio;
+	const auto background = showBackground
+		? makeDefaultBackgroundColor()
+		: QColor(Qt::transparent);
 	auto result = QImage(
 		bounds.size() + QSize(border, border),
-		QImage::Format_ARGB32_Premultiplied);
+		(output == Output::Export && background.alpha() == 255)
+			? QImage::Format_RGB32
+			: QImage::Format_ARGB32_Premultiplied);
 	if (result.isNull()) {
 		return {};
 	}
 	result.setDevicePixelRatio(ratio);
-	result.fill(showBackground ? makeDefaultBackgroundColor() : QColor(Qt::transparent));
+	result.fill(background);
 	auto painter = QPainter(&result);
 	if (showBackground) {
 		const auto size = result.deviceIndependentSize().toSize();

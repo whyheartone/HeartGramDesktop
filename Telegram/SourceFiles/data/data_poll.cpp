@@ -204,7 +204,7 @@ bool PollData::applyResults(const MTPPollResults &results) {
 				const auto i = ranges::find_if(counts->v, [&](const auto &entry) {
 					return entry.data().voption().v == answer.option;
 				});
-				if (i == end(counts->v)) {
+				if (i == counts->v.end()) {
 					sum = 0;
 					break;
 				}

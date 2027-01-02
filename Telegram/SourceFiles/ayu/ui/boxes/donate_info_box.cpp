@@ -109,7 +109,7 @@ object_ptr<Ui::RpWidget> InfoRow(
 	const TextWithEntities &text,
 	not_null<const style::icon*> icon,
 	const Text::MarkedContext &context,
-	Fn<void(not_null<Ui::VerticalLayout*>)> extra = nullptr) {
+	const QString &receiptUrl = QString()) {
 	auto row = object_ptr<Ui::VerticalLayout>(parent);
 	const auto raw = row.data();
 
@@ -130,8 +130,11 @@ object_ptr<Ui::RpWidget> InfoRow(
 		text,
 		std::move(context)
 	);
-	if (extra) {
-		extra(raw);
+	if (!receiptUrl.isEmpty()) {
+		label->setClickHandlerFilter([=](const auto &...) {
+			UrlClickHandler::Open(receiptUrl);
+			return false;
+		});
 	}
 
 	object_ptr<Info::Profile::FloatingIcon>(
@@ -358,23 +361,15 @@ void FillProjectDonateInfoBox(
 		Extera::Text(u"Отправить чек"_q, u"Send the receipt"_q),
 		TextWithEntities()
 			.append(Extera::Text(
-				u"Пришлите скриншот перевода в личные сообщения. Должны быть видны сумма, дата и время."_q,
-				u"Send a screenshot of the transfer in a private message. The amount, date and time must be visible."_q)),
+				u"Пришлите скриншот перевода в личные сообщения "_q,
+				u"Send a screenshot of the transfer to "_q))
+			.append(Ui::Text::Link(username, receiptUrl))
+			.append(Extera::Text(
+				u". На скриншоте должны быть видны сумма, дата и время."_q,
+				u" in a private message. The amount, date and time must be visible."_q)),
 		&st::menuIconPhoto,
 		Core::TextContext({ .session = session }),
-		[=](not_null<Ui::VerticalLayout*> row) {
-			// WHY: a separate button always reacts to a click, the link
-			// inside the text did not for some users.
-			const auto link = row->add(
-				object_ptr<Ui::LinkButton>(
-					row,
-					username,
-					st::defaultLinkButton),
-				st::settingsPremiumRowAboutPadding);
-			link->setClickedCallback([=] {
-				UrlClickHandler::Open(receiptUrl);
-			});
-		}));
+		receiptUrl));
 	Ui::AddSkip(content);
 
 	content->add(InfoRow(
